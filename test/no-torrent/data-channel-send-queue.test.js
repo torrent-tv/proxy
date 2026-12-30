@@ -14,6 +14,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createDataChannelHandler } from "../../services/transport/data-channel-handler.js";
 import { eventOf } from "./helpers/contract-events.js";
+import { framesHanded, QueueingChannel } from "./helpers/queueing-channel.js";
 import { settle } from "./helpers/wait.js";
 
 /** A backstop only: a check that never gets its event fails here instead of holding the run. */
@@ -25,59 +26,12 @@ const requestOf = (path, over = {}) =>
   eventOf("http.request", VIEWER, { method: "GET", path, query: "", headers: {}, bodyBytes: 0, ...over });
 const cancelOf = (id) => eventOf("http.cancel", VIEWER, {}, { causationid: id });
 
-/** A channel whose library queue the check fills and empties by hand. */
-class QueueingChannel {
-  constructor(label) {
-    this.label = label;
-    this.queued = 0;
-    this.frames = [];
-    this.messages = [];
-    this.threshold = null;
-    this.low = null;
-    this.closed = null;
-    this.onFrame = () => {};
-  }
-
-  getLabel() { return this.label; }
-  onMessage(callback) { this.message = callback; }
-  onClosed(callback) { this.closed = callback; }
-  onError() {}
-  bufferedAmount() { return this.queued; }
-  setBufferedAmountLowThreshold(value) { this.threshold = value; }
-  onBufferedAmountLow(callback) { this.low = callback; }
-  sendMessage(message) { this.messages.push(JSON.parse(message)); }
-
-  sendMessageBinary(frame) {
-    this.frames.push(frame);
-    // Everything handed over stays in the library until the check drains it.
-    if (frame[0] !== 1) this.queued += frame.length;
-    this.onFrame();
-  }
-
-  /** usrsctp takes everything; the library says its queue is at the threshold. */
-  drain() {
-    this.queued = 0;
-    this.low?.();
-  }
-
-  close() { this.closed?.(); }
-}
-
 const bodyOf = (...chunks) => new Response(new ReadableStream({
   start(controller) {
     for (const chunk of chunks) controller.enqueue(new Uint8Array(chunk));
     controller.close();
   }
 }));
-
-/** Resolves once `count` frames have been handed to the channel. */
-function framesHanded(channel, count) {
-  return new Promise((resolve) => {
-    const check = () => { if (channel.frames.length >= count) resolve(); };
-    channel.onFrame = check;
-    check();
-  });
-}
 
 
 test("the next frame waits until the library has handed every earlier one to usrsctp", { timeout: BOUND }, async (t) => {

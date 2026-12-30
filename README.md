@@ -98,7 +98,7 @@ Receives requests over the data channel and forwards them to the proxy's local F
 
 A request body longer than one data-channel message (256 KiB) is taken only when the memory free at that moment holds what it needs, less what the requests in progress were promised (`services/transport/body-room.js`). The question is asked when the length is stated, again each time a further 256 KiB have arrived, and when the body is whole; only then is its memory promised. A body with no room is answered `409` with `outcome: "no-capacity"`, `reason: "memory"`. What a `.torrent` states is judged too, once, before it is parsed, against the free memory and the room left in the JavaScript heap: its values (strings, keys, integers, lists and dictionaries, and each `/` or `\` inside its name and paths), the names the parser copies into every file and the keys that are numbers. It is taken without the question when this adds nothing to the need of its body, or when body and torrent together need no more than a body of 256 KiB. A request sent straight to the HTTP server follows the same rule. The only fixed size is the longest string Node.js holds, 536 870 888 bytes.
 
-**Wire protocol (browser ↔ proxy).** Text messages are events of `contract/asyncapi.json`, checked before anything uses them; the types stand here without their prefix `courses.webauth.`. Bodies, in both directions, are binary frames: a flags byte (bit 0: last frame), the length of the request's id, the id, the bytes.
+**Wire protocol (browser ↔ proxy).** Text messages are events of `contract/asyncapi.json`, checked before anything uses them; the types stand here without their prefix `courses.webauth.`. Bodies, in both directions, are binary frames: a flags byte (bit 0: last frame), the length of the request's id, the id, the bytes. A `material.sync` event above 256 KiB goes from the proxy as frames of the same form under the event's id, with bit 1 set.
 
 | Direction | Type | Meaning |
 |---|---|---|
@@ -112,6 +112,7 @@ A request body longer than one data-channel message (256 KiB) is taken only when
 | Browser → Proxy | `link.tunnel-unseen` | the page found the server not listing this proxy; the proxy pings the server and replaces the tunnel connection only if it gets no reply |
 | both | `viewer.sync` | the store the page writes: the open file, the last seek, the pause, the picture on the screen, the subtitle choice, the report of the playback |
 | both | `viewing.sync` | the store the proxy writes for that viewer: the answer to the seek, the quality advice and the sessions the viewer's page addresses |
+| Proxy → Browser | `material.sync` | a store of a file (its chapters or one text track), in frames when it is long |
 
 The sender of the first valid event on a peer connection is its viewer. Two kinds still have a form of their own, both from the proxy: `subtitle-cues` and `chapters-changed`.
 

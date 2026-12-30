@@ -34,6 +34,7 @@
  * link.probe
  * viewer.sync           what the proxy asks about the page's store
  * viewing.sync          a message of the store the proxy writes for the viewer
+ * material.sync         a message of a store of a file; one above 262 144 bytes goes as frames
  * { type: "subtitle-cues",  fileIndex, trackIndex, cues, language, cursor }  (its own form)
  * ```
  * The last one is unsolicited. `subtitle-cues` is sent the moment new cues
@@ -41,15 +42,22 @@
  * asked for that file's subtitles over `/api/subtitles`. It is no response to
  * any `requestId`.
  *
+ * The `material.sync` events of one channel go one after another, in the order
+ * they were made, and each message of them, a whole event or a frame, waits
+ * until the channel's queue is empty. Nothing of another type waits for them.
+ *
  * Bodies are sent as BINARY data-channel messages (not JSON) in both
  * directions, to avoid the ~33% base64 overhead and the JSON encode/decode
  * cost. Each binary frame is laid out as:
  * ```
- * byte 0          flags     (bit 0: done; no other bit is used)
- * byte 1          idLen     (length of the request's id in bytes)
- * bytes 2..2+N    the id of the `http.request` (ASCII)
- * bytes 2+N..     payload   (raw body bytes; empty on the proxy's done frame)
+ * byte 0          flags     (bit 0: the last of its id; bit 1: an event's bytes)
+ * byte 1          idLen     (length of the id in bytes)
+ * bytes 2..2+N    the id of the `http.request`, or of the event (ASCII)
+ * bytes 2+N..     payload   (raw body bytes, empty on the proxy's done frame;
+ *                            or the next bytes of the event's text in UTF-8)
  * ```
+ * A long `material.sync` event goes the same way, with bit 1 set: the bytes of
+ * the frames of its id, joined, are its text. Only the proxy sends such frames.
  * Everything else is text, so either side tells the two apart by the message
  * type (string vs ArrayBuffer).
  */
@@ -58,7 +66,8 @@
 
 import { STATUS_CODES } from "node:http";
 
-import { ACTUAL_TRACE_HEADER, createDropLog, OPENING_GENERATION_HEADER, read, readActualContext, readOpeningGeneration, sourceOf, write } from "../../contract/envelope.js";
+import { ACTUAL_TRACE_HEADER, createDropLog, FRAME_EVENT, FRAME_LAST, MAX_MESSAGE_BYTES, OPENING_GENERATION_HEADER, read, readActualContext, readOpeningGeneration,
+  sourceOf, write } from "../../contract/envelope.js";
 import { escapeLogLine } from "../../utils/logger.js";
 import { createReadParts, createThreadTime } from "../../utils/thread-time.js";
 import { PARTIAL_REQUEST_TTL_MS } from "./body-room.js";
@@ -623,7 +632,7 @@ function makeSendQueueWatcher({ logger, getTransportSnapshot, witness, usrsctpSt
 import { performance } from "node:perf_hooks";
 
 /**
- * Build one body frame: `[flags(1)][idLen(1)][requestId][payload]`.
+ * Build one frame, of a body or of an event: `[flags(1)][idLen(1)][id][payload]`.
  *
  * One allocation and one copy. The previous version made two of each — a copy
  * of the chunk into a `Buffer`, then a `concat` that copied it again into the
@@ -632,15 +641,16 @@ import { performance } from "node:perf_hooks";
  * chunks. One copy is the floor: chunks arrive from a web stream that allocates
  * them itself, so there is no buffer of ours to read them into.
  *
- * @param {Buffer} idBytes - The request id, already encoded.
+ * @param {Buffer} idBytes - The id of the request or of the event, already encoded.
  * @param {Uint8Array | null} bytes - Payload, or nothing for the done frame.
  * @param {boolean} done
+ * @param {boolean} [isEvent] - Whether the bytes are those of an event.
  * @returns {Buffer}
  */
-export function encodeFrame(idBytes, bytes, done) {
+export function encodeFrame(idBytes, bytes, done, isEvent = false) {
   const payloadLength = bytes?.length ?? 0;
   const frame = Buffer.allocUnsafe(2 + idBytes.length + payloadLength);
-  frame[0] = done ? 1 : 0;
+  frame[0] = (done ? FRAME_LAST : 0) | (isEvent ? FRAME_EVENT : 0);
   frame[1] = idBytes.length;
   idBytes.copy(frame, 2);
   if (payloadLength > 0) {
@@ -921,21 +931,168 @@ export function createDataChannelHandler({
   }
 
   /**
+   * The `material.sync` events of one channel: sent one after another in the order they were made, each message of
+   * them, a whole event or a frame, when the channel's queue is empty. A change must not overtake the whole store it
+   * changes, and at most one message of them lies in the library's queue in front of an answer of another type.
+   *
+   * @param {DataChannel} channel
+   * @returns {{ add: (subject: string, event: { id: string, text: string }) => void,
+   *   inTurn: (subject: string, answer: () => void, most: number, isAnew?: boolean) => void,
+   *   forget: (subject: string) => void, end: () => void }}
+   */
+  function materialQueueOn(channel) {
+    /**
+     * What waits for its turn: an event of which nothing is sent yet, or a question of the page, whose answer is made
+     * when its turn comes.
+     *
+     * @type {Array<{ subject: string, id?: string, text?: string, answer?: () => void }>}
+     */
+    const waiting = [];
+    /** Where the answer to the question that has its turn is put; null outside one. @type {object[] | null} */
+    let made = null;
+    const ending = new AbortController();
+    let isSending = false;
+    let givenUp = 0;
+
+    /** The channel can be sent nothing more: nothing is sent again, the page asks for what it lacks. */
+    const end = () => {
+      givenUp += waiting.splice(0).length;
+      ending.abort();
+    };
+
+    /** @returns {boolean} Whether the channel took it; when not, it is closing and the queue ends. */
+    const hand = (send) => {
+      try {
+        send();
+        return true;
+      } catch {
+        end();
+        return false;
+      }
+    };
+
+    /** One event, begun when the channel's queue is empty, to its last frame. */
+    async function sendOne({ id, text }) {
+      const length = Buffer.byteLength(text);
+      if (length <= MAX_MESSAGE_BYTES) {
+        hand(() => channel.sendMessage(text));
+        return;
+      }
+      const bytes = Buffer.from(text);
+      const idBytes = Buffer.from(id, "ascii");
+      const count = Math.ceil(length / EVENT_FRAME_BYTES);
+      const startedAt = performance.now();
+      let sent = 0;
+      while (sent < count) {
+        if (sent > 0) await waitForBufferDrain(channel, ending.signal);
+        if (ending.signal.aborted) break;
+        const at = sent * EVENT_FRAME_BYTES;
+        const frame = encodeFrame(idBytes, bytes.subarray(at, at + EVENT_FRAME_BYTES), sent === count - 1, true);
+        if (!hand(() => channel.sendMessageBinary(frame))) break;
+        sent += 1;
+      }
+      logger?.info(`[sync] framed type=material.sync bytes=${length} frames=${sent} ` +
+        `ms=${Math.round(performance.now() - startedAt)} queued=${waiting.length + givenUp}` +
+        (sent < count ? " ended=closed" : ""));
+    }
+
+    /** The answer to a question, made now. What a question of a page throws ends that question, not the process. */
+    function answerTo({ answer }) {
+      made = [];
+      try {
+        answer();
+      } catch (error) {
+        logger?.warn(`[sync] left out type=material.sync fact=question reason=${error?.message ?? error}`);
+      }
+      const events = made;
+      made = null;
+      return events;
+    }
+
+    async function sendWaiting() {
+      isSending = true;
+      while (waiting.length > 0) {
+        // Waited for before the turn is taken, so that nothing of a store left meanwhile is begun.
+        await waitForBufferDrain(channel, ending.signal);
+        if (ending.signal.aborted || waiting.length === 0) continue;
+        const next = waiting.shift();
+        for (const event of next.answer ? answerTo(next) : [next]) await sendOne(event);
+      }
+      isSending = false;
+    }
+
+    /** Takes out of the queue what has not been begun and is of this kind. */
+    const drop = (isDropped) => {
+      for (let at = waiting.length - 1; at >= 0; at -= 1) {
+        if (isDropped(waiting[at])) waiting.splice(at, 1);
+      }
+    };
+
+    /** Puts something at the end of the queue. */
+    const enqueue = (one) => {
+      waiting.push(one);
+      if (!isSending) void sendWaiting();
+    };
+
+    return {
+      add(subject, { id, text }) {
+        if (ending.signal.aborted) return;
+        if (made) made.push({ subject, id, text });
+        else enqueue({ subject, id, text });
+      },
+      /**
+       * A question of the page to a store. It waits for its turn; one of a store that has `most` waiting is dropped. One
+       * that begins anew drops those of its store first: they are of a replica the page has closed.
+       *
+       * @param {string} subject - The id of the store.
+       * @param {() => void} answer - Sends the answer, from the store as it is then.
+       * @param {number} most - As many as a page that keeps to the library has open (`contract/replica.js`).
+       * @param {boolean} [isAnew] - The first question of a replica (`contract/replica.js`).
+       */
+      inTurn(subject, answer, most, isAnew = false) {
+        if (ending.signal.aborted) return;
+        if (isAnew) drop(one => one.subject === subject && one.answer);
+        if (waiting.filter(one => one.subject === subject && one.answer).length >= most) {
+          logger?.info("[sync] left out type=material.sync fact=question reason=bound");
+          return;
+        }
+        enqueue({ subject, answer });
+      },
+      /** Nothing of a store that is left is sent; an event already begun is sent to its last frame. */
+      forget(subject) {
+        drop(one => one.subject === subject);
+      },
+      end
+    };
+  }
+
+  /**
    * The connection the stores send on over this channel, made at its first
    * event of a store.
    *
    * @param {string} sessionId
    * @param {{ stores: Map<DataChannel, object> }} peer
    * @param {DataChannel} channel
-   * @returns {{ send: (event: { type: string, subject: string, data: unknown[] }) => void, close: () => void }}
+   * @returns {{ send: (event: { type: string, subject: string, data: unknown[] }) => void,
+   *   forget: (subject: string) => void, end: () => void, close: () => void }}
    */
   function storesOn(sessionId, peer, channel) {
     let connection = peer.stores.get(channel);
     if (!connection) {
+      const material = materialQueueOn(channel);
       connection = {
-        send: ({ type, subject, data }) => sendEvent(channel, type === "viewer.sync"
-          ? write("viewer.sync", source, data, { subject })
-          : write("viewing.sync", source, data, { subject })),
+        send: ({ type, subject, data }) => {
+          if (type === "material.sync") {
+            material.add(subject, write("material.sync", source, data, { subject }));
+            return;
+          }
+          sendEvent(channel, type === "viewer.sync"
+            ? write("viewer.sync", source, data, { subject })
+            : write("viewing.sync", source, data, { subject }));
+        },
+        inTurn: material.inTurn,
+        forget: material.forget,
+        end: material.end,
         close: () => closeConnection(sessionId)
       };
       peer.stores.set(channel, connection);
@@ -946,7 +1103,9 @@ export function createDataChannelHandler({
   /** The stores can send nothing more over this channel. */
   function endStores(peer, channel) {
     const connection = peer.stores.get(channel);
-    if (peer.stores.delete(channel)) onStoreClosed(connection);
+    if (!peer.stores.delete(channel)) return;
+    connection.end();
+    onStoreClosed(connection);
   }
 
   /**
@@ -1177,13 +1336,13 @@ export function createDataChannelHandler({
     };
 
     /**
-     * Handle a binary body frame of a request.
+     * Handle a binary body frame of a request: a page sends no frame of an event.
      * Layout: [flags(1)][idLen(1)][requestId(ASCII)][payload].
      *
      * @param {Buffer} buf
      */
     const handleBodyFrame = (buf) => {
-      if (buf.length < 2 || buf.length < 2 + buf[1] || (buf[0] & ~1) !== 0) {
+      if (buf.length < 2 || buf.length < 2 + buf[1] || (buf[0] & ~FRAME_LAST) !== 0) {
         peer.drops.dropped({ type: "", reason: "frame", path: "" });
         return;
       }
@@ -1198,7 +1357,7 @@ export function createDataChannelHandler({
         entry.chunks.push(Buffer.from(payload));
         entry.receivedBytes += payload.length;
       }
-      const isLast = buf[0] === 1;
+      const isLast = buf[0] === FRAME_LAST;
       const { bodyBytes } = entry.request;
       if (entry.receivedBytes > bodyBytes || (isLast && entry.receivedBytes < bodyBytes)) {
         dropPartial(requestId);
@@ -1731,6 +1890,9 @@ export function createDataChannelHandler({
 
 /** The types a page may send. */
 const INBOUND_TYPES = ["link.ping", "link.report", "link.tunnel-unseen", "link.sample", "http.request", "http.cancel", "viewer.sync", "viewing.sync"];
+
+/** Bytes of an event in one frame. Chosen: the order of size of a body's frame today; `[sync] framed` measures it. */
+const EVENT_FRAME_BYTES = 65_536;
 
 /** What the sender of a page's event begins with; the viewer's id follows, escaped. */
 const KIND = "/viewers/";

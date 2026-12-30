@@ -284,6 +284,48 @@ test("a text of 262144 bytes in UTF-8 is read and one of a byte more is refused,
   refused(read(over, { source: VIEWER, types: TYPES }), "size", "");
 });
 
+/** An event of a file's store whose text has this many bytes, in fewer characters. */
+function longEvent(bytes, over = {}) {
+  const textOf = (room) => JSON.stringify(eventOf("material.sync", VIEWER, [null, 3, "é".repeat(Math.floor(room / 2)) + "a".repeat(room % 2)],
+    { subject: over.subject ?? randomUUID(), ...over }));
+  const text = textOf(bytes - Buffer.byteLength(textOf(0)));
+  assert.equal(Buffer.byteLength(text), bytes);
+  return text;
+}
+const FRAMED = { source: VIEWER, types: ["material.sync"], framed: true };
+
+test("the flags of a frame are exported: the last of its id, and the bytes of an event (AC 4.1)", async () => {
+  const { FRAME_LAST, FRAME_EVENT } = await envelope();
+  assert.deepEqual([FRAME_LAST, FRAME_EVENT], [1, 2]);
+});
+
+test("an event of 531313 bytes is refused as size, and read when it was joined from frames (AC 4.1)", async () => {
+  const { read } = await envelope();
+  const text = longEvent(531_313);
+  refused(read(text, { ...FRAMED, framed: undefined }), "size", "");
+  refused(read(text, { ...FRAMED, framed: false }), "size", "");
+  assert.deepEqual(read(text, FRAMED).event, { ...JSON.parse(text), type: "material.sync" });
+});
+
+test("a joined event of 4194304 bytes in UTF-8 is read and one of a byte more is refused, however few its characters (AC 4.1)", async () => {
+  const { MAX_FRAMED_EVENT_BYTES, read } = await envelope();
+  assert.equal(MAX_FRAMED_EVENT_BYTES, 4_194_304);
+  assert.ok(read(longEvent(MAX_FRAMED_EVENT_BYTES), FRAMED).event);
+  const over = longEvent(MAX_FRAMED_EVENT_BYTES + 1);
+  assert.ok(over.length < MAX_FRAMED_EVENT_BYTES);
+  refused(read(over, FRAMED), "size", "");
+});
+
+test("a joined event is checked in everything else as one that came whole (AC 4.1)", async () => {
+  const { read } = await envelope();
+  const long = 300_000;
+  refused(read("{".repeat(long), FRAMED), "json", "");
+  refused(read(longEvent(long, { type: `${PREFIX}viewing.sync` }), FRAMED), "type", "/type");
+  refused(read(longEvent(long, { source: `/viewers/${randomUUID()}` }), FRAMED), "source", "/source");
+  refused(read(longEvent(long, { subject: "x" }), FRAMED), "schema", "/subject");
+  refused(read(longEvent(long).replace("[null,3,", `["${"q".repeat(18)}",3,`), FRAMED), "id", "/data/0");
+});
+
 test("a kind in its old form is returned whole when it is listed, and is a bad type when it is not", async () => {
   const signal = { type: "signal", sessionId: "s", signal: { type: "offer", sdp: "o" } };
   const listed = await readEvent(signal, { source: "/servers/", legacy: ["signal"] });

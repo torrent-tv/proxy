@@ -690,7 +690,7 @@ test("an answer that breaks off after its status ends in one cancellation with t
 test("the proxy sends the link, identity, HTTP and store kinds through write and holds no old name of them", () => {
   const files = [...jsFilesUnder("services"), ...jsFilesUnder("bin")].map((file) => sourceOf(file));
   const sent = new Set(files.flatMap((source) => eventsSentBy(source).types));
-  assert.deepEqual([...sent].sort(), ["http.cancel", "http.response", "identity.proof", "link.echo", "link.ping", "link.probe", "viewer.sync", "viewing.sync"]);
+  assert.deepEqual([...sent].sort(), ["http.cancel", "http.response", "identity.proof", "link.echo", "link.ping", "link.probe", "material.sync", "viewer.sync", "viewing.sync"]);
   const OLD = /\btype:\s*["'](?:pong|probe|ping|response-start|response-error|identity-proof|rtt-echo)["']/;
   assert.deepEqual(files.flatMap((source) => source.match(OLD) ?? []), []);
   assert.equal(PREFIX, "courses.webauth.");

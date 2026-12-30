@@ -233,6 +233,14 @@ Implementation: `utils/client-log-file.js`, route `routes/api/client-logs/post.j
 - `[tunnel] state left out films=<n> bytes=<bytes before>`: the `proxy-state` was longer than the 262 144 bytes the
   server takes, and its last films were left out.
 
+- `[sync] framed type=material.sync bytes=<n> frames=<n> ms=<n> queued=<n>`: an event longer than one data-channel
+  message has been sent in frames. `bytes` is the length of its text, `ms` the time from the first frame to the last,
+  `queued` the events and questions of this type still waiting on the channel. With ` ended=closed` the channel closed first:
+  `frames` counts those sent, and `queued` the events and questions given up with it.
+- `[sync] left out type=material.sync fact=question reason=<error>`: a question of a page to a file's store could not be
+  answered when its turn came; the queue goes on. With `reason=bound` the question was dropped as it came: two questions
+  of that store already waited on the channel, which is more than a page that keeps to the library has open.
+
 ## Refused requests of a page
 
 A request relayed over the data channel that is refused for its path, or for a

@@ -5,7 +5,11 @@
  *
  * The only importer of TinyBase. A connection is any object with
  * `send({ type, subject, data })` and `close()`, neither of which throws: a
- * send that fails is the end of that connection.
+ * send that fails is the end of that connection. One that sends the stores of
+ * files one after another has `inTurn(subject, answer, most, isAnew)` too: a
+ * question to such a store is handed to it and `answer` sends the answer when
+ * called. No more than `most` questions of the store are to wait for that, and
+ * one that `isAnew` ends the waiting of those before it.
  */
 
 import { createMergeableStore } from "tinybase/min/mergeable-store";
@@ -36,6 +40,21 @@ const MAX_NESTING = 8;
 const STAMP = "0".repeat(16);
 /** What the library calls an answer: the second element of its message, where a question has its own number. */
 const ANSWER = 0;
+/** The library's number of the question for the hashes; those for what differs are its numbers from 4 on. */
+const HASHES_QUESTION = 1;
+const FIRST_DIFF_QUESTION = 4;
+/**
+ * The questions about one store that a page's synchronizer can have without an answer at once. It compares its replica
+ * with the writer's store twice at the most at a time: once as its loading starts (TinyBase 10.1.0,
+ * `synchronizers/index.js`, `getPersisted` to `getChangesFromOtherStore`), and once for the content hashes that a writer
+ * sends as it is attached (`registerReceive`, message 2). Each comparison asks its next question only after the answer to
+ * the one before (`pullChanges` awaits each `request`).
+ *
+ * A replica asks for the hashes once, before its other questions (`getPersisted` of a load that begins once, on a channel
+ * whose messages come each in a task of its own). So that question says that the page began anew with the store: those of
+ * the store that still wait are of a replica that is gone, and are dropped for it.
+ */
+const MAX_PAGE_QUESTIONS = 2;
 /** Questions without an answer that are known for one connection. Chosen. */
 const MAX_OPEN_QUESTIONS = 1_000;
 /** The errors of a schema that say a value is too large, and not that it is wrong. */
@@ -288,7 +307,15 @@ export function createWriter({ type, log, now }) {
       void binding.synchronizer.startAutoSave();
     },
     receive(connection, event) {
-      if (event.subject === id) bindings.get(connection)?.receive(event.data);
+      if (event.subject !== id || !bindings.has(connection)) return;
+      const answer = () => bindings.get(connection)?.receive(event.data);
+      const [, message] = event.data;
+      const isQuestion = message === HASHES_QUESTION || message >= FIRST_DIFF_QUESTION;
+      // The answer to one question for the tables is the whole store. A connection that sends in turns holds the
+      // question, so that a page that repeats it does not make the writer hold an answer for each.
+      if (type === "material.sync" && isQuestion && connection.inTurn) {
+        connection.inTurn(id, answer, MAX_PAGE_QUESTIONS, message === HASHES_QUESTION);
+      } else answer();
     },
     detach(connection) {
       bindings.get(connection)?.close();

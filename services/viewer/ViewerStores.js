@@ -8,6 +8,10 @@
  * is in the store is what was last said, so nothing remembers it beside. A viewer is the sender of the events, and may be here on several connections at once:
  * they all carry the same two stores.
  *
+ * THE STORES OF THE VIEWER'S FILE (`material.sync`, `MaterialStores.js`) are told here which connections are in which
+ * file, and named to the page in `material` of its `viewing.sync` store. A connection is attached to a file's stores
+ * before `material` names them, and let go of when the viewer is in another file.
+ *
  * A SEEK IS KNOWN BY ITS ID, compared with the last one acted on and for equality only: ids have no order. What a
  * seek or another fact does is not decided here; whoever makes the stores hands that in as `intents`.
  *
@@ -26,6 +30,8 @@ const escaped = (text) => JSON.stringify(String(text)).slice(1, -1);
  *   log: (line: string) => void,
  *   now: () => number,
  *   sessionsOf: (viewerId: string) => string[],
+ *   material: { attach: Function, detach: Function, receive: Function,
+ *     namesOf: (file: { sourceKey: string, fileIndex: number }) => { chapters?: string, tracks: Record<number, string> } },
  *   intents: {
  *     adoptSeek: (viewerId: string, change: { file: object, seek: object, paused?: boolean, report?: object }, arrivedAt: number) => { adopted: boolean },
  *     soundtrack: (viewerId: string, wish: { trackIndex: number, browserPlays: boolean }) => void,
@@ -35,7 +41,7 @@ const escaped = (text) => JSON.stringify(String(text)).slice(1, -1);
  *   }
  * }} parts
  */
-export function createViewerStores({ createReader, createWriter, log, now, sessionsOf, intents }) {
+export function createViewerStores({ createReader, createWriter, log, now, sessionsOf, material, intents }) {
   /**
    * @typedef {object} Entry
    * @property {string} id - The viewer's.
@@ -69,6 +75,7 @@ export function createViewerStores({ createReader, createWriter, log, now, sessi
     const store = viewer.reader.subject;
     if (store === null || viewer.answers?.store === store) return viewer.answers?.writer ?? null;
     detachAll(viewer);
+    detachFile(viewer);
     const writer = createWriter({ type: "viewing.sync", log, now });
     writer.set("viewing", store);
     writer.set("sessions", sessionsOf(viewer.id));
@@ -85,6 +92,14 @@ export function createViewerStores({ createReader, createWriter, log, now, sessi
   function detachAll({ answers, connections }) {
     for (const connection of connections) answers?.writer.detach(connection);
   }
+
+  /** The viewer's connections are in no file's stores any more. */
+  function detachFile({ file, connections }) {
+    if (!file) return;
+    for (const connection of connections) material.detach(file, connection);
+  }
+
+  const isSameFile = (one, other) => one?.sourceKey === other.sourceKey && one.fileIndex === other.fileIndex;
 
   /**
    * The page has written. What stands in its store is acted on in one order, whatever it wrote first: a new seek, the
@@ -104,7 +119,7 @@ export function createViewerStores({ createReader, createWriter, log, now, sessi
     }
     const isAdopted = answer?.adopted === true;
     // What the viewer chose was of the file they left, so it is read again in another one.
-    const isInAnotherFile = isAdopted && !(before?.sourceKey === file.sourceKey && before.fileIndex === file.fileIndex);
+    const isInAnotherFile = isAdopted && !isSameFile(before, file);
     if (soundtrack && (isInAnotherFile || facts.includes("soundtrack"))) act(viewer, "soundtrack", soundtrack);
     // The report is the page's of one seek: of another than the adopted one it says nothing of where the viewer is now.
     const isReportActed = report?.seekId === viewer.adopted && (isAdopted || facts.includes("report"));
@@ -113,6 +128,12 @@ export function createViewerStores({ createReader, createWriter, log, now, sessi
     if (picture && (facts.includes("picture") || isReportActed)) act(viewer, "picture", picture);
     if (isReportActed) act(viewer, "report", report, viewer.reportedAt);
     if (subtitles && (isInAnotherFile || facts.includes("subtitles"))) act(viewer, "subtitles", subtitles);
+    if (isInAnotherFile) {
+      detachFile({ file: before, connections: viewer.connections });
+      for (const connection of viewer.connections) material.attach(file, connection);
+    }
+    // Before the answer: a page that has it knows which stores its file has.
+    if (isAdopted) say(answers, "material", material.namesOf(file));
     if (answer) answers.set("seekAnswer", answer);
   }
 
@@ -143,7 +164,7 @@ export function createViewerStores({ createReader, createWriter, log, now, sessi
 
   return {
     /**
-     * An event of either store has arrived.
+     * An event of a store of the viewer's, or of a store of a file, has arrived.
      *
      * @param {{ send: (event: object) => void, close: () => void }} connection - One object per channel.
      * @param {{ source: string, type: string, subject: string, data: unknown[] }} event - Checked by the contract.
@@ -151,13 +172,20 @@ export function createViewerStores({ createReader, createWriter, log, now, sessi
     receive(connection, event) {
       const viewerId = decodeURIComponent(event.source.slice(KIND.length));
       const viewer = viewers.get(viewerId) ?? begin(viewerId);
-      if (!viewer.connections.has(connection)) {
+      const isNew = !viewer.connections.has(connection);
+      if (isNew) {
         viewer.connections.add(connection);
         viewer.reader.connected(connection);
+        if (viewer.file) material.attach(viewer.file, connection);
         viewer.answers?.writer.attach(connection);
       }
       if (event.type === "viewing.sync") {
         viewer.answers?.writer.receive(connection, event);
+        return;
+      }
+      if (event.type === "material.sync") {
+        // A page knows a store of a file only by what `viewing.sync` named, so this is never its first event.
+        if (!isNew) material.receive(connection, event);
         return;
       }
       viewer.arrivedAt = now();
@@ -169,6 +197,7 @@ export function createViewerStores({ createReader, createWriter, log, now, sessi
     disconnected(connection) {
       for (const viewer of viewers.values()) {
         if (!viewer.connections.delete(connection)) continue;
+        if (viewer.file) material.detach(viewer.file, connection);
         viewer.answers?.writer.detach(connection);
         viewer.reader.disconnected(connection);
         // The page's store may now be the one that a connection left open speaks of.
@@ -189,6 +218,13 @@ export function createViewerStores({ createReader, createWriter, log, now, sessi
       return writer !== undefined && say(writer, "advice", advice);
     },
 
+    /** A file has gained or lost a store: each viewer who is in it is told the names of those it has. */
+    materialChanged(file) {
+      for (const viewer of viewers.values()) {
+        if (viewer.answers && isSameFile(viewer.file, file)) say(viewer.answers.writer, "material", material.namesOf(file));
+      }
+    },
+
     /** The viewers have changed: each one's store gets their sessions when those differ. */
     sessionsChanged() {
       for (const { id, answers } of viewers.values()) {
@@ -204,6 +240,7 @@ export function createViewerStores({ createReader, createWriter, log, now, sessi
       if (!viewer) return;
       viewers.delete(viewerId);
       detachAll(viewer);
+      detachFile(viewer);
       viewer.reader.close();
     }
   };

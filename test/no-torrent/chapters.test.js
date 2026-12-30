@@ -6,14 +6,13 @@ import { ContainerOrchestrator } from "../../services/media/ContainerOrchestrato
 import { ChapterOrchestrator } from "../../services/media/ChapterOrchestrator.js";
 import { MediaReadRequests } from "../../services/media/MediaReadRequests.js";
 import { IndexMemory } from "../../services/storage/IndexMemory.js";
-import { ChapterBytes, navigationSections } from "../../services/media/container/chapters.js";
+import { ChapterBytes, chapterResult, navigationSections } from "../../services/media/container/chapters.js";
 import { BytesUnavailable } from "../../services/media/container/unavailable.js";
 import { runEndFrom } from "../../utils/byte-ranges.js";
-import { handleApiSourceChaptersGet } from "../../routes/api/sources/chapters/get.js";
-import { ChapterController } from "../../services/server/controllers/ChapterController.js";
+import { logger } from "../../utils/logger.js";
 import { box, u32 } from "./helpers/mp4-file.js";
 import { element } from "./helpers/matroska-file.js";
-import { settle } from "./helpers/wait.js";
+import { settle, until } from "./helpers/wait.js";
 import { assertLinear, seeded } from "./helpers/matroska-growth.js";
 
 const u64 = (value) => { const b = Buffer.alloc(8); b.writeBigUInt64BE(BigInt(value)); return b; };
@@ -283,82 +282,260 @@ test("an ordinary chapter stays unclassified with declared confidence", () => {
   assert.equal(section.confidence, "declared");
 });
 
-test("orchestrator shares reads, retries on bytes, emits changes only for changed answers", async () => {
-  const bytes = mkv(minimalElement(0x1043a770, edition(atom(1, 0, "Scene"))));
-  let ranges = [[0, 15]], calls = 0;
-  const changes = [];
+// When a file's chapters are read, and what is said of them (torrent-tv/meta#574, AC 4.1, OpenSpec change `chapters-store`).
+
+const SOURCE = "0123456789abcdef";
+const SCENE = mkv(minimalElement(0x1043a770, edition(atom(1, 0, "Scene"))));
+
+/**
+ * The reading of a file's chapters over bytes that the check lets arrive, by the real container and the real requests.
+ *
+ * @param {import("node:test").TestContext} t
+ * @param {object} [params] - More of what the reader is given of a file.
+ */
+function readingScene(t, params = {}) {
+  const lines = [];
+  for (const level of ["info", "warn"]) t.mock.method(logger, level, (line) => { lines.push(String(line)); });
+  let ranges = [[0, 15]];
   const containers = new ContainerOrchestrator();
-  const requests = new MediaReadRequests({ read: (params, statement) => containers.inspect(params, statement) });
-  const readHeld = async (start, end) => { calls++; return ranges.some(([a, b]) => start >= a && end <= b) ? bytes.subarray(start, end + 1) : null; };
-  const orchestrator = new ChapterOrchestrator({ containers, subscribe: (source, file, listener) => requests.subscribe(source, file, listener),
-    onChanged: (event) => changes.push(event), fileFor: async () => {
-    const params = {
-    sourceKey: "source", fileIndex: 0, fileSize: bytes.length,
-    readRange: readHeld, heldRanges: async () => ranges, readHeld,
-    onReadResult: (statement, result) => requests.record(params, statement, result)
-    };
-    return params;
-  } });
-  orchestrator.get("source", 0); orchestrator.get("source", 0);
-  await orchestrator.files.get("source:0").reading;
-  assert.equal(orchestrator.get("source", 0).state, "pending");
-  await orchestrator.files.get("source:0").reading;
-  const before = calls;
-  orchestrator.get("source", 0);
-  await orchestrator.files.get("source:0").reading;
-  assert.equal(calls, before);
-  ranges = [[0, bytes.length - 1]];
-  requests.bytesChanged("source", 0);
-  for (let attempt = 0; attempt < 30 && orchestrator.get("source", 0).state !== "available"; attempt++) await settle();
-  assert.equal(orchestrator.get("source", 0).state, "available");
-  assert.equal(changes.length, 2);
+  const requests = new MediaReadRequests({ read: (given, statement) => containers.inspect(given, statement) });
+  const inspect = t.mock.method(containers, "inspect");
+  const results = [], withdrawn = [];
+  const readHeld = async (start, end) => (ranges.some(([a, b]) => start >= a && end <= b) ? SCENE.subarray(start, end + 1) : null);
+  const chapters = new ChapterOrchestrator({
+    containers,
+    subscribe: (source, file, listener) => requests.subscribe(source, file, listener),
+    withdraw: (sourceKey, fileIndex) => {
+      withdrawn.push([sourceKey, fileIndex]);
+      requests.retain(sourceKey, fileIndex, (_params, statement) => statement !== "chapters");
+    },
+    onChanged: (event) => { results.push(event); },
+    log: (line) => { lines.push(line); },
+    fileFor: async (sourceKey, fileIndex) => {
+      const given = { sourceKey, fileIndex, fileSize: SCENE.length, readRange: readHeld, heldRanges: async () => ranges, readHeld,
+        onReadResult: (statement, result) => requests.record(given, statement, result), ...params };
+      return given;
+    }
+  });
+  t.after(() => chapters.forget(SOURCE));
+  return {
+    chapters, requests, results, withdrawn,
+    /** How often the container was asked for chapters. */
+    reads: () => inspect.mock.calls.filter(({ arguments: [, statement] }) => statement === "chapters").length,
+    /** The lines of the readings that wait. */
+    waits: () => lines.filter((line) => /^\[material\] (?:waits|forgotten) /.test(line)),
+    says: (state, count = 1) => until(() => results.filter(({ result }) => result.state === state).length >= count, `the state ${state}`),
+    /** The rest of the file is here. */
+    arrive(fileIndex = 0) {
+      ranges = [[0, SCENE.length - 1]];
+      requests.bytesChanged(SOURCE, fileIndex);
+    }
+  };
+}
+
+test("a file's chapters are read once however often they are asked for, go on when bytes arrive, and are read no more when they are complete (AC 4.1)", { timeout: 10_000 }, async (t) => {
+  const { chapters, results, reads, says, arrive, withdrawn } = readingScene(t);
+  chapters.read(SOURCE, 0);
+  chapters.read(SOURCE, 0);
+  await says("pending");
+  chapters.read(SOURCE, 0);
+  await settle(3);
+  assert.equal(reads(), 1, "bytes that have not come are not asked of the container again");
+  arrive();
+  await says("available");
+  const last = results.at(-1);
+  assert.deepEqual([last.sourceKey, last.fileIndex, last.result.complete, last.result.sections.map(({ titles }) => titles[0].text)], [SOURCE, 0, true, ["Scene"]]);
+  const before = [reads(), results.length];
+  chapters.read(SOURCE, 0);
+  arrive();
+  await settle(3);
+  assert.deepEqual([reads(), results.length], before);
+  assert.deepEqual(withdrawn, []);
 });
 
-test("chapter snapshots are shared for one file and isolated across file indices", async () => {
-  const reads = [];
-  const orchestrator = new ChapterOrchestrator({
+test("each file of a source has a reading of its own (AC 4.1)", { timeout: 10_000 }, async () => {
+  const reads = [], results = [];
+  const chapters = new ChapterOrchestrator({
     containers: { inspect: async (params) => {
       reads.push(params.fileIndex);
-      const value = { version: 1, state: "available", complete: true,
-        sections: [{ id: `file:${params.fileIndex}`, startSeconds: params.fileIndex + 10 }] };
+      const value = chapterResult("available", { sections: [{ id: `file:${params.fileIndex}`, startSeconds: params.fileIndex + 10 }] });
       params.acceptChapterResult(value);
       await params.onReadResult("chapters", { kind: "result", value });
     } },
-    fileFor: async (sourceKey, fileIndex) => ({ sourceKey, fileIndex })
+    fileFor: async (sourceKey, fileIndex) => ({ sourceKey, fileIndex }),
+    onChanged: (event) => { results.push(event); }
   });
-  const first = orchestrator.get("source", 0);
-  orchestrator.get("source", 0);
-  orchestrator.get("source", 1);
-  await Promise.all([...orchestrator.files.values()].map((entry) => entry.reading));
-
-  const firstFile = orchestrator.get("source", 0);
-  const secondFile = orchestrator.get("source", 1);
-  assert.equal(reads.length, 2);
-  assert.equal(firstFile.generation, first.generation);
-  assert.notEqual(firstFile.generation, secondFile.generation);
-  assert.equal(firstFile.sections[0].startSeconds, 10);
-  assert.equal(secondFile.sections[0].startSeconds, 11);
+  for (const fileIndex of [0, 0, 1]) chapters.read("source", fileIndex);
+  await until(() => results.length >= 2, "both files to be read");
+  await settle(3);
+  assert.deepEqual(reads.sort(), [0, 1]);
+  assert.deepEqual(results.map(({ sourceKey, fileIndex, result }) => [sourceKey, fileIndex, result.sections[0].startSeconds]).sort(([, one], [, other]) => one - other),
+    [["source", 0, 10], ["source", 1, 11]]);
 });
 
-test("forgotten in-flight read cannot repopulate the file result", async () => {
-  let finish;
-  const orchestrator = new ChapterOrchestrator({ containers: {}, fileFor: () => new Promise((resolve) => { finish = resolve; }) });
-  orchestrator.get("source", 0);
-  const work = orchestrator.files.get("source:0").reading;
-  orchestrator.forget("source", 0);
-  finish(null); await work;
-  assert.equal(orchestrator.files.size, 0);
+test("a reading that waits for bytes is given up with its demand when nobody wants the file, and the next request begins again (AC 4.1)", { timeout: 10_000 }, async (t) => {
+  const { chapters, results, reads, says, arrive, withdrawn } = readingScene(t);
+  chapters.read(SOURCE, 0);
+  await says("pending");
+  const asked = [];
+  chapters.releaseUnwanted((...file) => { asked.push(file); return true; });
+  assert.deepEqual([asked, withdrawn], [[[SOURCE, 0]], []], "a file that is wanted goes on");
+  chapters.releaseUnwanted(() => false);
+  assert.deepEqual(withdrawn, [[SOURCE, 0]]);
+  const { length } = results;
+  arrive();
+  await settle(5);
+  assert.deepEqual([reads(), results.length], [1, length], "bytes that arrive afterwards read nothing");
+  chapters.read(SOURCE, 0);
+  await says("available");
 });
 
-test("recreated chapter cache has a distinct revision generation", async () => {
-  const orchestrator = new ChapterOrchestrator({ containers: {}, fileFor: async () => null });
-  const first = orchestrator.get("source", 0);
-  await orchestrator.files.get("source:0").reading;
-  orchestrator.forget("source", 0);
-  const second = orchestrator.get("source", 0);
-  await orchestrator.files.get("source:0").reading;
-  assert.notEqual(first.generation, second.generation);
-  assert.equal(first.revision, second.revision);
+test("a complete result stays when nobody wants the file, and is not read again (AC 4.1)", { timeout: 10_000 }, async (t) => {
+  const { chapters, reads, says, arrive, withdrawn } = readingScene(t);
+  arrive();
+  chapters.read(SOURCE, 0);
+  await says("available");
+  chapters.releaseUnwanted(() => false);
+  assert.deepEqual(withdrawn, []);
+  chapters.read(SOURCE, 0);
+  await settle(3);
+  assert.equal(reads(), 1);
+});
+
+for (const [what, giveUp] of [
+  ["forgotten with its source", (chapters) => chapters.forget("source")],
+  ["given up as nobody wants the file", (chapters) => chapters.releaseUnwanted(() => false)]
+]) {
+  test(`a reading ${what} before its first result says nothing afterwards (AC 4.1)`, { timeout: 10_000 }, async () => {
+    const results = [];
+    let finish, inspected = 0;
+    const chapters = new ChapterOrchestrator({ containers: { inspect: async () => { inspected += 1; } },
+      fileFor: () => new Promise((resolve) => { finish = resolve; }), onChanged: (event) => { results.push(event); } });
+    chapters.read("source", 0);
+    await settle();
+    giveUp(chapters);
+    finish({ sourceKey: "source", fileIndex: 0 });
+    await settle(3);
+    assert.deepEqual([inspected, results], [0, []]);
+  });
+}
+
+test("a reading waits for its room, holds the size of its result, and gives it back when the source is forgotten (AC 4.1)", { timeout: 10_000 }, async (t) => {
+  let requests;
+  const memory = new IndexMemory({ reviseBudget: () => {}, changed: () => requests?.memoryChanged() });
+  const scene = readingScene(t, { packetMemory: memory.forFile(SOURCE, 0) });
+  ({ requests } = scene);
+  scene.arrive();
+  scene.chapters.read(SOURCE, 0);
+  await scene.says("pending");
+  assert.equal(scene.results.at(-1).result.resource, "memory");
+  assert.equal(memory.held(), 0);
+  memory.allow(memory.wanted());
+  await scene.says("available");
+  const { result } = scene.results.at(-1);
+  assert.equal(memory.held(), Buffer.byteLength(JSON.stringify(result)));
+  scene.chapters.forget(SOURCE);
+  assert.equal(memory.held(), 0);
+});
+
+test("a reading whose bytes are not here says once what it waits for, and that it is forgotten when it is given up (AC 4.1)", { timeout: 10_000 }, async (t) => {
+  const { chapters, says, waits } = readingScene(t);
+  chapters.read(SOURCE, 0);
+  await says("pending");
+  chapters.read(SOURCE, 0);
+  await settle(3);
+  assert.deepEqual(waits(), ["[material] waits file=01234567:0 for=chapters"]);
+  chapters.releaseUnwanted(() => false);
+  assert.deepEqual(waits().slice(1), ["[material] forgotten file=01234567:0 for=chapters"]);
+});
+
+test("a reading whose bytes are here says no wait (AC 4.1)", { timeout: 10_000 }, async (t) => {
+  const { chapters, says, arrive, waits } = readingScene(t);
+  arrive();
+  chapters.read(SOURCE, 0);
+  await says("available");
+  assert.deepEqual(waits(), []);
+});
+
+/**
+ * The reading over containers that answer when the check says: each read they are asked for is in `reads`, with the file's
+ * `onReadResult` to answer it.
+ *
+ * @param {object} [parts] - `fileFor` and `inspect` of the check.
+ */
+function answeredScene({ fileFor = async (sourceKey, fileIndex) => ({ sourceKey, fileIndex }), inspect = async () => {} } = {}) {
+  const reads = [], results = [], lines = [], withdrawn = [], listeners = new Map();
+  const chapters = new ChapterOrchestrator({
+    containers: { inspect: async (params) => { reads.push(params); await inspect(reads.length); } },
+    subscribe: (_source, fileIndex, listener) => { listeners.set(fileIndex, listener); return () => listeners.delete(fileIndex); },
+    withdraw: (_source, fileIndex) => { withdrawn.push(fileIndex); },
+    fileFor,
+    onChanged: (event) => { results.push(event); },
+    log: (line) => { lines.push(line); }
+  });
+  return { chapters, reads, results, lines, withdrawn,
+    bytesArrive: (fileIndex = 0) => listeners.get(fileIndex)({ kind: "bytes-changed" }),
+    answer: (result, read = 0) => reads[read].onReadResult("chapters", result) };
+}
+const missing = { kind: "needs-ranges", ranges: [[16, 31]] };
+const whole = () => ({ kind: "result", value: chapterResult("available", { sections: [{ id: "1", startSeconds: 0 }] }) });
+
+test("a file that the proxy does not know at the first request is read after the next one (AC 4.1)", { timeout: 10_000 }, async () => {
+  let known = false;
+  const { chapters, reads } = answeredScene({ fileFor: async (sourceKey, fileIndex) => (known ? { sourceKey, fileIndex } : null) });
+  chapters.read("source", 0);
+  await settle(3);
+  assert.equal(reads.length, 0);
+  known = true;
+  chapters.read("source", 0);
+  await until(() => reads.length === 1, "the file to be read");
+});
+
+test("a reading that failed is not begun again by a request, and is by bytes that arrive (AC 4.1)", { timeout: 10_000 }, async () => {
+  const { chapters, reads, results, bytesArrive } = answeredScene({ inspect: async (count) => { if (count === 1) throw new Error("no head"); } });
+  chapters.read("source", 0);
+  await until(() => results.length === 1, "the failure");
+  assert.equal(results[0].result.state, "error");
+  await settle(3);
+  chapters.read("source", 0);
+  await settle(3);
+  assert.equal(reads.length, 1);
+  bytesArrive();
+  await until(() => reads.length === 2, "the file to be read again");
+});
+
+test("a reading forgotten while the containers read is current no more and says nothing when it ends (AC 4.1)", { timeout: 10_000 }, async () => {
+  const { chapters, reads, results, answer } = answeredScene();
+  chapters.read("source", 0);
+  await until(() => reads.length === 1, "the file to be read");
+  assert.equal(reads[0].isCurrent(), true);
+  chapters.forget("source");
+  assert.equal(reads[0].isCurrent(), false);
+  await answer(whole());
+  assert.deepEqual(results, []);
+});
+
+test("a wait is said once however often the containers find bytes missing, and ends with a complete result (AC 4.1)", { timeout: 10_000 }, async () => {
+  const { chapters, reads, lines, answer } = answeredScene();
+  chapters.read("source", 0);
+  await until(() => reads.length === 1, "the file to be read");
+  await answer(missing);
+  await answer(missing);
+  assert.deepEqual(lines, ["[material] waits file=source:0 for=chapters"]);
+  await answer(whole());
+  chapters.forget("source");
+  assert.equal(lines.length, 1, "nothing waited when the source was forgotten");
+});
+
+test("giving up the reading of one file leaves that of another file of the source (AC 4.1)", { timeout: 10_000 }, async () => {
+  const { chapters, reads, results, withdrawn, answer } = answeredScene();
+  chapters.read("source", 0);
+  chapters.read("source", 1);
+  await until(() => reads.length === 2, "both files to be read");
+  chapters.releaseUnwanted((_source, fileIndex) => fileIndex === 1);
+  assert.deepEqual(withdrawn, [0]);
+  await answer(whole(), reads.findIndex(({ fileIndex }) => fileIndex === 1));
+  assert.deepEqual(results.map(({ fileIndex }) => fileIndex), [1]);
 });
 
 test("withdrawn chapter read cannot reserve memory after its last byte arrives", async () => {
@@ -372,40 +549,6 @@ test("withdrawn chapter read cannot reserve memory after its last byte arrives",
   finish({ version: 1, state: "available", complete: true });
   assert.equal((await work).reason, "request-obsolete");
   assert.equal(accepted, false);
-});
-
-test("chapter snapshot waits for its shared memory budget and releases its retained bytes", async () => {
-  const bytes = mkv(minimalElement(0x1043a770, edition(atom(1, 0, "Scene"))));
-  const containers = new ContainerOrchestrator();
-  const requests = new MediaReadRequests({ read: (params, statement) => containers.inspect(params, statement) });
-  const memory = new IndexMemory({ reviseBudget: () => {}, changed: () => requests.memoryChanged() });
-  const orchestrator = new ChapterOrchestrator({ containers, fileFor: async () => {
-    const params = { sourceKey: "source", fileIndex: 0, fileSize: bytes.length,
-      readRange: async (start, end) => bytes.subarray(start, end + 1), packetMemory: memory.forFile("source", 0),
-      onReadResult: (statement, result) => requests.record(params, statement, result) };
-    return params;
-  } });
-  orchestrator.get("source", 0);
-  await orchestrator.files.get("source:0").reading;
-  assert.equal(orchestrator.get("source", 0).resource, "memory");
-  assert.equal(memory.held(), 0);
-  memory.allow(memory.wanted());
-  for (let attempt = 0; attempt < 30 && orchestrator.get("source", 0).state !== "available"; attempt++) await settle();
-  assert.equal(orchestrator.get("source", 0).state, "available");
-  assert.equal(memory.held(), orchestrator.files.get("source:0").buffer.length);
-  orchestrator.forget("source", 0);
-  assert.equal(memory.held(), 0);
-});
-
-test("route rejects missing index and does not await discovery", () => {
-  const controller = new ChapterController({ sourceRegistry: { get: () => ({}) }, chapters: { get: () => ({ state: "pending" }) } });
-  let status, body;
-  const reply = { header: () => reply, code: (value) => { status = value; return reply; }, send: (value) => { body = value; } };
-  handleApiSourceChaptersGet({ params: { sourceKey: "source" }, query: {} }, reply, { chapterController: controller });
-  assert.equal(status, 400);
-  handleApiSourceChaptersGet({ params: { sourceKey: "source" }, query: { fileIndex: "0" } }, reply, { chapterController: controller });
-  assert.equal(body.state, "pending");
-  assert.equal(body.capability, "supported");
 });
 
 test("container forget prevents stale detection from repopulating its cache", async () => {

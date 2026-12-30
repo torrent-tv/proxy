@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.116.0
+
+### Minor Changes
+
+- The chapters of a film now appear as soon as their data has arrived, also after a lost connection. This version works only together with the server version that reads them.
+
 ## 2.115.1
 
 ### Patch Changes

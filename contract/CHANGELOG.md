@@ -1,5 +1,11 @@
 # @torrent-tv/contract
 
+## 0.8.0
+
+### Minor Changes
+
+- The server now receives the chapters of a film as they are read, in a way that survives a lost connection.
+
 ## 0.7.0
 
 ### Minor Changes

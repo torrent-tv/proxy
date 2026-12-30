@@ -18,9 +18,12 @@
  * @param {(output: object, seconds: number) => number | null} [parts.segmentAt] - The piece of an output a place is in,
  *   null while its pieces are not known.
  * @param {(output: object) => void} [parts.invalidateWaits] - Have the requests held on an output look again.
+ * @param {(sourceKey: string, fileIndex: number) => void} [parts.readsChapters] - Read the file's chapters, once.
+ * @param {(sourceKey: string, fileIndex: number) => void} [parts.fileSelected] - A seek has made this file the one a viewer
+ *   is in, which it was not before.
  */
 export function createViewerIntents({ outputs, viewers, renditions, quality, viewerRequests, planSoon = () => {},
-  segmentAt = () => null, invalidateWaits = () => {} }) {
+  segmentAt = () => null, invalidateWaits = () => {}, readsChapters = () => {}, fileSelected = () => {} }) {
   /** The viewer, while they are here. */
   const here = viewerId => {
     const viewer = viewers.get(viewerId);
@@ -33,7 +36,16 @@ export function createViewerIntents({ outputs, viewers, renditions, quality, vie
 
   return {
     /** @see {@link import("./ViewerRequests.js").ViewerRequests#adoptSeek} */
-    adoptSeek: (viewerId, change, arrivedAt) => viewerRequests.adoptSeek(viewerId, change, arrivedAt),
+    adoptSeek(viewerId, change, arrivedAt) {
+      // As it was before the seek, which moves the viewer.
+      const { sourceKey, selectedFileIndex } = viewers.get(viewerId)?.source ?? {};
+      const answer = viewerRequests.adoptSeek(viewerId, change, arrivedAt);
+      const { file } = change;
+      if (answer.adopted && (file.sourceKey !== sourceKey || file.fileIndex !== selectedFileIndex)) {
+        fileSelected(file.sourceKey, file.fileIndex);
+      }
+      return answer;
+    },
 
     /**
      * The soundtrack their page states. It is kept as their wish and nothing else: what they are sent is the proxy's own
@@ -76,6 +88,9 @@ export function createViewerIntents({ outputs, viewers, renditions, quality, vie
       const viewer = here(viewerId);
       if (!viewer) return;
       const now = Date.now();
+      // Once their picture plays, so that reading them delays no start.
+      const { sourceKey, selectedFileIndex } = viewer.source ?? {};
+      if (report.playing === true && Number.isInteger(selectedFileIndex)) readsChapters(sourceKey, selectedFileIndex);
       const { sessionId } = report;
       const was = { seconds: viewer.position?.seconds ?? null, playing: viewer.playing, waiting: viewer.waiting };
       const isOnOutput = sessionId !== undefined &&

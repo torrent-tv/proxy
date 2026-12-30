@@ -26,6 +26,8 @@ async function intentsOf(t) {
   const outputs = new Map([PICTURE, STEP].map((id) => [id, { id }]));
   const viewers = new Viewers();
   const told = [];
+  /** The files whose chapters were asked for. */
+  const read = [];
   const tell = (what) => (sessionId, viewerId) => { told.push([what, sessionId, viewerId, viewers.get(viewerId)?.position?.seconds]); };
   const intents = createViewerIntents({
     outputs, viewers,
@@ -37,6 +39,7 @@ async function intentsOf(t) {
     viewerRequests: {},
     planSoon: () => { told.push(["plan"]); },
     invalidateWaits: (output) => { told.push(["wake", output]); },
+    readsChapters: (sourceKey, fileIndex) => { read.push([sourceKey, fileIndex]); },
     segmentAt: (output, seconds) => { assert.equal(output, outputs.get(PICTURE)); return Math.floor(seconds / 4); }
   });
   /** A viewer on the picture, who stands at 8 s and plays, as their last report said. */
@@ -46,7 +49,7 @@ async function intentsOf(t) {
     told.length = 0;
     return viewer;
   };
-  return { intents, viewers, outputs, told, watching };
+  return { intents, viewers, outputs, told, read, watching };
 }
 
 const sessionReport = (positionSeconds, over = {}) => reportOf(SEEK_A, positionSeconds, { sessionId: PICTURE, ...over });
@@ -117,6 +120,24 @@ test("the capture of a report is paired with the time the report arrived, and wi
     intents.report("one", { ...fullReport(SEEK_A), sessionId: PICTURE }, receivedAt);
     assert.equal(viewer.linkReading().bufferCaptureReceivedAt, receivedAt);
   }
+});
+
+test("the chapters of the viewer's own file are asked for by a report that says they play, on an output or without one, and by no other (AC 4.1)", async (t) => {
+  const { intents, viewers, outputs, read } = await intentsOf(t);
+  withSeek(viewers.selectsFile("one", "source", 2), SEEK_A);
+  withSeek(viewers.selectsFile("other", "source", 3), SEEK_A);
+  viewers.of(outputs.get(PICTURE), "one");
+  const { sessionId: _session, ...withoutOutput } = sessionReport(123, { playing: true, waiting: false });
+  for (const over of [{ playing: false, waiting: true }, { playing: false, waiting: false }]) {
+    intents.report("one", sessionReport(8, over), AT);
+    intents.report("other", { ...withoutOutput, ...over }, AT);
+  }
+  assert.deepEqual(read, []);
+  intents.report("nobody", withoutOutput, AT);
+  assert.deepEqual(read, []);
+  intents.report("one", sessionReport(8, { playing: true, waiting: false }), AT);
+  intents.report("other", withoutOutput, AT);
+  assert.deepEqual(read, [["source", 2], ["source", 3]]);
 });
 
 test("the first report of a viewer who has no place yet plans the encoders (AC 3.2)", async (t) => {

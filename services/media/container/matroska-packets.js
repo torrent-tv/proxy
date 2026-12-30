@@ -1,6 +1,6 @@
 import { ElementReader } from "./ebml-stream.js";
 import { readVint } from "./ebml-reader.js";
-import { readBlockHeader } from "./matroska-clusters.js";
+import { blockSeconds, readBlockHeader } from "./matroska-clusters.js";
 import { PacketIndex } from "./PacketIndex.js";
 import { PacketRecords } from "./PacketRecords.js";
 import { isMp3Codec } from "./mp3-packet-dependencies.js";
@@ -132,7 +132,7 @@ export async function walkMatroskaPackets({ readRange, fileSize, portionBytes, l
           const ranges = await frameRanges(reader, block.element, header);
           const duration = block.duration === null ? track.defaultDurationSeconds ?? 0 : block.duration * layout.secondsPerTick / ranges.length;
           if (ranges.length > 1 && !(duration > 0)) throw new Error("Matroska laced frames need a declared or codec-derived duration.");
-          const pts = (clusterTicks + header.relativeTicks * (track.timestampScale ?? 1)) * layout.secondsPerTick - (track.codecDelaySeconds ?? 0);
+          const pts = blockSeconds(clusterTicks, header.relativeTicks, track, layout.secondsPerTick);
           const records = packets.get(header.trackNumber);
           const previousLength = records.length;
           try {

@@ -13,7 +13,7 @@ import getPort from "get-port";
 import { constants } from "node:buffer";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { createReader, createWriter } from "./contract/replica.js";
+import { createReader, createWriter, MAX_RECORDS, MAX_TEXT_BYTES } from "./contract/replica.js";
 import { openingForRequest, SourceWaitTrace } from "./utils/wait-trace.js";
 import { reserveOpening } from "./utils/opening-owner.js";
 import { handleHealthGet } from "./routes/health/get.js";
@@ -67,6 +67,7 @@ import { KeyframeTables } from "./services/media/KeyframeTables.js";
 import { contentsOf } from "./services/torrent/Contents.js";
 import { coalescedZones, withoutRepeatedZones } from "./services/torrent/map-zones.js";
 import { SubtitleWalk } from "./services/media/SubtitleWalk.js";
+import { createTrackCues } from "./services/media/TrackCues.js";
 import { containerOrchestrator, CONTAINER_HEAD_BYTES } from "./services/media/ContainerOrchestrator.js";
 import { readPlaybackDeclarations } from "./services/media/read-playback-declarations.js";
 import { DownloadMaps } from "./services/viewer/DownloadMaps.js";
@@ -139,7 +140,7 @@ function buildPortCandidates(startPort, maxAttempts = 51) {
  * @returns {Promise<{ app: import("fastify").FastifyInstance, port: number, openingTrace: SourceWaitTrace["openingTrace"] } | null>}
  */
 export async function startProxyServer({
-  host, port, bodyRoom, transcodeAudio, ffmpegBin, ffprobeBin, memoryBytes, segmentFormat, stateDir, onSubtitleCues, isRequestOpen, diagnostics, budgetPolicy,
+  host, port, bodyRoom, transcodeAudio, ffmpegBin, ffprobeBin, memoryBytes, segmentFormat, stateDir, isRequestOpen, diagnostics, budgetPolicy,
   getHealthReason, onManagedStartup, onWorkerEnded, createWorker, startupProcesses,
   isShuttingDown = () => false,
   strictPort = false,
@@ -236,6 +237,8 @@ export async function startProxyServer({
       waitTrace.source(fields.sourceKey, "process", { process: "P1", phase: "end", at: fields.endedAt,
         startedAt: fields.startedAt, endedAt: fields.endedAt, durationMs: fields.endedAt - fields.startedAt,
         outcome: fields.outcome });
+      // The torrent has become known: the subtitles of the files already selected, whose bytes may be on disk, are read.
+      if (fields.outcome === "ready") walkSelectedFiles(fields.sourceKey);
     },
     memoryBytes,
     stateDir,
@@ -247,7 +250,9 @@ export async function startProxyServer({
       chapters.forget(sourceKey);
       probeReads.forget(sourceKey);
       subtitleWalk.subtitles.forget(sourceKey);
-      // After the readers: one of them that ends hands nothing to a store made anew.
+      // After the readers: one of them that ends hands nothing to a store made anew. The owner of the subtitle lines
+      // before the stores, for the same reason.
+      trackCues.forget(sourceKey);
       materialStores.forget(sourceKey);
       keyframeTables.forget(sourceKey);
       playbackPlanner.forget(sourceKey);
@@ -259,9 +264,9 @@ export async function startProxyServer({
       encodeInputs?.bytesChanged();
     },
     // Pieces arriving is ANNOUNCED by the thread that owns the swarm; what is
-    // done about it — walking a file's new subtitle clusters and pushing what
-    // came out — happens here, because that is a reading of what the file says
-    // about itself. The walk used to run in that thread, which is what put a
+    // done about it — walking a selected file's new subtitle clusters and handing
+    // on what came out — happens here, because that is a reading of what the file
+    // says about itself. The walk used to run in that thread, which is what put a
     // container parse there.
     // The ONE forward reference here, and it is safe by construction: this fires
     // only once the worker thread is up and a piece has verified, which is long
@@ -290,12 +295,13 @@ export async function startProxyServer({
   // and no session exists yet, and a session created later is handed the very
   // object that warm read filled in.
   // Subtitles are two layers put together, and this is the one place that knows
-  // about both: what a file STATES about its subtitle tracks and how a cue is
-  // written out is the media layer's, while which clusters may be read, where
-  // the cursor stands and what one walk at a time means are the TORRENT's own
-  // rules. The media layer used to import the second directly.
+  // about both: what a file STATES about its subtitle tracks is the media
+  // layer's, while which clusters may be read and what one walk at a time means
+  // are the TORRENT's own rules. The media layer used to import the second
+  // directly.
   // What is read of a file and shown to every viewer of it, one store for each thing read.
   const materialStores = createMaterialStores({ createWriter, log: line => logger.info(line), now: Date.now,
+    maxRecords: MAX_RECORDS, maxTextBytes: MAX_TEXT_BYTES,
     // The viewers' stores are made further down; a store of a file is named only when a viewer has read something.
     onNamed: file => viewerStores.materialChanged(file) });
   const chapters = new ChapterOrchestrator({
@@ -316,14 +322,24 @@ export async function startProxyServer({
       return mediaParams.paramsFor({ sourceKey, fileIndex });
     }
   });
+  // The one owner of the lines of each text track, which the walk and the packet read hand over to.
+  const trackCues = createTrackCues({ onChanged: (file, trackIndex, change) => materialStores.cues(file, trackIndex, change), logger });
   const subtitleWalk = new SubtitleWalk({
     torrents: torrentPool,
     containers: containerOrchestrator,
     paramsFor: request => mediaParams.paramsFor(request),
     wantedSeconds: (sourceKey, fileIndex) => viewerStartsOn(outputParts.priority?.mapFor(sourceKey, fileIndex)),
-    publish: entry => onSubtitleCues?.(entry),
+    isWanted: (sourceKey, fileIndex) => viewers.forSource(sourceKey).some(viewer => viewer.source.selectedFileIndex === fileIndex),
+    trackCues,
     logger
   });
+  /** Walks each file of a source that a viewer has selected. */
+  const walkSelectedFiles = sourceKey => {
+    for (const viewer of viewers.forSource(sourceKey)) {
+      const { selectedFileIndex } = viewer.source;
+      if (Number.isInteger(selectedFileIndex)) void subtitleWalk.pushFreshCues(sourceKey, selectedFileIndex);
+    }
+  };
   // WHAT A FILE STATES ABOUT ITSELF IS READ HERE, ON THIS THREAD.
   //
   // The container layer is built from one function — `readRange(start, end)` —
@@ -819,7 +835,6 @@ export async function startProxyServer({
     handleApiSubtitlesGet(req, reply, {
       sourceRegistry,
       torrentPool,
-      viewers,
       subtitles: subtitleWalk.subtitles
     })
   );
@@ -897,7 +912,10 @@ export async function startProxyServer({
     },
     invalidateWaits: (output) => serving.invalidateWaits(output),
     readsChapters: (sourceKey, fileIndex) => chapters.read(sourceKey, fileIndex),
-    fileSelected: (sourceKey, fileIndex) => chapters.selected(sourceKey, fileIndex) });
+    fileSelected: (sourceKey, fileIndex) => {
+      chapters.selected(sourceKey, fileIndex);
+      void subtitleWalk.pushFreshCues(sourceKey, fileIndex);
+    } });
   const viewerStores = createViewerStores({ createReader, createWriter, log: line => logger.info(line), now: Date.now,
     sessionsOf: viewerId => viewerRequests.sessionsOf(viewerId), material: materialStores, intents: viewerIntents });
   outputParts.viewerChanges.on("change", () => viewerStores.sessionsChanged());
@@ -921,14 +939,6 @@ export async function startProxyServer({
     viewerIntents,
     viewerStores,
     mediaMemory: { packetIndexBytes: () => indexMemory.packetBytes() },
-    // The browser only ever knows a source by its REGISTRY key (a hash of the
-    // raw request bytes, scoped to one API session) — never the torrent
-    // pool's own key (the content's infohash, shared across a magnet and a
-    // `.torrent` naming the same film). The subtitle push subscription is
-    // recorded from a browser request and published from the pool's side, so
-    // resolving one into the other is what lets the two ends agree on what
-    // they are both calling "sourceKey".
-    sourceRegistry,
     // Which films this host holds, for the health poll the browser makes before
     // it picks a proxy. The pool is on the worker thread and this is the way to
     // it from the process that answers that poll.

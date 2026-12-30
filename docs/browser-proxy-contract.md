@@ -577,25 +577,38 @@ feed the link figure of the quality offer.
 
 ## Subtitles
 
-`GET /api/subtitles` requires `sourceKey` and `fileIndex`. Without `trackIndex`
-it reads a paired sidecar file. With `trackIndex`, it reads cues from an
-embedded text track and may take `consumerId` to subscribe that viewer to
-subsequent cue pushes. `since` asks for cues after a previously received
-cursor.
+The lines of a text track inside a film are facts of one `material.sync` store of that track, written for all viewers
+of the file (`services/viewer/MaterialStores.js`); no route or other message says them. `material` of the viewer's
+`viewing.sync` store names it in `tracks`, by the number the page knows the track by (ffmpeg's `0:s:N`).
 
-`200` returns WebVTT. Embedded cue answers may include
-`X-Subtitle-Cursor`, `X-Subtitle-Covered-Clusters`, and
-`X-Subtitle-Indexed-Clusters`; language detection may include
-`X-Subtitle-Language` and `X-Subtitle-Language-Name`. While an embedded track
-is being extracted, the response is `202` with `{ pending: true }`; the browser
-waits and repeats the request. A missing cursor or language header means that
-the browser has no value to preserve or display yet. A failed sidecar or
-embedded-track request skips that track without failing video playback.
+1. `cues/<n>` is `{ "cue": { start, end, text } }`, or `{ "cue": { "withdrawn": true } }` for a line that is taken back.
+   `n` is given when a line is first seen in this store, from 1: it names the line and orders nothing, and a line that is
+   found again has it again. `start` and `end` are in seconds of the source; `text` is without the markup of its codec.
+   A line whose end a later read states is written over.
+2. `track` is `{ clusters, cut, detectedLanguage? }`. `clusters` is how many clusters of the track the proxy has read,
+   by which a page tells when a restarted proxy has read as much as the one before. `cut` says that a line of the track
+   was left out. `detectedLanguage` is `{ code, name }` of the language the text of the lines reads as, absent while
+   there is too little of it.
+3. A line that both the walk over downloaded clusters and the read of indexed packets find is one line
+   (`services/media/TrackCues.js`): the same start to a millisecond and the same text. Both take a line's time from one
+   statement of it for each container: in MP4 with the edit list and the composition offsets of the track, in Matroska
+   with `TrackTimestampScale` and `CodecDelay`. A track whose edit list or composition table the packet index refuses
+   has the walk alone, at the times of its media.
+4. A line that begins before 0 and ends after it is shown from 0; one that begins before 0 and ends at or before it is
+   not shown.
+5. A store has at most 10 000 lines, a line at most 8 192 bytes in UTF-8 and a store at most 4 194 304 bytes. What is
+   beyond is left out, the lines found first are shown, and `cut` is true for the life of the store. A line that the
+   contract refuses for another reason is left out alone, with one `[sync] left out` line, and does not set `cut`.
 
-Subtitle cue pushes are delivered through the established proxy connection,
-not by a separate browser polling route. After reconnect, the browser repeats
-the embedded-track request with `since` to restore the subscription and receive
-missed cues.
+All text tracks of a file are walked while a present viewer has the file selected, whichever track is chosen: when a
+seek makes it the viewer's file, when pieces of it arrive, when its torrent becomes known, and while a pass has left
+downloaded clusters for the next. A source that is forgotten takes its stores and lines with it.
+
+`GET /api/subtitles?sourceKey=…&fileIndex=N` serves a subtitle FILE paired with a video: `200` WebVTT, with
+`X-Subtitle-Language` and `X-Subtitle-Language-Name` where the language is detected. The request is held until the
+bytes of the file are read; `202` `{ pending: true }` while the source is not running yet, `404` for an unknown source
+or file, `422` for a file that cannot be read as subtitles, and `400` for a request with `trackIndex`. A failed request
+skips that file without failing video playback.
 
 #### Observation-only actual action correlation
 

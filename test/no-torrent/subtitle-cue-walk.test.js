@@ -1,31 +1,24 @@
 /**
- * @file What comes out of a real cluster walk, end to end.
+ * @file What comes out of a real cluster walk, end to end: a file is built here with real clusters carrying real blocks,
+ * and the lines that come back out are stated exactly.
  *
- * This is the check the walk never had. Everything around it was covered — the
- * numbering a track is asked for by, the framing one cue's bytes carry, the
- * thread a pull is answered on — and the walk itself, six hundred lines of it,
- * had none: a file is built here with real clusters carrying real blocks, and
- * the cues that come back out are stated exactly. Two field defects landed on
- * this path in one week; a move of this code without a check that would catch a
- * regression is a change nobody can verify.
- *
- * The four things asserted are the four the walk exists for: the text of each
- * cue with its times, the found-order cursor a browser follows, the rule that
- * only already-downloaded clusters are read, and the rule that one walk fills
- * every track of the file.
+ * Asserted: the text of each line with its times, the clusters read and known, the rule that only already-downloaded
+ * clusters are read, the rule that one walk fills every track of the file, and that a pass returns a track only when
+ * something of it changed (torrent-tv/meta#574, AC 4.1). What becomes of the lines: `track-cues.test.js`.
  */
 
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 
-import { cuesHeldFor, warmSubtitleCues, forgetSubtitles, subtitleTracksOf } from "../../services/media/SubtitleCues.js";
+import { warmSubtitleCues, forgetSubtitles } from "../../services/media/SubtitleCues.js";
 import { heldFileOver } from "./helpers/held-file.js";
 import { ID, buildMatroska, clusterData, element, idBytes, uintElement, stringElement, uint32Element, trackEntry as textEntry, cueBlock as cueOf } from "./helpers/matroska-file.js";
 import { groupedBlock } from "./helpers/matroska-blocks.js";
 import { assertLinear, seeded } from "./helpers/matroska-growth.js";
 import { MatroskaContainer } from "../../services/media/container/MatroskaContainer.js";
 import { Mp4Container } from "../../services/media/container/Mp4Container.js";
+import { logger } from "../../utils/logger.js";
 
 const ID_EBML = 0x1a45dfa3;
 const ID_SEGMENT = 0x18538067;
@@ -212,28 +205,24 @@ function torrentOver(bytes, holds = () => true) {
   };
 }
 
-test("a walk of a downloaded file gives up every cue, unframed, with its times", async () => {
+/** The lines a pass returned for a track by the container's number, in order of time. */
+const linesOf = (pass, number) => [...pass.find(({ track }) => track.trackNumber === number)?.rawCues ?? []]
+  .sort((one, other) => one.startSeconds - other.startSeconds)
+  .map(({ startSeconds, endSeconds, text }) => [startSeconds, endSeconds, text]);
+/** The same for every track that the pass returned, by the number the browser knows. */
+const textsOf = (pass) => pass.map(({ track }) => [track.declaredIndex, linesOf(pass, track.trackNumber).map(([, , text]) => text)]);
+/** What the pass says of the clusters, per track. */
+const clustersOf = (pass) => pass.map(({ clusters, indexed }) => [clusters, indexed]);
+
+test("a walk of a downloaded file gives up every cue, unframed, with its times (AC 4.1)", async () => {
   const { file } = buildFile();
   const { torrent } = torrentOver(file);
   const sourceKey = "a".repeat(40);
   forgetSubtitles(sourceKey);
   try {
-    const plain = await cuesHeldFor(heldFileOver(torrent, 0, sourceKey), 2);
-    assert.deepEqual(
-      plain.cues.map((cue) => [cue.startSeconds, cue.endSeconds, cue.text]),
-      [
-        [1, 3, "First English line"],
-        [10, 11, "Second English line"]
-      ]
-    );
-
-    const ass = await cuesHeldFor(heldFileOver(torrent, 0, sourceKey), 3);
-    assert.deepEqual(
-      ass.cues.map((cue) => [cue.startSeconds, cue.endSeconds, cue.text]),
-      [
-        [1.5, 3, "Первая русская строка"],
-        [10.25, 11.25, "Вторая, с запятой"]
-      ],
+    const pass = await warmSubtitleCues(heldFileOver(torrent, 0, sourceKey));
+    assert.deepEqual(linesOf(pass, 2), [[1, 3, "First English line"], [10, 11, "Second English line"]]);
+    assert.deepEqual(linesOf(pass, 3), [[1.5, 3, "Первая русская строка"], [10.25, 11.25, "Вторая, с запятой"]],
       "the eight fields Matroska puts before the text are the container's framing, not the words"
     );
   } finally {
@@ -241,106 +230,68 @@ test("a walk of a downloaded file gives up every cue, unframed, with its times",
   }
 });
 
-test("the cursor is the order cues were FOUND, and it never repeats", async () => {
-  const { file } = buildFile();
-  const { torrent } = torrentOver(file);
-  const sourceKey = "b".repeat(40);
-  forgetSubtitles(sourceKey);
-  try {
-    const held = await cuesHeldFor(heldFileOver(torrent, 0, sourceKey), 2);
-    const cursors = held.cues.map((cue) => cue.seq);
-    assert.deepEqual(cursors, [1, 2], "two cues found, in the order they were read");
-    assert.equal(new Set(cursors).size, cursors.length, "no cue shares a cursor with another");
-  } finally {
-    forgetSubtitles(sourceKey);
-  }
-});
-
-test("a cluster whose bytes are not downloaded is left for next time", async () => {
+test("a cluster whose bytes are not downloaded is left for next time (AC 4.1)", async () => {
   const { file, clusterAt } = buildFile();
   // Everything except the pieces the SECOND cluster sits in.
   const { torrent, pieceLength } = torrentOver(file, (index) => index * pieceLength < clusterAt[1]);
   const sourceKey = "c".repeat(40);
   forgetSubtitles(sourceKey);
   try {
-    const held = await cuesHeldFor(heldFileOver(torrent, 0, sourceKey), 2);
-    assert.deepEqual(
-      held.cues.map((cue) => cue.text),
-      ["First English line"],
-      "the downloaded cluster is read and the other is not — nothing is asked of the swarm"
-    );
-    assert.equal(held.coveredClusters, 1);
-    assert.equal(held.indexedClusters, 2, "the file states two, and one is not here yet");
+    const pass = await warmSubtitleCues(heldFileOver(torrent, 0, sourceKey));
+    assert.deepEqual(textsOf(pass), [[0, ["First English line"]], [1, ["Первая русская строка"]]],
+      "the downloaded cluster is read and the other is not: nothing is asked of the swarm");
+    assert.deepEqual(clustersOf(pass), [[1, 2], [1, 2]], "the file states two, and one is not here yet");
   } finally {
     forgetSubtitles(sourceKey);
   }
 });
 
-test("one walk fills every track, and a second call reads no cluster again", async () => {
+test("one walk fills every track, and a pass with nothing new reads no cluster again and returns nothing (AC 4.1)", async () => {
   const { file, clusterAt } = buildFile();
   const { torrent, reads } = torrentOver(file);
   const sourceKey = "d".repeat(40);
   forgetSubtitles(sourceKey);
   try {
-    await cuesHeldFor(heldFileOver(torrent, 0, sourceKey), 2);
-    const clusterReads = reads.filter((range) => clusterAt.includes(range.start)).length;
-
-    const other = await cuesHeldFor(heldFileOver(torrent, 0, sourceKey), 3);
-    assert.equal(other.cues.length, 2, "the other track was filled by the same walk");
-    assert.equal(
-      reads.filter((range) => clusterAt.includes(range.start)).length,
-      clusterReads,
-      "asking for the second track reads no cluster a second time"
-    );
-  } finally {
-    forgetSubtitles(sourceKey);
-  }
-});
-
-test("the warm pass walks nothing for a file nobody has asked about", async () => {
-  const { file } = buildFile();
-  const { torrent, reads } = torrentOver(file);
-  const sourceKey = "9".repeat(40);
-  forgetSubtitles(sourceKey);
-  try {
-    assert.deepEqual(await warmSubtitleCues(heldFileOver(torrent, 0, sourceKey)), []);
-    assert.equal(reads.length, 0, "neither its head nor its Cues table was read for it");
-  } finally {
-    forgetSubtitles(sourceKey);
-  }
-});
-
-test("the warm pass reports what is new, by the number the browser knows", async () => {
-  const { file } = buildFile();
-  const { torrent } = torrentOver(file);
-  const sourceKey = "e".repeat(40);
-  forgetSubtitles(sourceKey);
-  try {
-    // A browser asking for a track is what makes a file one the walk follows.
-    await subtitleTracksOf(heldFileOver(torrent, 0, sourceKey));
     const first = await warmSubtitleCues(heldFileOver(torrent, 0, sourceKey));
-    assert.deepEqual(
-      first.map((entry) => [entry.trackIndex, entry.cues.length, entry.language]).sort(),
-      [[0, 2, "eng"], [1, 2, "rus"]].sort(),
-      "both text tracks gained two cues, numbered as ffmpeg numbers them"
-    );
-
-    const again = await warmSubtitleCues(heldFileOver(torrent, 0, sourceKey));
-    assert.deepEqual(again, [], "nothing is new the second time round");
+    assert.deepEqual(first.map(({ track }) => [track.declaredIndex, track.language]), [[0, "eng"], [1, "rus"]]);
+    assert.deepEqual(clustersOf(first), [[2, 2], [2, 2]]);
+    const clusterReads = () => reads.filter((range) => clusterAt.includes(range.start)).length;
+    const count = clusterReads();
+    assert.ok(count > 0);
+    assert.deepEqual(await warmSubtitleCues(heldFileOver(torrent, 0, sourceKey)), []);
+    assert.equal(clusterReads(), count);
   } finally {
     forgetSubtitles(sourceKey);
   }
 });
 
-test("a torrent that cannot say which pieces it holds is refused, not answered emptily", async () => {
+test("a pass that read a cluster without lines returns the tracks for the cluster (AC 4.1)", async () => {
+  const sourceKey = "e".repeat(40);
+  const empty = { ticks: 10_000, data: clusterData({ ticks: 10_000, blocks: [groupedBlock({ track: 1, relative: 0, payload: 4 })] }) };
+  const { file, clusterAt } = buildMatroska({ tracks: TWO_TEXT_TRACKS, cues: null, clusters: [lineForEach(0, "a"), empty] });
+  const { source, held } = sourceOver(sourceKey, file);
+  forgetSubtitles(sourceKey);
+  try {
+    held.ranges = [[0, clusterAt[1] - 1]];
+    const [[before]] = [clustersOf(await warmSubtitleCues(source))];
+    held.ranges = [[0, file.length - 1]];
+    const pass = await warmSubtitleCues(source);
+    assert.deepEqual(textsOf(pass), [[0, ["2 a"]], [1, ["3 a"]]], "all the lines it holds");
+    assert.deepEqual(clustersOf(pass).map(([clusters]) => clusters), [before[0] + 1, before[0] + 1]);
+  } finally {
+    forgetSubtitles(sourceKey);
+  }
+});
+
+test("a torrent that cannot say which pieces it holds reads nothing, and says so (AC 4.1)", async (t) => {
   const { file } = buildFile();
   const { torrent } = torrentOver(file);
   const sourceKey = "f".repeat(40);
   forgetSubtitles(sourceKey);
   try {
-    const held = await cuesHeldFor({ ...heldFileOver(torrent, 0, sourceKey), heldRanges: null }, 2);
-    assert.deepEqual(held.cues, []);
-    assert.equal(held.track, null, "the answer says nothing was read, not that there is nothing");
+    const warned = t.mock.method(logger, "warn", () => {});
+    assert.deepEqual(await warmSubtitleCues({ ...heldFileOver(torrent, 0, sourceKey), heldRanges: null }), []);
+    assert.equal(warned.mock.callCount(), 1);
   } finally {
     forgetSubtitles(sourceKey);
   }
@@ -390,9 +341,7 @@ function sourceOver(sourceKey, file, more = {}) {
   };
 }
 
-const textsOf = (entries) => entries.map((entry) => [entry.trackIndex, entry.cues.map((cue) => cue.text)]);
-
-test("the warm pass walks a Matroska file once and asks for what is held once, for all its text tracks", async () => {
+test("the warm pass walks a Matroska file once and asks for what is held once, for all its text tracks (AC 4.1)", async () => {
   const sourceKey = "1".repeat(40);
   const { file } = buildMatroska({ tracks: TWO_TEXT_TRACKS, clusters: [lineForEach(0, "a"), lineForEach(10_000, "b")] });
   const { container, source } = sourceOver(sourceKey, file);
@@ -409,7 +358,6 @@ test("the warm pass walks a Matroska file once and asks for what is held once, f
   };
   forgetSubtitles(sourceKey);
   try {
-    await subtitleTracksOf(source);
     await warmSubtitleCues(source);
     assert.deepEqual(counted, { walks: 1, ranges: 1 });
     await warmSubtitleCues(source);
@@ -419,22 +367,21 @@ test("the warm pass walks a Matroska file once and asks for what is held once, f
   }
 });
 
-test("every text track's push states the same clusters read and known, and its own lines", async () => {
+test("every text track has the same clusters read and known, and its own lines (AC 4.1)", async () => {
   const sourceKey = "2".repeat(40);
   const { file } = buildMatroska({ tracks: TWO_TEXT_TRACKS, clusters: [lineForEach(0, "a"), lineForEach(10_000, "b")] });
   const { source } = sourceOver(sourceKey, file);
   forgetSubtitles(sourceKey);
   try {
-    await subtitleTracksOf(source);
     const entries = await warmSubtitleCues(source);
     assert.deepEqual(textsOf(entries), [[0, ["2 a", "2 b"]], [1, ["3 a", "3 b"]]]);
-    assert.deepEqual(entries.map((entry) => [entry.walkedClusters, entry.indexedClusters, entry.cursor]), [[2, 2, 2], [2, 2, 2]]);
+    assert.deepEqual(clustersOf(entries), [[2, 2], [2, 2]]);
   } finally {
     forgetSubtitles(sourceKey);
   }
 });
 
-test("a container that does not say it walks every track is walked once for each track", async () => {
+test("a container that does not say it walks every track is walked once for each track (AC 4.1)", async () => {
   const sourceKey = "3".repeat(40);
   const asked = [];
   const tracks = [2, 3].map((trackNumber, place) => ({ trackNumber, declaredIndex: place, codecId: "S_TEXT/UTF8" }));
@@ -454,8 +401,6 @@ test("a container that does not say it walks every track is walked once for each
   };
   forgetSubtitles(sourceKey);
   try {
-    await subtitleTracksOf(source);
-    requests = 0;
     await warmSubtitleCues(source);
     assert.deepEqual(asked, [2, 3]);
     assert.equal(requests, 1, "the walks of one call share one request for the held ranges");
@@ -475,39 +420,24 @@ function watchedFile(sourceKey) {
   return { source, asks };
 }
 
-test("clusters a pass leaves for the next run are pushed to every track by that run", async () => {
+test("the clusters of the viewers' place are read first, those left for the next pass are asked for, and it returns all the lines (AC 4.1)", async () => {
   const sourceKey = "4".repeat(40);
   const { source, asks } = watchedFile(sourceKey);
   forgetSubtitles(sourceKey);
   try {
-    await subtitleTracksOf(source);
-    assert.deepEqual(textsOf(await warmSubtitleCues(source)), [[0, ["2 at 10", "2 at 20"]], [1, ["3 at 10", "3 at 20"]]]);
+    const first = await warmSubtitleCues(source);
+    assert.deepEqual(textsOf(first), [[0, ["2 at 10", "2 at 20"]], [1, ["3 at 10", "3 at 20"]]]);
+    assert.deepEqual(clustersOf(first), [[2, 4], [2, 4]]);
     assert.equal(asks.count, 1);
-    assert.deepEqual(textsOf(await warmSubtitleCues(source)), [[0, ["2 at 0", "2 at 30"]], [1, ["3 at 0", "3 at 30"]]]);
+    const second = await warmSubtitleCues(source);
+    assert.deepEqual(textsOf(second), [2, 3].map((track, place) => [place, [0, 10, 20, 30].map((at) => `${track} at ${at}`)]));
+    assert.deepEqual(clustersOf(second), [[4, 4], [4, 4]]);
   } finally {
     forgetSubtitles(sourceKey);
   }
 });
 
-test("a viewer's clusters are numbered first, then onward, then the rest, on every track", async () => {
-  const sourceKey = "5".repeat(40);
-  const { source } = watchedFile(sourceKey);
-  forgetSubtitles(sourceKey);
-  try {
-    await subtitleTracksOf(source);
-    await warmSubtitleCues(source);
-    await warmSubtitleCues(source);
-    for (const track of [2, 3]) {
-      const held = await cuesHeldFor(source, track);
-      assert.deepEqual(held.cues.map((cue) => [cue.text, cue.seq]),
-        [[`${track} at 0`, 4], [`${track} at 10`, 2], [`${track} at 20`, 1], [`${track} at 30`, 3]]);
-    }
-  } finally {
-    forgetSubtitles(sourceKey);
-  }
-});
-
-test("a cluster taken back is withdrawn from every text track by the number each line was sent under", async () => {
+test("the lines of a cluster taken back are in no track any more (AC 4.1)", async () => {
   const sourceKey = "6".repeat(40);
   // A whole cluster inside a picture block of the second one.
   const hidden = element(ID.CLUSTER, lineForEach(12_000, "hidden").data);
@@ -524,20 +454,18 @@ test("a cluster taken back is withdrawn from every text track by the number each
   const { source, held } = sourceOver(sourceKey, file);
   forgetSubtitles(sourceKey);
   try {
-    await subtitleTracksOf(source);
     held.ranges = [[0, clusterAt[1] - 1], [clusterAt[1] + 12, file.length - 1]];
     assert.deepEqual(textsOf(await warmSubtitleCues(source)),
       [[0, ["2 a", "2 hidden"]], [1, ["3 a", "3 hidden"]]]);
     held.ranges = [[0, file.length - 1]];
     const entries = await warmSubtitleCues(source);
-    assert.deepEqual(textsOf(entries), [[0, ["2 b"]], [1, ["3 b"]]]);
-    assert.deepEqual(entries.map((entry) => entry.withdrawn), [[2], [2]]);
+    assert.deepEqual(textsOf(entries), [[0, ["2 a", "2 b"]], [1, ["3 a", "3 b"]]]);
   } finally {
     forgetSubtitles(sourceKey);
   }
 });
 
-test("sixteen times as many text tracks and clusters take less than 64 times as long to warm", async () => {
+test("sixteen times as many text tracks and clusters take less than 64 times as long to warm (AC 4.1)", async () => {
   const keys = [];
   try {
     await assertLinear(30, async (count) => {
@@ -552,7 +480,6 @@ test("sixteen times as many text tracks and clusters take less than 64 times as 
         }))
       });
       const { source } = sourceOver(sourceKey, file);
-      await subtitleTracksOf(source);
       const first = await warmSubtitleCues(source);
       assert.equal(first.length, count, "every track has its line");
       return async () => async () => {
@@ -631,44 +558,43 @@ function sampledFile(count) {
   return { file, container, spans: samples.map((sample) => [sample.offset, sample.offset + sample.size - 1]) };
 }
 
-/** A fresh reading of the file each run; the plan is read unmeasured. */
-function readingOfTrack(sourceKey, file, ranges, containerOf, trackNumber, cues) {
+/** A fresh reading of the file each run, noted in `keys`; its plan, which the container keeps, is read unmeasured. */
+function readingOfTrack(keys, file, ranges, containerOf, trackNumber, cues) {
   return async () => {
-    forgetSubtitles(sourceKey);
-    const source = heldInRuns(sourceKey, file, ranges, containerOf());
-    await subtitleTracksOf(source);
+    // Several runs are arranged before the first is measured, so each reads a source of its own.
+    const sourceKey = `runs-${keys.length}`;
+    keys.push(sourceKey);
+    const container = containerOf();
+    await container.readSubtitlePlan();
+    const source = heldInRuns(sourceKey, file, ranges, container);
     return async () => {
-      assert.equal((await cuesHeldFor(source, trackNumber)).cues.length, cues);
+      assert.equal(linesOf(await warmSubtitleCues(source), trackNumber).length, cues);
     };
   };
 }
 
-test("sixteen times as many clusters in as many held runs take less than 64 times as long to walk", async () => {
+test("sixteen times as many clusters in as many held runs take less than 64 times as long to walk (AC 4.1)", async () => {
   const keys = [];
   try {
     await assertLinear(1250, async (count) => {
-      const sourceKey = `runs-walk-${count}`;
-      keys.push(sourceKey);
       const { file, spans } = separatedClusters(count);
       // The head of the file is in the first run, with the first cluster.
       const ranges = [[0, spans[0][1]], ...spans.slice(1)];
-      return readingOfTrack(sourceKey, file, ranges, () => matroskaOver(file), 2, count);
+      return readingOfTrack(keys, file, ranges, () => matroskaOver(file), 2, count);
     });
   } finally {
     for (const key of keys) forgetSubtitles(key);
   }
 });
 
-test("sixteen times as many MP4 subtitle samples in as many held runs take less than 64 times as long to read", async () => {
+test("sixteen times as many MP4 subtitle samples in as many held runs take less than 64 times as long to read (AC 4.1)", async () => {
   const keys = [];
   try {
     await assertLinear(1000, async (count) => {
-      const sourceKey = `runs-mp4-${count}`;
-      keys.push(sourceKey);
       const { file, container, spans } = sampledFile(count);
       // Half of each sample has arrived, and the whole of the last one: every sample is asked about, one is read.
       const ranges = spans.map(([start, end], place) => [start, place === count - 1 ? end : start + 1]);
-      return readingOfTrack(sourceKey, file, ranges, () => container, 1, 1);
+      return readingOfTrack(keys, file, ranges, () => container, 1, 1);
     });
   } finally {
     for (const key of keys) forgetSubtitles(key);
@@ -695,22 +621,23 @@ function runsBeside(random, spans, length, inside = []) {
 const wholeInARun = (spans, ranges) =>
   spans.flatMap(([start, end], place) => (ranges.some(([from, to]) => start >= from && end <= to) ? [place] : []));
 
-test("an MP4 sample is read exactly when one held run has all of it, at the edges of the runs too", async () => {
+test("an MP4 sample is read exactly when one held run has all of it, at the edges of the runs too (AC 4.1)", async () => {
   const sourceKey = "runs-mp4-equal";
   const { file, container, spans } = sampledFile(12);
   try {
     for (let seed = 0; seed < 300; seed += 1) {
       const ranges = runsBeside(seeded(58700 + seed), spans, file.length);
       forgetSubtitles(sourceKey);
-      const held = await cuesHeldFor(heldInRuns(sourceKey, file, ranges, container), 1);
-      assert.deepEqual(held.cues.map((cue) => cue.source / 8), wholeInARun(spans, ranges), `seed ${58700 + seed}`);
+      const pass = await warmSubtitleCues(heldInRuns(sourceKey, file, ranges, container));
+      // Sample `n` begins at second `n`.
+      assert.deepEqual(linesOf(pass, 1).map(([start]) => start), wholeInARun(spans, ranges), `seed ${58700 + seed}`);
     }
   } finally {
     forgetSubtitles(sourceKey);
   }
 });
 
-test("a Matroska cluster is read exactly when one held run has all of it, at the edges of the runs too", async () => {
+test("a Matroska cluster is read exactly when one held run has all of it, at the edges of the runs too (AC 4.1)", async () => {
   const sourceKey = "runs-walk-equal";
   const { file, spans } = separatedClusters(8);
   const container = matroskaOver(file);
@@ -726,9 +653,9 @@ test("a Matroska cluster is read exactly when one held run has all of it, at the
         if (!oneRunHolds(ranges, start, end)) past.push([start, end]);
         return readHeld(start, end);
       };
-      const held = await cuesHeldFor(source, 2);
+      const pass = await warmSubtitleCues(source);
       assert.deepEqual(past, [], `seed ${58800 + seed}: every read lies inside one held run`);
-      assert.deepEqual(held.cues.map((cue) => cue.text), wholeInARun(spans, ranges).map((place) => `line ${place}`),
+      assert.deepEqual(linesOf(pass, 2).map(([, , text]) => text), wholeInARun(spans, ranges).map((place) => `line ${place}`),
         `seed ${58800 + seed}`);
     }
   } finally {
@@ -736,7 +663,7 @@ test("a Matroska cluster is read exactly when one held run has all of it, at the
   }
 });
 
-test("the warm pass pushes the lines of every MP4 text track", async () => {
+test("a pass returns the lines of every MP4 text track (AC 4.1)", async () => {
   const sourceKey = "runs-mp4-tracks";
   const { file, container, spans } = sampledFile(4);
   const { tracks: [first] } = await container.readSubtitlePlan();
@@ -747,9 +674,8 @@ test("the warm pass pushes the lines of every MP4 text track", async () => {
   forgetSubtitles(sourceKey);
   try {
     const source = heldInRuns(sourceKey, file, [[0, spans.at(-1)[1]]], container);
-    await subtitleTracksOf(source);
     const entries = await warmSubtitleCues(source);
-    assert.deepEqual(entries.map((entry) => [entry.trackIndex, entry.cues.length]), [[0, 2], [1, 2]]);
+    assert.deepEqual(entries.map(({ track, rawCues }) => [track.declaredIndex, rawCues.length]), [[0, 2], [1, 2]]);
   } finally {
     forgetSubtitles(sourceKey);
   }
@@ -763,8 +689,7 @@ test("an MP4 sample of no bytes with nothing downloaded is not counted as read",
   forgetSubtitles(sourceKey);
   try {
     const source = heldInRuns(sourceKey, file, [], container);
-    await subtitleTracksOf(source);
-    assert.equal((await cuesHeldFor(source, 1)).coveredClusters, 0);
+    assert.deepEqual(await warmSubtitleCues(source), []);
   } finally {
     forgetSubtitles(sourceKey);
   }

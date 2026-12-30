@@ -114,7 +114,7 @@ A request body longer than one data-channel message (256 KiB) is taken only when
 | both | `viewing.sync` | the store the proxy writes for that viewer: the answer to the seek, the quality advice, the sessions the viewer's page addresses and the stores of the viewer's file |
 | both | `material.sync` | a store of a file (its chapters or one text track), written by the proxy, in frames when it is long; the page sends its questions about it |
 
-The sender of the first valid event on a peer connection is its viewer. One kind still has a form of its own, from the proxy: `subtitle-cues`.
+The sender of the first valid event on a peer connection is its viewer.
 
 ### HealthCollector
 

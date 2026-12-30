@@ -276,9 +276,23 @@ export function createWriter({ type, log, now }) {
     return true;
   };
 
+  /** Why a record is refused for what it holds, whatever room the store has; null when it is not. */
+  function refusalOf(table, key, record) {
+    const row = String(key);
+    if (!hasTable(type, table)) return "foreign";
+    if (!isRecordKey(row)) return "schema";
+    return refusedRecord(type, table, record)
+      ?? (!store.hasRow(table, row) && store.getRowCount(table) >= MAX_RECORDS ? "size" : null);
+  }
+
   return {
     store: readOnly(store),
     id,
+    /** For who must know why before it writes; nothing is logged. */
+    refusalOf,
+    /** The bounds of a record that this writer refuses beyond, for who looks before it writes. */
+    maxRecords: MAX_RECORDS,
+    maxTextBytes: MAX_TEXT_BYTES,
     set: (fact, value) => put(
       "values", fact, refusedValue(type, fact, value),
       () => valueBytes(fact, value) - (store.hasValue(fact) ? valueBytes(fact, store.getValue(fact)) : 0),
@@ -286,13 +300,9 @@ export function createWriter({ type, log, now }) {
     ),
     setRecord(table, key, record) {
       const row = String(key);
-      const isForeign = !hasTable(type, table);
-      const refusal = isForeign ? "foreign"
-        : !isRecordKey(row) ? "schema"
-          : refusedRecord(type, table, record)
-            ?? (!store.hasRow(table, row) && store.getRowCount(table) >= MAX_RECORDS ? "size" : null);
+      const refusal = refusalOf(table, key, record);
       return put(
-        "records", isForeign ? table : `${table}/${row}`, refusal,
+        "records", refusal === "foreign" && !hasTable(type, table) ? table : `${table}/${row}`, refusal,
         () => recordBytes(row, record) - (store.hasRow(table, row) ? recordBytes(row, store.getRow(table, row)) : 0),
         () => store.setRow(table, row, record)
       );

@@ -25,17 +25,15 @@ part of the session identity so different tracks never share a session.
 - **THEN** ffmpeg maps `0:a:1` and a later request with `audioTrackIndex: 0`
   gets a different session
 
-### Requirement: Embedded subtitles as WebVTT
-`GET /api/subtitles?sourceKey&fileIndex&trackIndex` SHALL stream the chosen
-embedded TEXT subtitle track converted to WebVTT, starting the response as
-soon as ffmpeg produces output. A track that produces no output (image-based
-or broken) SHALL return 422 before any body. Extraction MUST stop when the
-client disconnects.
+### Requirement: Subtitle files as WebVTT
+`GET /api/subtitles?sourceKey&fileIndex` SHALL serve a subtitle file of the
+torrent converted to WebVTT. The lines of an embedded text track are not served
+by this route: they are facts of the track's store.
 
-#### Scenario: Text track extracted
-- **WHEN** the client requests a text subtitle track
+#### Scenario: A subtitle file
+- **WHEN** the client requests a `.srt` file of the torrent
 - **THEN** the response is `text/vtt` starting with `WEBVTT` and real cues
 
-#### Scenario: Image-based track refused
-- **WHEN** the client requests a PGS/VobSub track
-- **THEN** the proxy responds 422 with an explanatory error
+#### Scenario: A request that names a track
+- **WHEN** the request has a `trackIndex`
+- **THEN** the proxy responds 400

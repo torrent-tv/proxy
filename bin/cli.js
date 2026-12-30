@@ -416,12 +416,8 @@ async function startProxy() {
     profileStartSeconds: Number(options.profileStart) || 0,
     heapSnapshots: options.heapSnapshots === true,
     pinnedPreset: typeof options.pinPreset === "string" && options.pinPreset.trim() ? options.pinPreset.trim() : null,
-    // Late-bound the same way `webRtcManager` is below: the torrent pool is
-    // built inside `startProxyServer`, before `dataChannelHandler` — the
-    // thing that actually owns a channel to push down — exists.
-    onSubtitleCues: (event) => dataChannelHandler?.publishSubtitleCues(event),
-    // Late-bound for the same reason: what the connections carry beyond the
-    // film is counted by the data-channel handler, built further down.
+    // Late-bound the same way `webRtcManager` is below: what the connections carry
+    // beyond the film is counted by the data-channel handler, built further down.
     onStateChanged: () => void stateReporter.changed(),
     // Asked by a request of a data channel, so the handler is there; one that came past it has no id to ask about.
     isRequestOpen: (requestId) => dataChannelHandler?.isRequestOpen(requestId) ?? true
@@ -673,12 +669,6 @@ async function startProxy() {
     proxyId: clientId,
     logger,
     bodyRoom,
-    // Who wants pushed subtitle cues for a file, by name. Late-bound like the
-    // rest: the registry lives on the manager, built inside `startProxyServer`
-    // with this handler already in hand. The transport gets opaque ids and
-    // never learns what a viewer is.
-    viewersWantingCues: (sourceKey, fileIndex) =>
-      started?.outputParts?.viewers?.wantingCues?.(sourceKey, fileIndex) ?? [],
     // Lets a stuck send queue ask the transport what it is doing. Late-bound:
     // the manager is created below, with this handler already in hand.
     getTransportSnapshot: (sessionId) => webRtcManager?.getTransportSnapshot(sessionId) ?? null,

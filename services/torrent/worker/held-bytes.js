@@ -21,7 +21,7 @@ const FILE_READS_AT_ONCE = Math.max(1, Number.parseInt(process.env.UV_THREADPOOL
  * way, and only download progress is counted from the bitfield
  * (`pieceDownloadedBytes` there). They are here because
  * of that and for no other reason — everything else that used to keep them
- * company, the subtitle plan and the cue walk and the cursor a browser follows,
+ * company, the subtitle plan and the cue walk,
  * is what a FILE says about itself and moved to the thread the sessions are on
  * (2026-09-15).
  *

@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.117.0
+
+### Minor Changes
+
+- Subtitles from inside a film now keep every line that has been read, each once, also after a lost connection or a restart. This version works only together with the server version that reads them.
+
 ## 2.116.0
 
 ### Minor Changes

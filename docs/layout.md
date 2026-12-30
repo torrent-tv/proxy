@@ -85,11 +85,13 @@ The request and response fields the page relies on:
     (`readAgainIfUnanswered`). The second reader is the packet probe
     (`probe-packets.js`, packet records through ffprobe); the fuller answer
     stands (`KeyframeTable`).
-  - `SubtitleOrchestrator` — the track list and the cues behind `Container`
-    tracks. It is handed the cue reading; it does not import torrent code.
-  - `SubtitleCues` (the plan, the found-order cursor, one walk of a file at a
-    time, withdrawn cues) and `SubtitleWalk` (the walk over held bytes that
-    pushes new cues to viewers; every free variable is a port).
+  - `SubtitleOrchestrator` — the packet read of an embedded subtitle track and
+    the text of a subtitle file, behind `Container`. It is handed the owner of
+    the lines; it does not import torrent code.
+  - `SubtitleCues` (the plan, one walk of a file at a time, lines taken back),
+    `SubtitleWalk` (the walk over held bytes of a file that a viewer has
+    selected; every free variable is a port) and `TrackCues` (the one owner of
+    a text track's lines: what the walk and the packet read find, merged).
   - `playback-planner.js` — the playback plan from the file's shared container
     declarations (`playback-declarations.js`). `mode` is advisory; the browser
     decides per track.
@@ -203,7 +205,7 @@ addresses and the stores of the viewer's file), attaches the viewer's connection
 which seek is adopted, once. What each fact
 does is `server/viewer-intents.js`, handed in by `server.js`, as are the replicas of `contract/replica.js`: this layer imports nothing
 above itself. `MaterialStores` keeps one store of each thing read of a file (`material.sync`), written for all its
-viewers: the chapters. `Assignments` keeps which output answered an address, with the ids of the requests it answered.
+viewers: the chapters and the lines of each text track. `Assignments` keeps which output answered an address, with the ids of the requests it answered.
 `PriorityMap` and `DownloadMaps` turn viewers into the download map;
 `watched-addresses.js` holds prepared and watched addresses.
 

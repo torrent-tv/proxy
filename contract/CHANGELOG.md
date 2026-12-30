@@ -1,5 +1,11 @@
 # @torrent-tv/contract
 
+## 0.9.0
+
+### Minor Changes
+
+- The server now receives the subtitle lines of a film as they are read, in a way that survives a lost connection.
+
 ## 0.8.0
 
 ### Minor Changes

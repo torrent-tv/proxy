@@ -1,28 +1,17 @@
 /**
- * @file Subtitle orchestrator — the track list and the cues, behind the
+ * @file Subtitle orchestrator — the packet read of an embedded track and the text of a subtitle file, behind the
  * Container/Track abstraction.
  *
- * Provides per-file track list and cue streaming, with the same "only already
- * downloaded clusters" rule as before. Controllers (HTTP or data-channel)
- * depend on this, not on the worker module directly. Delegates to
- * `ContainerOrchestrator` for track enumeration so subtitle tracks and their
- * flags come from the unified `ContainerTrack` hierarchy.
- *
- * **The cue reading is HANDED IN, not imported, and that is the layer boundary.**
- * Which clusters may be read, where the cursor stands and what one walk at a
- * time means are the TORRENT's rules, and they live in
- * `torrent-worker/subtitle-cues.js`. This file used to import them, so the media
- * layer named the torrent's worker — the one direction the layers may not go.
- * Now the wiring puts the two together (`server/controllers/SubtitleController.js`) and
- * this can be exercised with four plain functions.
+ * The lines a packet read finds are handed to their owner (`TrackCues.js`), which the walk hands to as well. A subtitle
+ * file is converted here to WebVTT.
  */
 
 import { logger } from "../../utils/logger.js";
 import { createHash } from "node:crypto";
 import { SubtitleFileContainer } from "./container/SubtitleFileContainer.js";
 import { TextSubtitleTrack } from "./tracks/TextSubtitleTrack.js";
-import { detectLanguage } from "./tracks/language-detect.js";
 import { strictReader, isUnavailable } from "./container/unavailable.js";
+import { sayRefusedTimestampScales } from "./SubtitleCues.js";
 
 /** One packet of a track, as the decoded cues are kept by. */
 function packetIdentity(packet) {
@@ -32,7 +21,15 @@ function packetIdentity(packet) {
 export class SubtitleOrchestrator {
   #documents = new Map();
   #documentListeners = new Map();
+  /**
+   * What the packet reads hold, by `sourceKey:fileIndex` and then by track number. A read takes its file's before its first
+   * await, as it takes the reading of the lines' owner: forgetting drops it, with whatever such a read still puts in it.
+   *
+   * @type {Map<string, Map<number, object>>}
+   */
   #packetCues = new Map();
+  #trackCues;
+  #forget;
 
   /** Decode only the indexed subtitle packets whose bytes are already held. */
   async inspectPackets(params) {
@@ -41,8 +38,14 @@ export class SubtitleOrchestrator {
     const requestId = params.requestId;
     let result;
     try {
+      // Taken before the first read: what this read finds of a source forgotten meanwhile is dropped.
+      const reading = this.#trackCues.readingOf(params.sourceKey);
+      const file = `${params.sourceKey}:${params.fileIndex}`;
+      let held = this.#packetCues.get(file);
+      if (!held) this.#packetCues.set(file, held = new Map());
       const container = await this.containers.containerFor(params);
       const track = (await container.readTracks()).find(track => track.type === "subtitle" && track.declaredIndex === params.subtitleTrackIndex);
+      sayRefusedTimestampScales(container);
       if (track?.isTextBased?.() !== true) throw new Error("The selected subtitle track is not supported.");
       const packetResult = typeof this.containers.inspect === "function"
         ? await this.containers.inspect({ ...params, onReadStart: undefined, onReadResult: undefined,
@@ -52,19 +55,8 @@ export class SubtitleOrchestrator {
         ? packetResult.value.inputFor({ trackId: track.trackNumber, ...params.packetInterval }) : packetResult;
       if (input.kind !== "result") result = { ...input, requestId };
       else {
-        const key = `${params.sourceKey}:${params.fileIndex}:${track.trackNumber}`;
-        let state = this.#packetCues.get(key);
-        if (!state) {
-          this.#packetCues.set(key, state = { track, packets: new Map(), cursor: 0, ready: false });
-          state.seed = Promise.resolve().then(async () => {
-            const existing = await this.cues.held?.(null, params.fileIndex, params.sourceKey, track.trackNumber);
-            state.cursor = (existing?.cues ?? []).reduce((highest, cue) => Math.max(highest, Number(cue.seq) || 0), 0);
-          }).catch(error => {
-            if (this.#packetCues.get(key) === state) this.#packetCues.delete(key);
-            throw error;
-          });
-        }
-        await state.seed;
+        let state = held.get(track.trackNumber);
+        if (!state) held.set(track.trackNumber, state = { track, packets: new Map() });
         const read = strictReader(params.readRange, params.fileSize);
         const pending = [];
         let readBytes = 0;
@@ -89,40 +81,19 @@ export class SubtitleOrchestrator {
         // the viewer stood when the read began. A position report moves that
         // stand every 1.5 s, so a read that crossed one used to throw away the
         // cues it had read, and those lines never reached the page
-        // (torrent-tv/meta#7). They are kept and published; only a forgotten
-        // source cannot take them.
+        // (torrent-tv/meta#7). They are kept and handed on. Those of a source
+        // forgotten meanwhile go into what was taken of it before the first
+        // read, which is held no more, and the owner of the lines drops them.
         const obsolete = params.isCurrent?.() === false;
-        if (this.#packetCues.get(key) !== state) {
+        if (pending.length > 0) {
+          for (const { identity, cue } of pending) state.packets.set(identity, cue);
+          this.#trackCues.packets(reading, { sourceKey: params.sourceKey, fileIndex: params.fileIndex, name: params.label },
+            track, [...state.packets.values()].sort((first, second) => first.startSeconds - second.startSeconds));
+        }
+        if (obsolete || this.#packetCues.get(file) !== held) {
           return { kind: "terminal", reason: "request-obsolete", requestId };
         }
-        state.ready = true;
-        const ordered = () => [...state.packets.values()].sort((first, second) => first.startSeconds - second.startSeconds);
-        const previous = new Map(TextSubtitleTrack.finalizeCues(ordered(), track.codecId).map(cue => [cue.seq, cue]));
-        pending.filter(({ identity }) => !state.packets.has(identity)).forEach(({ identity, cue }) => {
-          const complete = { ...cue, seq: ++state.cursor };
-          state.packets.set(identity, complete);
-        });
-        const withdrawn = [];
-        const bySeq = new Map([...state.packets.values()].map(packet => [packet.seq, packet]));
-        for (const cue of TextSubtitleTrack.finalizeCues(ordered(), track.codecId)) {
-          const old = previous.get(cue.seq);
-          if (old && old.endSeconds !== cue.endSeconds) {
-            withdrawn.push(cue.seq);
-            const raw = bySeq.get(cue.seq);
-            raw.seq = ++state.cursor;
-          }
-        }
-        const fresh = TextSubtitleTrack.finalizeCues(ordered(), track.codecId).filter(cue => !previous.has(cue.seq));
-        if (fresh.length) {
-          const cues = fresh;
-          this.cues.publish?.({ sourceKey: params.sourceKey, fileIndex: params.fileIndex,
-            trackIndex: track.declaredIndex, cues, withdrawn, language: track.language ?? "",
-            detectedLanguage: detectLanguage(TextSubtitleTrack.finalizeCues([...state.packets.values()], track.codecId).map(cue => cue.text).join("\n")),
-            cursor: state.cursor, spanStartSeconds: cues[0]?.startSeconds ?? null,
-            spanEndSeconds: cues.at(-1)?.endSeconds ?? null, walkedClusters: 0, indexedClusters: 0 });
-        }
-        if (obsolete) return { kind: "terminal", reason: "request-obsolete", requestId };
-        result = { kind: "result", value: { cues: [...state.packets.values()], track, coveredClusters: 0, indexedClusters: 0 }, requestId };
+        result = { kind: "result", value: { cues: [...state.packets.values()], track }, requestId };
       }
     } catch (error) {
       result = isUnavailable(error)
@@ -221,19 +192,10 @@ export class SubtitleOrchestrator {
     return this.#documents.get(`${sourceKey}:${fileIndex}`) ?? null;
   }
 
-  hasPacketCues(sourceKey, fileIndex, declaredIndex) {
-    return this.#packetCuesOf(sourceKey, fileIndex, declaredIndex) !== null;
-  }
-
   /** What is held of the track declared at this index: the cues are kept by the container's own track number. */
   #packetCuesOf(sourceKey, fileIndex, declaredIndex) {
-    const prefix = `${sourceKey}:${fileIndex}:`;
-    const found = [...this.#packetCues].find(([key, state]) => key.startsWith(prefix) && state.track.declaredIndex === declaredIndex);
-    return found?.[1] ?? null;
-  }
-
-  hasTrackDeclaration(sourceKey, fileIndex) {
-    return this.containers.tracks?.has(`${sourceKey}:${fileIndex}`) === true;
+    const held = [...this.#packetCues.get(`${sourceKey}:${fileIndex}`)?.values() ?? []];
+    return held.find(state => state.track.declaredIndex === declaredIndex) ?? null;
   }
 
   /** Subscribe before checking, so publication cannot be missed. */
@@ -264,101 +226,15 @@ export class SubtitleOrchestrator {
   }
   /**
    * @param {import("./ContainerOrchestrator.js").ContainerOrchestrator} containerOrchestrator
-   * @param {object} [cues] - How the torrent reads subtitle cues: `warm`,
-   *   `tracksOf`, `declaredTracksOf`, `forget`. Absent, this answers from the
-   *   containers alone, which is what a proxy with no torrent behind it can do.
+   * @param {object} [parts]
+   * @param {ReturnType<typeof import("./TrackCues.js").createTrackCues>} [parts.trackCues] - The owner of the lines of the
+   *   embedded tracks; absent where only subtitle files are read.
+   * @param {(sourceKey: string, fileIndex?: number) => void} [parts.forget] - Forgets what the walk holds of a source.
    */
-  constructor(containerOrchestrator, cues = {}) {
+  constructor(containerOrchestrator, { trackCues, forget } = {}) {
     this.containers = containerOrchestrator;
-    this.cues = cues ?? {};
-  }
-
-  /**
-   * Tracks for menu — text tracks via domain, enriched with ContainerTrack flags.
-   * Falls back to container tracks when domain has no plan yet.
-   * @param {object} torrent
-   * @param {number} fileIndex
-   * @param {string} sourceKey
-   * @param {(start:number,end:number)=>Promise<Buffer|null>} [readRange]
-   * @param {number} [fileSize]
-   * @returns {Promise<import("./tracks/index.js").ContainerTrack[]>}
-   */
-  async getTracks(torrent, fileIndex, sourceKey, readRange, fileSize) {
-    const known = this.containers.tracks?.get(`${sourceKey}:${fileIndex}`);
-    if (Array.isArray(known)) return known.filter(track => track.type === "subtitle");
-    try {
-      const domain = await this.cues.tracksOf?.(torrent, fileIndex, sourceKey);
-      if (Array.isArray(domain) && domain.length > 0) return domain;
-    } catch {}
-    if (readRange && Number.isFinite(fileSize)) {
-      try {
-        const tracks = await this.containers.getTracks({ sourceKey, fileIndex, readRange, fileSize, label: torrent?.files?.[fileIndex]?.name ?? "" });
-        return tracks.filter((t) => t.type === "subtitle");
-      } catch {}
-    }
-    return [];
-  }
-
-  /**
-   * Declared subtitle tracks in container order (including image tracks) — for declaredIndex alignment.
-   */
-  async getDeclaredTracks(torrent, fileIndex, sourceKey) {
-    const known = this.containers.tracks?.get(`${sourceKey}:${fileIndex}`);
-    if (Array.isArray(known)) return known.filter(track => track.type === "subtitle");
-    try {
-      return (await this.cues.declaredTracksOf?.(torrent, fileIndex, sourceKey)) ?? [];
-    } catch {
-      return [];
-    }
-  }
-
-  /**
-   * The cues a file already holds for one track.
-   *
-   * The PULL path: a browser asking `/api/subtitles` rather than being pushed
-   * to. It runs the same walk as the push, on this thread — it used to be sent
-   * to the torrent thread as a command, and when that command went the guard
-   * here answered an EMPTY document instead of failing, which is
-   * indistinguishable from a file that genuinely holds no cues. That is the one
-   * failure this whole path is written to avoid, so an absent walk says so.
-   *
-   * @param {object} torrent
-   * @param {number} fileIndex
-   * @param {string} sourceKey
-   * @param {number} trackNumber
-   * @returns {Promise<{ cues: object[], coveredClusters: number, indexedClusters: number, track: object | null }>}
-   */
-  async getCues(torrent, fileIndex, sourceKey, trackNumber) {
-    const packets = this.#packetCues.get(`${sourceKey}:${fileIndex}:${trackNumber}`);
-    if (packets) return packets.ready
-      ? { cues: [...packets.packets.values()].sort((first, second) => first.startSeconds - second.startSeconds),
-        track: packets.track, coveredClusters: 0, indexedClusters: 0 } : null;
-    if (typeof this.cues.held !== "function") {
-      logger.warn(
-        "subtitle-orchestrator: no walk was supplied, so no cue can be read — " +
-        "an empty document here would be indistinguishable from a file with none"
-      );
-      return null;
-    }
-    try {
-      const answer = await this.cues.held(torrent, fileIndex, sourceKey, trackNumber);
-      return answer?.track ? answer : null;
-    } catch (e) {
-      logger.warn(`subtitle-orchestrator: getCues failed: ${e?.message ?? e}`);
-      return null;
-    }
-  }
-
-  /**
-   * Warm all subtitle tracks of a file — called periodically and on verified pieces.
-   * Returns per-track fresh cues for push.
-   */
-  async warm(torrent, fileIndex, sourceKey) {
-    try {
-      return (await this.cues.warm?.(torrent, fileIndex, sourceKey)) ?? [];
-    } catch {
-      return [];
-    }
+    this.#trackCues = trackCues;
+    this.#forget = forget;
   }
 
   /**
@@ -384,31 +260,10 @@ export class SubtitleOrchestrator {
     return { vtt, language: TextSubtitleTrack.detectLanguageFromVtt(vtt) };
   }
 
-  /**
-   * Cues held for an embedded track as WebVTT, and the language of the track.
-   *
-   * Two things this reads, and each of them was wrong before 2.68.1. It reads
-   * the cues through `finalizeCues`, so what reaches the detector is the words
-   * and not ASS's `{\…}` override groups, which are Latin on a Russian track.
-   * And it reads EVERY cue held so far, not the subset being sent: a
-   * re-subscription after a reconnect asks only for what the page missed,
-   * which can be three lines, and three lines are not a sample of a language.
-   *
-   * @param {object[]} sending - The cues this answer carries.
-   * @param {object[]} held - Every cue held for the track so far.
-   * @param {string} codecId
-   * @returns {{ vtt: string, language: string | null }}
-   */
-  cuesAsVtt(sending, held, codecId) {
-    return {
-      vtt: TextSubtitleTrack.cuesToVtt(sending, codecId),
-      language: detectLanguage(TextSubtitleTrack.finalizeCues(held, codecId).map((cue) => cue.text).join("\n"))
-    };
-  }
-
   forget(sourceKey, fileIndex) {
-    const prefix = fileIndex === undefined ? `${sourceKey}:` : `${sourceKey}:${fileIndex}:`;
-    for (const key of this.#packetCues.keys()) if (key.startsWith(prefix)) this.#packetCues.delete(key);
+    for (const key of this.#packetCues.keys()) {
+      if (fileIndex === undefined ? key.startsWith(`${sourceKey}:`) : key === `${sourceKey}:${fileIndex}`) this.#packetCues.delete(key);
+    }
     for (const key of this.#documents.keys()) {
       if (fileIndex === undefined ? key.startsWith(`${sourceKey}:`) : key === `${sourceKey}:${fileIndex}`) this.#documents.delete(key);
     }
@@ -419,7 +274,7 @@ export class SubtitleOrchestrator {
         this.#documents.delete(key);
       }
     }
-    this.cues.forget?.(sourceKey, fileIndex);
+    this.#forget?.(sourceKey, fileIndex);
     this.containers.forget(sourceKey, fileIndex);
   }
 }

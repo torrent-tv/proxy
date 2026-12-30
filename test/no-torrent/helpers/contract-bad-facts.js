@@ -86,6 +86,19 @@ export const GOOD = {
 
 const advice = (over = {}) => ({ sessionId: "session-1", requestedHeight: 720, requestedUrgent: true, ...over });
 const sessionIds = (count) => Array.from({ length: count }, (_, index) => `session-${index}`);
+/** What is said of a track in a form the contract does not have, each with why. */
+export const BAD_TRACKS = [
+  { what: "a track without the clusters read", track: { cut: false }, reason: "schema" },
+  { what: "a track that does not say whether it is cut", track: { clusters: 1 }, reason: "schema" },
+  { what: "a track with fewer clusters than none", track: { clusters: -1, cut: false }, reason: "schema" },
+  { what: "a track with the language of the plan", track: { clusters: 1, cut: false, language: "en" }, reason: "schema" },
+  { what: "a track whose detected language is null", track: { clusters: 1, cut: false, detectedLanguage: null }, reason: "schema" },
+  { what: "a track whose detected language is its code alone", track: { clusters: 1, cut: false, detectedLanguage: "fr" }, reason: "schema" },
+  { what: "a track whose detected language has no name", track: { clusters: 1, cut: false, detectedLanguage: { code: "fr" } }, reason: "schema" },
+  { what: "a track whose detected language has an empty code", track: { clusters: 1, cut: false, detectedLanguage: { code: "", name: "French" } }, reason: "schema" },
+  { what: "a track whose detected language has a field too many", track: { clusters: 1, cut: false, detectedLanguage: { code: "fr", name: "French", sure: true } }, reason: "schema" },
+  { what: "a track whose detected language has a name of 257 characters", track: { clusters: 1, cut: false, detectedLanguage: { code: "fr", name: "k".repeat(257) } }, reason: "size" }
+];
 
 /**
  * @type {Array<{ what: string, type: string, reason: string, fact: string | RegExp,
@@ -181,6 +194,8 @@ export const BAD_FACTS = [
     spoil: ({ store }) => store.setCell("chapters", "2", "chapter", section), carried: crossed(/"chapters"/) })),
   ...BAD_STATES.map(({ what, state, reason }) => ({ what, type: "material.sync", reason, fact: "state",
     spoil: ({ store }) => store.setValue("state", state), carried: crossed(/"state":/) })),
+  ...BAD_TRACKS.map(({ what, track, reason }) => ({ what, type: "material.sync", reason, fact: "track",
+    spoil: ({ store }) => store.setValue("track", track), carried: crossed(/"track":/) })),
   { what: "a malformed change, its stamps no stamps", type: "material.sync", reason: "library", fact: MALFORMED,
     spoil: ({ store }) => store.setCell("cues", "2", "cue", cue()), tamper: withoutStamps, carried: crossed(/no stamp/) },
   { what: "a change stamped 91 days ahead", type: "material.sync", reason: "library", fact: TOO_FAR_AHEAD,

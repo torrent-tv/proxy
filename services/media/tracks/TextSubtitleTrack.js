@@ -184,17 +184,16 @@ export class TextSubtitleTrack extends SubtitleTrack {
       if (!text) {
         return;
       }
-      // The found-order number travels with the cue where it has one: it is
-      // how a browser names a cue it may be asked to take back.
+      // A line's number travels with it where it has one: it is how the owner of
+      // a track's lines names it (`TrackCues.js`).
       result.push(Number.isInteger(cue.seq) ? { startSeconds: cue.startSeconds, endSeconds, text, seq: cue.seq } : { startSeconds: cue.startSeconds, endSeconds, text });
     });
     return result;
   }
 
   /**
-   * A WebVTT document from a list of cues — the one writer, used by every path
-   * that produces subtitles: a file beside the film, a track inside it, a pull
-   * and a push.
+   * A WebVTT document from a list of cues — the one writer of the document of a
+   * subtitle file.
    *
    * @param {{ startSeconds: number, endSeconds?: number | null, text: string }[]} cues
    * @param {string} codecId
@@ -203,12 +202,6 @@ export class TextSubtitleTrack extends SubtitleTrack {
   static cuesToVtt(cues, codecId) {
     const lines = ["WEBVTT", ""];
     for (const cue of TextSubtitleTrack.finalizeCues(cues, codecId)) {
-      // WebVTT's cue identifier (W3C WebVTT §4.1): the found-order number,
-      // where the cue has one, so a cue delivered in a document can be named
-      // later exactly as a pushed one is.
-      if (Number.isInteger(cue.seq)) {
-        lines.push(String(cue.seq));
-      }
       lines.push(`${TextSubtitleTrack.vttTime(cue.startSeconds)} --> ${TextSubtitleTrack.vttTime(cue.endSeconds)}`);
       lines.push(cue.text);
       lines.push("");

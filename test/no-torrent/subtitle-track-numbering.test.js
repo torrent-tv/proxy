@@ -21,7 +21,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 import { MatroskaContainer } from "../../services/media/container/MatroskaContainer.js";
-import { cuesHeldFor, forgetSubtitles } from "../../services/media/SubtitleCues.js";
+import { forgetSubtitles, warmSubtitleCues } from "../../services/media/SubtitleCues.js";
 import { heldFileOver } from "./helpers/held-file.js";
 import { element, idBytes, uintElement, stringElement, uint32Element } from "./helpers/matroska-file.js";
 
@@ -209,21 +209,17 @@ function torrentOver(bytes) {
   };
 }
 
-test("two walks of one file at the same time read each cluster once", async () => {
+test("two walks of one file at the same time read each cluster once (AC 4.1)", async () => {
   const { file, clusterAt } = buildFile();
   const { torrent, reads } = torrentOver(file);
   const sourceKey = "torrent:numbering-test";
   forgetSubtitles(sourceKey);
 
-  // Both text tracks at once, which is what the warmup does on every verified
-  // piece and every three seconds.
-  const [first, second] = await Promise.all([
-    cuesHeldFor(heldFileOver(torrent, 0, sourceKey), 3),
-    cuesHeldFor(heldFileOver(torrent, 0, sourceKey), 4)
-  ]);
+  const passes = await Promise.all([warmSubtitleCues(heldFileOver(torrent, 0, sourceKey)), warmSubtitleCues(heldFileOver(torrent, 0, sourceKey))]);
 
-  assert.equal(first.coveredClusters, 1, "the cluster the table names was walked");
-  assert.equal(second.coveredClusters, 1, "and the second track sees the same walk, not its own");
+  // Which of the two passes says it is not stated: what the file has is said once.
+  assert.deepEqual(passes.flat().map(({ track, clusters, indexed }) => [track.trackNumber, track.declaredIndex, clusters, indexed]),
+    [[3, 1, 1, 1], [4, 2, 1, 1]], "the cluster the table names was walked, for both tracks");
   const clusterReads = reads.filter((range) => range.start === clusterAt);
   assert.deepEqual(clusterReads.slice(0, 3).map(range => range.end - range.start + 1), [1, 5, 8],
     "one structural header read: leading byte, element id and size prefix, complete header");

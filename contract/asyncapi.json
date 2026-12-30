@@ -829,11 +829,19 @@
           "track": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["language", "clusters", "cut"],
+            "required": ["clusters", "cut"],
             "properties": {
-              "language": { "$ref": "#/components/schemas/name" },
               "clusters": { "$ref": "#/components/schemas/index" },
-              "cut": { "type": "boolean" }
+              "cut": { "type": "boolean" },
+              "detectedLanguage": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["code", "name"],
+                "properties": {
+                  "code": { "$ref": "#/components/schemas/name" },
+                  "name": { "$ref": "#/components/schemas/name" }
+                }
+              }
             }
           }
         }

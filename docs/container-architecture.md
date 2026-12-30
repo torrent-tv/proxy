@@ -311,9 +311,10 @@ read (`docs/logs.md`, "Where a file of another format is refused").
 
 `SubtitleOrchestrator` uses the shared container track and packet declarations.
 Selected text subtitle packets request their exact source ranges through viewer
-preparation. Held payloads are decoded by their container, published once with
-retained delivery cursors, and updated when later timestamps resolve cue ends.
-SubRip, ASS, WebVTT and MP4 text framing retain their declared times and text.
+preparation. Held payloads are decoded by their container and handed to
+`TrackCues`, which merges them with what the walk finds: a line has one number,
+and one whose end a later read states is written over under it. SubRip, ASS,
+WebVTT and MP4 text framing retain their declared times and text.
 
 A chosen embedded subtitle is read in windows that start where its viewer
 stands. A window reaches two segments of the asked length, or one such segment
@@ -346,11 +347,11 @@ stretch already read the Clusters its walk entered tell it (`#clusterStarts`).
 (`docs/logs.md`).
 
 A line that whole Cues leave out, or place in another cluster than its own, is
-lost: `SubtitleWalk` does not publish the lines of a track read by its packets,
-though it meets such a line once its cluster is held for the picture. FFmpeg
-(`mkv_assemble_cues`, n7.1) and mkvmerge write an entry for every subtitle line,
-and publishing those lines needs code that joins the cues of the two reads
-without a line published twice.
+not among the packets this read gets. `SubtitleWalk` meets it once its cluster
+is held for the picture, and `TrackCues` adds it to the lines of the track then,
+without a line that both reads found standing twice. FFmpeg
+(`mkv_assemble_cues`, n7.1) and mkvmerge write an entry for every subtitle
+line.
 
 External subtitle documents declare their missing ranges through the same
 viewer preparation. Cancelled selection withdraws obsolete demand. An incomplete

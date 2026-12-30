@@ -2112,3 +2112,66 @@ test("RC6 actual separate audio inventory belongs to the audio selection, not th
   assert.equal(audioCompleted(stale), false);
   assertGap(stale, "missing-row-evidence", { item: audioTransfer.info.item });
 });
+
+for (const native of [false, true]) {
+  test(`R7 an exact ${native ? "native" : "direct"} allocation refusal ends delivery before any media item exists`, () => {
+    const t = tape();
+    const request = 0;
+    const physical = native ? { attempt: 1, wire: "allocated-wire", ...bPath } : {};
+    const dispatch = t.be(2, "B1", "allocation-op", "allocation", "dispatch", { request, ...physical });
+    const received = t.be(3, "B1", dispatch.op, "allocation", "receive", { request, ...physical });
+    const refused = t.be(3, "B1", dispatch.op, "allocation", "end", { request, ...physical, outcome: "refused", reason: "terminal-response" });
+    const cut = t.locate(4, "allocation-refused", "terminal", refused, { request });
+    t.close();
+    assertTape(t.records);
+
+    const invalid = [
+      ["missing terminal", t.records.map(row => row === refused ? withNeutralObservation(row) : row)],
+      ["missing receipt", t.records.map(row => row === received ? withNeutralObservation(row) : row)],
+      ["receipt for another request", replace(t, received, { request: 1 })],
+      ["dispatch for a different operation", replace(t, dispatch, { op: "another-dispatch" })],
+      ["terminal for another request", replace(t, refused, { request: 1 })],
+      ["terminal for another operation", replace(t, refused, { op: "another-terminal" })],
+      ["terminal for another generation", replace(t, refused, { scope: { ...t.scope, generation: 1 } })],
+      ["terminal for a different allocation kind", replace(t, refused, { kind: "output-reused" })],
+      ["retryable response", replace(t, refused, { reason: "retryable-response" })],
+      ["ordinary failure", replace(t, refused, { outcome: "failed", reason: "failed" })],
+      ["success", replace(t, refused, { outcome: "success", reason: undefined })],
+      ["locator names a different request", replace(t, cut, { request: 1 })],
+      ["locator omits the request", replace(t, cut, { request: undefined })],
+      ["refusal after the cut", t.records.map(row => row === refused ? swapBrowserObservation(row, cut) :
+        row === cut ? swapBrowserObservation(row, refused) : row)]
+    ];
+    if (native) {
+      for (const edge of [dispatch, received, refused]) {
+        for (const [key, value] of Object.entries({ attempt: 2, wire: "unrelated-wire", association: "other-association", lane: "other-lane" })) {
+          invalid.push([`${edge.phase} disagrees on ${key}`, replace(t, edge, { [key]: value })]);
+        }
+      }
+    }
+    for (const [, records] of invalid) assertTape(records);
+
+    const result = replay(t.records, cut.cut);
+    assert.equal(result.coverage, true, "a witnessed refusal can close coverage without claiming media success");
+    assert.deepEqual(Object.keys(result.rows).sort(), [...ROWS].sort());
+    assert.deepEqual(result.items, [], "no media item or buffer was selected by the refused allocation");
+    const current = result.rows.B1.operations.filter(value => value.relation === "current" && value.op === dispatch.op);
+    assert.equal(current.length, 1);
+    const [allocation] = current;
+    assert.deepEqual([allocation.request, allocation.state, allocation.outcome, allocation.reason],
+      [request, "failed", "refused", "terminal-response"]);
+    assert.equal(allocation.attempt, physical.attempt);
+    assert.equal(allocation.wire, physical.wire);
+    assert.ok(allocation.evidence.some(value => value.owner === refused.incarnation && value.sequence === refused.sequence));
+
+    for (const [property, records] of invalid) {
+      const unproved = replay(records, cut.cut);
+      assert.equal(unproved.coverage, false, property);
+      assert.ok(unproved.gaps.some(gap => gap.kind === "gap"), property);
+      assert.deepEqual(unproved.items, [], property);
+    }
+    const wrongOrigin = replace(t, cut, { originAt: 2 });
+    assertTape(wrongOrigin);
+    assertGap(replay(wrongOrigin, cut.cut), "unverified-origin");
+  });
+}

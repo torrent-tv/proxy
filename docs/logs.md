@@ -1221,7 +1221,12 @@ report is still applied normally without it. The proxy does not borrow page scop
 infer full/reduced publication from the wire value, or send a per-report HTTP
 acknowledgement. The actual report and demand dispositions are independent.
 Allocation likewise distinguishes an observed current sound choice from an
-unknown inventory or merely configurable route. A null read has no byte
+unknown inventory or merely configurable route. A terminal refusal cut names
+the current browser allocation's dispatch, response receipt and refusal in
+that order, with one operation, request and attempt and the same native wire,
+association and lane when present. A retryable refusal does
+not witness this terminal; a refusal before media selection does not prove a
+media item or buffer. A null read has no byte
 quantity; a format judge can reject wholeness even when the product serves
 that material. A previously held init releases when the owner actually
 rechecks and obtains bytes, naming the matching publication when available

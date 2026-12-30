@@ -1077,6 +1077,21 @@ function originalAction(browser, cut) {
     row.sequence < begin.sequence);
 }
 
+function isAllocationRefusal(row, cut) {
+  return row.row === "B1" && edgeOf(row, "allocation", "end") && cut.request !== undefined &&
+    row.outcome === "refused" && row.reason === "terminal-response";
+}
+
+function witnessedAllocationRefusal(bound, edges) {
+  // These marks come from the same browser request operation. The denial
+  // alone cannot prove that this cut saw that request dispatched and answered.
+  const marks = edges.filter(row => row.row === "B1" && edgeOf(row, "allocation") &&
+    same(row, bound, ["incarnation", "op"]) && sameDeliveryScope(row.scope, bound.scope));
+  const [dispatch, receipt, end] = marks;
+  return marks.length === 3 && dispatch.phase === "dispatch" && receipt.phase === "receive" &&
+    end === bound && marks.every(row => same(row, bound, ["request", "attempt", "wire", "association", "lane"]));
+}
+
 function isCutMilestone(row, cut) {
   if (!activeBrowserObservation(row, cut) || row.op !== cut.op || row.sequence >= cut.sequence ||
       ["player", "selection", "item", "request"].some(key => cut[key] !== undefined && cut[key] !== row[key])) return false;
@@ -1094,7 +1109,8 @@ function isCutMilestone(row, cut) {
       row.selection !== undefined && row.item !== undefined && row.chunk !== undefined;
     case "buffer-observed": return append(row) && row.phase === "ack" && success || retentionEdge(row) ||
       row.event === "delivery-range" && ["ack", "retained"].includes(row.phase);
-    case "terminal": return withinTerminal(row) && (loader(row) || ["HlsCancel", "Demand", "B11", "Drain"].includes(row.row));
+    case "terminal": return isAllocationRefusal(row, cut) || withinTerminal(row) &&
+      (loader(row) || ["HlsCancel", "Demand", "B11", "Drain"].includes(row.row));
     default: return false;
   }
 }
@@ -1109,6 +1125,7 @@ function certifiedCut(bound, cut, items, edges, precedents) {
     item.buffers.some(buffer => buffer.state === "completed" && hasProof(buffer.evidence, bound));
   if (cut.kind === "parsed") return Boolean(parseDispatch(bound, edges.filter(row => sameDeliveryScope(row.scope, cut.scope)), precedents)) &&
     item?.page.state !== "blocked";
+  if (cut.kind === "terminal" && bound.row === "B1") return witnessedAllocationRefusal(bound, edges);
   if (cut.kind === "terminal" && bound.row === "Demand") return (item ? [item] : items).some(value =>
     hasProof(value.demand.evidence, bound));
   return true;

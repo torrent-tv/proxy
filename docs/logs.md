@@ -328,6 +328,14 @@ below).
 - `torrent-pool: closed the connection to peer <address>: it states a message of <length> bytes, the longest read is <longest>`
   (or `peer of unknown address`, for an incoming connection whose torrent is not found yet), a warning. One line
   for a connection.
+- `torrent-pool: dropped an extended handshake from peer <address> that cannot be processed: <reason>; more of them on this connection are not logged`
+  (or `peer of unknown address`), a warning: what was read of the handshake before that place stays and the peer's connection stays.
+  One line for a connection.
+- `torrent-pool: [<infohash8>] peer <address> states in <message> what names no piece of the torrent (pieces known: <N>): <number>; skipped, more of them on this connection are not logged`,
+  a warning: `<message>` is `have`, `suggest`, `allowed fast`, `bitfield` (`<number>` is its length in bytes) or `an earlier message`
+  (a number kept before the count was known), and `<N>` is 0 while it is not known. One line for a connection.
+- `torrent-pool: [<infohash8>] took at most 100 added and 100 dropped addresses of a ut_pex message of peer <address>, which states <added> and <dropped>; more of them on this connection are not logged`,
+  a warning: a longer list was cut and the peer's connection stays. One line for a connection.
 - `torrent-pool: [<infohash8>] dropped a metadata message from peer <address> that cannot be processed: <reason>; more of them on this connection are not logged`,
   a warning: the message changes nothing and the peer's connection stays. One line for a connection.
 - `torrent-pool: [<infohash8>] peer <address> repeated its extended handshake while its description is asked for: the <N> piece(s) are not asked for again; more repeats on this connection are not logged`,

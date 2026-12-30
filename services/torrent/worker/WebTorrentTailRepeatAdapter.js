@@ -1,8 +1,8 @@
 /**
  * @file The boundary for private WebTorrent 2.8.5 state and wire queues.
  * Keep library-private assumptions here and check them when the pinned
- * WebTorrent, torrent-piece, bittorrent-protocol (4.1.21) or ut_metadata (4.0.3)
- * version changes.
+ * WebTorrent, torrent-piece, bittorrent-protocol (4.1.21), ut_metadata (4.0.3) or
+ * ut_pex (4.0.4) version changes.
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -54,14 +54,17 @@ function keepWhatIsRead(wire) {
  * @param {Function} Wire - The class of `bittorrent-protocol`.
  * @param {(stated: { wire: object, length: number, longest: number }) => void} onRefused - Once for a connection that
  *   is closed for the length of a message.
+ * @param {(unread: { wire: object, reason: string }) => void} [onUnread] - Once for a connection that got an extended
+ *   handshake that cannot be processed. What was read of it before that place stays.
  * @throws {Error} When the class has not the functions this replaces.
  */
-export function boundMessages(Wire, onRefused) {
+export function boundMessages(Wire, onRefused, onUnread = () => {}) {
   for (const name of ["_write", "_onMessageLength", "_onExtended"]) {
     if (typeof Wire.prototype[name] !== "function") throw new Error(`bittorrent-protocol: no function Wire.${name}`);
   }
   const { _write: write, _onMessageLength: readLength, _onExtended: readExtended } = Wire.prototype;
   const refused = new WeakSet();
+  const unread = new WeakSet();
   /** @type {WeakMap<object, { bytes: Uint8Array, used: number }>} What has come of the awaited message, as it came. */
   const waiting = new WeakMap();
 
@@ -107,10 +110,206 @@ export function boundMessages(Wire, onRefused) {
   Wire.prototype._onExtended = function (number, bytes) {
     try {
       return readExtended.call(this, number, bytes);
+    } catch (error) {
+      // An error that leaves the class leaves the write open: the wire would neither read on nor close.
+      if (number !== 0) throw error;
+      if (unread.has(this)) return;
+      unread.add(this);
+      onUnread({ wire: this, reason: error.message });
     } finally {
       if (number === 0) keepWhatIsRead(this);
     }
   };
+}
+
+/**
+ * Skip the piece numbers of a peer that name no piece of the torrent, in `have`, `suggest`, `allowed fast` and the
+ * part of a bitfield longer than the torrent's. While the number of pieces is not known, only a number below 0 is
+ * skipped; what was kept and names no piece is let go when it becomes known. To be called before any peer is added.
+ *
+ * @param {object} torrent
+ * @param {(skipped: { wire: object, infoHash: string, message: string, number: number, pieces: number }) => void}
+ *   onSkipped - Once for a connection. `number` of a bitfield is its length in bytes.
+ */
+export function boundPieceNumbers(torrent, onSkipped) {
+  const reported = new WeakSet();
+  const count = () => torrent.pieces?.length ?? 0;
+  const report = (wire, message, number) => {
+    if (reported.has(wire)) return;
+    reported.add(wire);
+    onSkipped({ wire, infoHash: torrent.infoHash, message, number, pieces: count() });
+  };
+  /** Let go of what a connection kept while the numbers could not be compared, or before it was given here. */
+  const letGo = (wire) => {
+    const pieces = count();
+    if (!pieces || !wire.peerAllowedFastSet || !wire.peerPieces) return;
+    const past = wire.peerAllowedFastSet.filter((index) => index < 0 || index >= pieces);
+    if (past.length > 0) {
+      wire.peerAllowedFastSet = wire.peerAllowedFastSet.filter((index) => !past.includes(index));
+      report(wire, "an earlier message", past[0]);
+    }
+    const bytes = Math.ceil(pieces / 8);
+    const held = wire.peerPieces;
+    if (held.buffer.length <= bytes) return;
+    const beyond = held.buffer.subarray(bytes);
+    const at = beyond.findIndex((byte) => byte !== 0);
+    // BEP 3: the high bit of a byte is its lowest piece number.
+    if (at !== -1) report(wire, "an earlier message", 8 * (bytes + at) + Math.clz32(beyond[at]) - 24);
+    // A copy: `slice` of a `Buffer` is a view, which would hold the long memory.
+    wire.peerPieces = new held.constructor(new Uint8Array(held.buffer.subarray(0, bytes)));
+  };
+
+  onEachWire(torrent, (wire) => {
+    for (const [name, message] of [["_onHave", "have"], ["_onSuggest", "suggest"], ["_onAllowedFast", "allowed fast"]]) {
+      const read = wire[name];
+      if (typeof read !== "function") continue;
+      wire[name] = function (index) {
+        const pieces = count();
+        if (index < 0 || (pieces && index >= pieces)) return report(this, message, index);
+        return read.call(this, index);
+      };
+    }
+    const readBitfield = wire._onBitField;
+    if (typeof readBitfield === "function") {
+      wire._onBitField = function (buffer) {
+        const pieces = count();
+        const bytes = Math.ceil(pieces / 8);
+        if (!pieces || buffer.length <= bytes) return readBitfield.call(this, buffer);
+        report(this, "bitfield", buffer.length);
+        // A copy: a view would hold the whole message.
+        return readBitfield.call(this, new Uint8Array(buffer.subarray(0, bytes)));
+      };
+    }
+    letGo(wire);
+  });
+  torrent.on("metadata", () => {
+    for (const wire of torrent.wires) letGo(wire);
+  });
+}
+
+/** OpenSpec change `peer-extension-messages`, design.md, "The number of addresses" and "What is kept". */
+const PEX_ADDRESSES = 100;
+
+/** The lists of a `ut_pex` message with at most `PEX_ADDRESSES` added and dropped, IPv4 first. */
+function cutAddressLists(message) {
+  const lists = {};
+  const stated = {};
+  for (const name of ["added", "dropped"]) {
+    let room = PEX_ADDRESSES;
+    stated[name] = 0;
+    for (const [key, size] of [[name, 6], [`${name}6`, 18]]) {
+      const value = message[key];
+      // BEP 11 states byte strings; the library would take memory for a length that another value states.
+      if (!ArrayBuffer.isView(value)) continue;
+      const addresses = Math.floor(value.length / size);
+      stated[name] += addresses;
+      lists[key] = addresses > room ? value.subarray(0, room * size) : value;
+      room -= Math.min(addresses, room);
+    }
+  }
+  // Without its flags the library drops the message, so their absence is kept.
+  for (const key of ["added.f", "added6.f"]) {
+    const flags = message[key];
+    if (flags !== undefined) lists[key] = ArrayBuffer.isView(flags) ? flags : new Uint8Array(0);
+  }
+  return { lists, stated };
+}
+
+/**
+ * Bound the addresses `ut_pex` takes from a message and keeps for a connection. To be called before any peer is added.
+ *
+ * @param {object} torrent
+ * @param {(cut: { wire: object, infoHash: string, limit: number, added: number, dropped: number }) => void} onCut -
+ *   Once for a connection, with the most that are taken of each and the numbers of addresses the message states.
+ */
+export function boundPexAddresses(torrent, onCut) {
+  // The copy of `bencode` that `ut_pex` reads with.
+  const folder = packageFolder(["webtorrent", "ut_pex", "bencode"], import.meta.url);
+  const bencode = createRequire(import.meta.url)(path.join(folder, "index.js")).default;
+  onEachWire(torrent, (wire) => {
+    const exchange = wire.ut_pex;
+    if (typeof exchange?.onMessage !== "function") return;
+    const read = exchange.onMessage;
+    let reported = false;
+    exchange.onMessage = function (message) {
+      let decoded;
+      try {
+        decoded = bencode.decode(message);
+      } catch {
+        // silent-ok: the library cannot decode it either, and drops it.
+      }
+      if (!decoded || typeof decoded !== "object" || Array.isArray(decoded) || ArrayBuffer.isView(decoded)) {
+        return read.call(this, message);
+      }
+      const { lists, stated } = cutAddressLists(decoded);
+      read.call(this, bencode.encode(lists));
+      for (const kept of [this._remoteAddedPeers, this._remoteDroppedPeers]) {
+        for (const address of Object.keys(kept).slice(0, -PEX_ADDRESSES)) delete kept[address];
+      }
+      if (reported || (stated.added <= PEX_ADDRESSES && stated.dropped <= PEX_ADDRESSES)) return;
+      reported = true;
+      onCut({ wire, infoHash: torrent.infoHash, limit: PEX_ADDRESSES, ...stated });
+    };
+  });
+}
+
+/**
+ * Take no memory for the size a peer states for a description: hold the pieces of a connection as they come and put
+ * them together when all have. A piece counts only in its whole length. Once the torrent has its description no
+ * connection is asked for it, and nothing is held. To be called after `askForDescriptionOnce` and
+ * `dropMalformedMetadata`, whose wrappers this stands on, and before any peer is added.
+ *
+ * @param {object} torrent
+ */
+export function holdDescriptionPieces(torrent) {
+  /** @type {WeakMap<object, Map<number, Uint8Array>>} The pieces of each connection's `ut_metadata`, by number. */
+  const pieces = new WeakMap();
+  onEachWire(torrent, (wire) => {
+    const exchange = wire.ut_metadata;
+    if (typeof exchange?._requestPieces !== "function") return;
+    const held = new Map();
+    pieces.set(exchange, held);
+    exchange._requestPieces = function () {
+      // A handshake, `fetch` and a refused comparison all ask from here.
+      if (torrent.metadata) this.cancel();
+      if (!this._fetching) return;
+      held.clear();
+      this._bitfield.buffer.fill(0);
+      for (let piece = 0; piece < this._numPieces; piece += 1) this._request(piece);
+    };
+    exchange._onData = function (piece, bytes) {
+      if (!this._fetching) return;
+      // BEP 9: each piece is 16 KiB but the last, which ends the description. `dropMalformedMetadata` drops the error.
+      if (!(Number.isInteger(piece) && piece >= 0 && piece < this._numPieces &&
+          bytes.length === Math.min(BLOCK_BYTES, this._metadataSize - piece * BLOCK_BYTES))) {
+        throw new RangeError("a piece that is not in the description of the stated size");
+      }
+      // A copy: a view would hold the whole message.
+      held.set(piece, new Uint8Array(bytes));
+      this._bitfield.set(piece);
+      this._checkDone();
+    };
+    exchange._checkDone = async function () {
+      for (let piece = 0; piece < this._numPieces; piece += 1) {
+        if (!this._bitfield.get(piece)) return;
+      }
+      const metadata = new Uint8Array(this._metadataSize);
+      for (const [piece, bytes] of held) metadata.set(bytes, piece * BLOCK_BYTES);
+      held.clear();
+      this.metadata = metadata;
+      if (await this.setMetadata(metadata)) return;
+      if (this.metadata === metadata) this.metadata = undefined;
+      this._failedMetadata();
+    };
+  });
+  torrent.on("metadata", () => {
+    for (const wire of torrent.wires) {
+      const held = pieces.get(wire.ut_metadata);
+      if (!held) continue;
+      held.clear();
+      wire.ut_metadata.cancel();
+    }
+  });
 }
 
 function pieceBuffer(piece) {
@@ -373,6 +572,21 @@ export function wrapOnMetadata(torrent) {
   });
 }
 
+/** @type {WeakMap<object, ((wire: object) => void)[]>} */
+const wireListeners = new WeakMap();
+
+/** One `wire` listener of the torrent for all the wrappers here: Node warns of a leak at the eleventh. */
+function onEachWire(torrent, listener) {
+  let listeners = wireListeners.get(torrent);
+  if (!listeners) {
+    wireListeners.set(torrent, listeners = []);
+    torrent.on("wire", (wire) => {
+      for (const each of listeners) each(wire);
+    });
+  }
+  listeners.push(listener);
+}
+
 /**
  * Take a description from a peer only as it was compared with the infohash: the
  * wire takes no metadata from its peer until the comparison has ended. A wire is
@@ -380,7 +594,7 @@ export function wrapOnMetadata(torrent) {
  * nothing. To be called before any peer is added.
  */
 export function refuseWrongDescriptions(torrent, onRefused) {
-  torrent.on("wire", (wire) => {
+  onEachWire(torrent, (wire) => {
     const exchange = wire.ut_metadata;
     if (typeof exchange?.setMetadata !== "function") return;
     const compare = exchange.setMetadata;
@@ -419,8 +633,9 @@ export function refuseWrongDescriptions(torrent, onRefused) {
         // it. The refusal below says so, and nothing more is asked of this wire.
         this.cancel();
         this.fetch = () => {};
-        if (refusal) refusal.asksAgain = false;
       }
+      // Also when the torrent has its description by now and nothing was asked.
+      if (refusal && !this._fetching) refusal.asksAgain = false;
       report();
     };
   });
@@ -432,7 +647,7 @@ export function refuseWrongDescriptions(torrent, onRefused) {
  * on nor close. Reported once for a wire. To be called before any peer is added.
  */
 export function dropMalformedMetadata(torrent, onDropped) {
-  torrent.on("wire", (wire) => {
+  onEachWire(torrent, (wire) => {
     const exchange = wire.ut_metadata;
     if (typeof exchange?.onMessage !== "function") return;
     const read = exchange.onMessage;
@@ -452,22 +667,13 @@ export function dropMalformedMetadata(torrent, onDropped) {
 /**
  * Leave a description that is being asked for as it is when the peer repeats its
  * extended handshake: `ut_metadata` would empty it and ask for every piece again. BEP 10
- * lets a client ignore a repeated handshake or a part of it. A description that is started
- * anew counts no piece as received: `ut_metadata` empties its bytes and would keep the bits.
- * To be called before any peer is added.
+ * lets a client ignore a repeated handshake or a part of it. To be called before any peer is added.
  */
 export function askForDescriptionOnce(torrent, onRepeated) {
-  torrent.on("wire", (wire) => {
+  onEachWire(torrent, (wire) => {
     const exchange = wire.ut_metadata;
     if (typeof exchange?.onExtendedHandshake !== "function") return;
     const start = exchange.onExtendedHandshake;
-    const requestPieces = exchange._requestPieces;
-    if (typeof requestPieces === "function") {
-      exchange._requestPieces = function () {
-        if (this._fetching) this._bitfield.buffer.fill(0);
-        requestPieces.call(this);
-      };
-    }
     let reported = false;
     exchange.onExtendedHandshake = function (handshake) {
       // Null before the first size; 0 once the library no longer answers a reject with a request.
@@ -494,7 +700,7 @@ function referToDescription(torrent, wire) {
  * makes a copy for each wire. To be called before any peer is added.
  */
 export function shareDescription(torrent) {
-  torrent.on("wire", (wire) => {
+  onEachWire(torrent, (wire) => {
     referToDescription(torrent, wire);
     wire.ut_metadata?.on("metadata", () => referToDescription(torrent, wire));
   });

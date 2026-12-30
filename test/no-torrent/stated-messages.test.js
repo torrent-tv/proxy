@@ -135,7 +135,8 @@ test("the pieces of a description are asked for as the library asks", () => {
 });
 
 test("a handshake is not kept when a listener throws on it", () => {
-  assert.deepEqual(answered(CHILD, "throwing"), { threw: "a listener", handshake: {}, mapping: { ut_pex: 1 } });
+  const { handshake, mapping } = answered(CHILD, "throwing");
+  assert.deepEqual({ handshake, mapping }, { handshake: {}, mapping: { ut_pex: 1 } });
 });
 
 test("the class covered is the one WebTorrent makes its connections of", () => {
@@ -160,7 +161,7 @@ test("the pool covers the class before it makes the client", () => {
 
 test("the pool logs a refused message as a warning", () => {
   const source = readFileSync(path.join(ROOT, "services", "torrent", "torrent-pool.js"), "utf8");
-  assert.match(source, /boundMessages\(wireClass\(\), \(refused\) => logger\.warn\(describeRefusedMessage\(refused\)\)\);/);
+  assert.match(source, /boundMessages\(wireClass\(\), \(refused\) => logger\.warn\(describeRefusedMessage\(refused\)\)[,)]/);
 });
 
 test("a refused message gives one line with the address, the stated length and the longest",

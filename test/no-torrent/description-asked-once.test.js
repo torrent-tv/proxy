@@ -44,6 +44,8 @@ function waiting(leaveAsItIs) {
   const torrent = Object.assign(new EventEmitter(), { wires: [], _onMetadata: (metadata) => { taken.push(metadata); } });
   internals.refuseWrongDescriptions(torrent, (refusal) => { refused.push(refusal); });
   leaveAsItIs(torrent, (report) => { repeated.push(report); });
+  // As the pool covers a torrent: this one replaces how the pieces are asked for.
+  internals.holdDescriptionPieces(torrent);
   return { torrent, taken, refused, repeated };
 }
 const guarded = () => waiting((torrent, onRepeated) => internals.askForDescriptionOnce(torrent, onRepeated));

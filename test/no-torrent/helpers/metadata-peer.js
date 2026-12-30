@@ -23,8 +23,9 @@ export const descriptionOf = ({ bytes }) => bytes.subarray("d4:info".length, -1)
  * @param {number} facts.size - The size of the description the peer states.
  * @param {string} [facts.address]
  * @param {Promise<void>} [facts.failsAfter] - A comparison that finds another infohash ends only after this.
+ * @param {Uint8Array} [facts.has] - The torrent file of a torrent that has its description: nothing is then fetched.
  */
-export function connectPeer(torrent, { infoHash, size, address = "192.0.2.1", failsAfter }) {
+export function connectPeer(torrent, { infoHash, size, address = "192.0.2.1", failsAfter, has }) {
   const sent = [];
   const wire = Object.assign(new EventEmitter(), {
     extendedHandshake: {},
@@ -34,7 +35,7 @@ export function connectPeer(torrent, { infoHash, size, address = "192.0.2.1", fa
     peerExtendedHandshake: { m: { ut_metadata: 1 } },
     extended: (_name, message) => { sent.push(bencode.decode(Buffer.from(message), "utf8")); }
   });
-  const Extension = utMetadata();
+  const Extension = utMetadata(has);
   const exchange = new Extension(wire);
   if (failsAfter) {
     const compare = exchange.setMetadata;
@@ -45,8 +46,10 @@ export function connectPeer(torrent, { infoHash, size, address = "192.0.2.1", fa
     };
   }
   wire.ut_metadata = exchange;
-  exchange.on("metadata", (metadata) => torrent._onMetadata(metadata));
-  exchange.fetch();
+  if (!has) {
+    exchange.on("metadata", (metadata) => torrent._onMetadata(metadata));
+    exchange.fetch();
+  }
   torrent.wires.push(wire);
   torrent.emit("wire", wire);
 

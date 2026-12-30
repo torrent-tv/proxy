@@ -1,7 +1,8 @@
 /**
  * @file What a `.torrent` states, read off its bencoded text (BEP 3) in one pass that builds nothing of it: the number
  * of its values (strings, keys, integers, lists and dictionaries, and the separators inside its name and paths), of its
- * keys that are numbers, and the bytes of the names copied into its files (torrent-tv/meta#588).
+ * keys that are numbers, and the bytes of the names copied into its files. A path or name with `..` as a component,
+ * and a name longer than a file system takes, are refused (torrent-tv/meta#588).
  */
 
 import { isUtf8 } from "node:buffer";
@@ -15,6 +16,15 @@ const ZERO = 0x30;
 const NINE = 0x39;
 const SLASH = 0x2f;
 const BACKSLASH = 0x5c;
+const DOT = 0x2e;
+/** The byte order mark in UTF-8. The parser drops one at the start of the text of a name or path. */
+const BYTE_ORDER_MARK = Buffer.from([0xef, 0xbb, 0xbf]);
+
+/**
+ * The longest name a file system takes: 255 UTF-16 units (NTFS, APFS), each at most 3 bytes in UTF-8; ext4 takes 255
+ * bytes. The parser copies the name into the path of every file.
+ */
+const LONGEST_NAME = 765;
 
 /** A key that V8 may keep in an array as long as the number it states. */
 const NUMBER = /^(0|[1-9][0-9]{0,9})$/;
@@ -25,6 +35,18 @@ const LONGEST_HEX_KEY = LONGEST_KEY / 2;
 
 /** @param {number} at */
 const unreadable = (at) => new Error(`Not bencoded text at byte ${at}`);
+
+/**
+ * Where the text of a string starts: after one leading byte order mark.
+ *
+ * @param {Buffer} bytes
+ * @param {number} start
+ * @param {number} end
+ */
+function textStart(bytes, start, end) {
+  const after = start + BYTE_ORDER_MARK.length;
+  return after <= end && BYTE_ORDER_MARK.compare(bytes, start, after) === 0 ? after : start;
+}
 
 /**
  * Where the string that starts at `at` starts its bytes and ends. It is stepped over by its stated length, so bytes
@@ -64,16 +86,25 @@ function isNumberKey(bytes, start, end, key) {
 }
 
 /**
- * How many `/` and `\` stand in the bytes of a string. In UTF-8 neither byte is part of a longer character.
+ * How many `/` and `\` stand in the bytes of a path or name, each of which ends a component. In UTF-8 neither byte is
+ * part of a longer character. Decoding drops one leading byte order mark, puts U+FFFD for bytes that are no UTF-8 and
+ * never consumes a `.`, `/` or `\`, so the components of the text are those of the bytes.
  *
  * @param {Buffer} bytes
  * @param {number} start
  * @param {number} end
+ * @throws {Error} When a component is `..`. The text is not said.
  */
 function separatorsIn(bytes, start, end) {
   let count = 0;
-  for (let at = start; at < end; at += 1) {
-    if (bytes[at] === SLASH || bytes[at] === BACKSLASH) count += 1;
+  let from = textStart(bytes, start, end);
+  for (let at = from; at <= end; at += 1) {
+    if (at < end && bytes[at] !== SLASH && bytes[at] !== BACKSLASH) continue;
+    if (at - from === 2 && bytes[from] === DOT && bytes[from + 1] === DOT) {
+      throw new Error("A path or name has a .. component");
+    }
+    if (at < end) count += 1;
+    from = at + 1;
   }
   return count;
 }
@@ -93,6 +124,8 @@ function separatorsIn(bytes, start, end) {
  *   times the length of the longest string under a key `name` or `name.utf-8`.
  * @throws {Error} On an unknown byte, a length without digits or past the end, a missing end, a value in the place of
  *   a key, a key without its value and the key `__proto__`.
+ * @throws {Error} On a string under a key of a path or name, or in the list under a key of a path, that has `..` as a
+ *   component, and on a string under a key of a name that is longer than `LONGEST_NAME`.
  */
 export function readStated(bytes) {
   const dictionaries = Buffer.alloc(Math.ceil(bytes.length / 8));
@@ -154,11 +187,13 @@ export function readStated(bytes) {
       at = end + 1;
     } else {
       const { start, end } = stringAt(bytes, at);
+      const inPath = isPath || (pathList > 0 && depth === pathList);
       if (isName) {
+        if (end - start > LONGEST_NAME) throw new Error(`A name is longer than ${LONGEST_NAME} bytes`);
         longestName = Math.max(longestName, end - start);
         nameSeparators = Math.max(nameSeparators, separatorsIn(bytes, start, end));
       }
-      if (isPath || (pathList > 0 && depth === pathList)) values += separatorsIn(bytes, start, end);
+      if (inPath) values += separatorsIn(bytes, start, end);
       at = end;
     }
     keyNext = inDictionary();

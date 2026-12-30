@@ -9,6 +9,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import parseTorrent from "parse-torrent";
 
+import { readStated } from "../../../utils/bencoded-values.js";
 import { unionInclusive } from "../../../utils/byte-ranges.js";
 import { statedPiecesDisagreement } from "../../../utils/stated-pieces.js";
 import { pieceStoreOf } from "../piece-store-of.js";
@@ -242,13 +243,22 @@ export function wrapOnStore(torrent, wrap) {
 /**
  * Compare the metadata a torrent receives with its own piece hashes before
  * WebTorrent makes files, a store and pieces from it. Metadata that disagrees
- * ends the torrent with the reason, as metadata that cannot be read does.
+ * ends the torrent with the reason, as metadata that cannot be read does. Bytes are
+ * first read by `readStated`: what it refuses or cannot read ends the torrent with its error, unparsed.
  */
 export function wrapOnMetadata(torrent) {
   return wrapTorrentMethod(torrent, "_onMetadata", (onMetadata) => async function (metadata) {
     if (this.metadata || this.destroyed) return;
     let parsed = metadata;
     if (!metadata?.infoHash) {
+      if (ArrayBuffer.isView(metadata)) {
+        try {
+          readStated(Buffer.from(metadata.buffer, metadata.byteOffset, metadata.byteLength));
+        } catch (error) {
+          this._destroy(error);
+          return;
+        }
+      }
       try {
         parsed = await parseTorrent(metadata);
       } catch {

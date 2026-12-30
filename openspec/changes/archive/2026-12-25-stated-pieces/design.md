@@ -129,13 +129,6 @@ zero length it is the piece length, as now. Only a torrent of one piece changes.
 Test: what a store of a 100-byte torrent asks the budget for, and a put and get
 of its one piece.
 
-## What still grows
-
-- Lists and walks over pieces, with the hashes held.
-- A torrent whose pieces really are of up to 2^32 bytes asks the memory budget
-  for at least two of them (`MIN_RESIDENT_PIECES`); the budget divides what it
-  has, and memory is taken as bytes arrive.
-
 ## Not changed
 
 The uses listed above, the selection of pieces, the disk store, and any torrent

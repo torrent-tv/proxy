@@ -495,35 +495,36 @@ const dictionaries = (count, fields) => torrentFile({
   length: 100, pieceLength: 64, pieces: hashes(2), info: { extra: Array.from({ length: count }, () => fields) }
 });
 
-/** A registry over the real rule with 256 MiB free. */
-async function registryWith256MiB() {
+/** A registry over the real rule with `free` bytes of memory. */
+async function registryWith(free) {
   const { BodyRoom } = await import("../../services/transport/body-room.js");
   return registryOver(new BodyRoom({
-    freeBytes: () => 256 * MiB, heapBytes: () => 2_240 * MiB, logger: recordingLogger()
+    freeBytes: () => free, heapBytes: () => 2_240 * MiB, logger: recordingLogger()
   }));
 }
 
 // Each text is small, and is read before the registry is asked: without the reading the parser is not given it.
-for (const [what, made, stated, alike] of [
-  ["400 files whose name has 100000 letters", () => torrentOf(400, { name: "n".repeat(100_000) }),
-    { nameBytes: 40_000_000, numberKeys: 0 }],
+for (const [what, made, stated, alike, free] of [
+  // The values of 5000 files need 180 MiB by the measured points, and the copies of a name of 765 bytes 59 MiB more.
+  ["5000 files whose name has 765 letters", () => torrentOf(5_000, { name: "n".repeat(765) }),
+    { nameBytes: 3_825_000, numberKeys: 0 }, () => torrentOf(5_000), 220 * MiB],
   // The same number of dictionaries whose keys are words is taken with the same free memory: only the number keys
   // refuse this one.
   ["2000 dictionaries of two keys that are numbers", () => dictionaries(2_000, { 1023: 1, 2570: 1 }),
-    { nameBytes: 0, numberKeys: 4_000 }, () => dictionaries(2_000, { abcd: 1, efgh: 1 })]
+    { nameBytes: 0, numberKeys: 4_000 }, () => dictionaries(2_000, { abcd: 1, efgh: 1 }), 256 * MiB]
 ]) {
-  test(`by the real rule a torrent of ${what} is refused with 256 MiB free`, async () => {
+  test(`by the real rule a torrent of ${what} is refused with ${free / MiB} MiB free`, async () => {
     const { readStated } = await countModule();
     const { bytes, source, infoHash } = made();
     const { nameBytes, numberKeys } = readStated(bytes);
     assert.deepEqual({ nameBytes, numberKeys }, stated);
-    const registry = await registryWith256MiB();
+    const registry = await registryWith(free);
     await assert.rejects(registry.upsert("torrent", source), { code: "NO_MEMORY" });
     assert.equal(registry.get(`torrent:${infoHash}`), null);
     if (alike) {
       const taken = alike();
       assert.equal(readStated(taken.bytes).values, readStated(bytes).values);
-      assert.equal(await (await registryWith256MiB()).upsert("torrent", taken.source), `torrent:${taken.infoHash}`);
+      assert.equal(await (await registryWith(free)).upsert("torrent", taken.source), `torrent:${taken.infoHash}`);
     }
   });
 }

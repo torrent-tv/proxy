@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.117.2
+
+### Patch Changes
+
+- The MP3 sound of some older QuickTime films is now recognised as MP3.
+
 ## 2.117.1
 
 ### Patch Changes

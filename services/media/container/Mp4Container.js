@@ -148,7 +148,7 @@ function readAudioSampleEntry(buf, entry) {
     }
   } else {
     codecId = new Map([["sowt", `pcm_s${bitDepth}le`], ["twos", `pcm_s${bitDepth}be`],
-      ["in24", "pcm_s24be"], ["in32", "pcm_s32be"], ["fl32", "pcm_f32be"], ["fl64", "pcm_f64be"], ["raw ", "pcm_u8"]]).get(entry.type) ?? entry.type;
+      ["in24", "pcm_s24be"], ["in32", "pcm_s32be"], ["fl32", "pcm_f32be"], ["fl64", "pcm_f64be"], ["raw ", "pcm_u8"]]).get(entry.type) ?? codecId;
     const declaredBits = /^pcm_[suf](\d+)/.exec(codecId);
     if (declaredBits) bitDepth = Number(declaredBits[1]);
     const wave = childOf(buf, childrenStart, entry.end, "wave");

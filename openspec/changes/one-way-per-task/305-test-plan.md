@@ -3,12 +3,13 @@
 ## Scope and risk
 
 1. `utils/perf.js` owns the sampling API. `loopDelayMonitor()` creates an
-   enabled measurement window exposing `read()`, `reset()` and `close()`.
-   `read()` returns `meanMs`, `p99Ms` and `maxMs` in milliseconds for a
-   populated window. `reset()` affects that window only. `close()` ends its
-   sampling without affecting other open windows. `loop-delay-monitor.test.js`
-   supplies deterministic samples through the Node histogram boundary, covering
-   isolation of overlapping windows and the result shape and units. The
+   enabled measurement window exposing `take()` and `close()`.
+   `take()` returns `meanMs`, `p99Ms` and `maxMs` in milliseconds for a
+   populated window, or null, and begins the next window of that monitor only.
+   `close()` ends its sampling without affecting other open monitors.
+   `loop-delay-monitor.test.js` supplies deterministic samples through a clock
+   and an interval that the test moves, covering isolation of two monitors and
+   the result shape and units. The
    data channel keeps its per-response transfer timings and omits the
    event-loop histogram from those timings.
    `host-load.test.js` covers the current host load behavior. The worker's
@@ -49,7 +50,7 @@
 
 - AC-1, static check from the issue: `grep -rn 'log: (line) => logger.info\|onLog:' server.js bin services`
   produces no matches. `grep -rn monitorEventLoopDelay services utils` matches
-  only `utils/perf.js`. An exit status of one for the first grep is expected.
+  only the comment of `utils/perf.js` that says why it is not used. An exit status of one for the first grep is expected.
 - AC-2 and rotation (unit), AC-4 representative message levels (integration
   with a loopback HTTP rejection or a fake data channel), and existing
   regression checks use `node:test`:

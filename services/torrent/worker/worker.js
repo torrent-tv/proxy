@@ -489,8 +489,7 @@ async function runCommand(command, params, id, opening) {
       // whether or not anything encodes (torrent-tv/meta#178).
       const usage = process.threadCpuUsage();
       // The loop's lateness over the interval since the last reading, in ms.
-      const loop = loopDelay.read();
-      loopDelay.reset();
+      const loop = loopDelay.take();
       return { downloaded, uploaded, served: servedBytes, threadCpuSeconds: (usage.user + usage.system) / 1e6,
         readerMs, readerReads, loopP99Ms: loop?.p99Ms ?? null, loopMaxMs: loop?.maxMs ?? null, selection };
     }

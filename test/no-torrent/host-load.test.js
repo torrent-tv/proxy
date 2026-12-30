@@ -425,3 +425,25 @@ test("each run's CPU per second of film over an interval is said with the runs b
   // Phase 1 decides nothing: the availability is today's arithmetic alone.
   assert.equal(load.hostAvailability.known, true);
 });
+
+test("the machine's line says how late this thread's loop ran since the line before", async t => {
+  let now = 1_000, busy = 0, idle = 0;
+  const lines = [];
+  t.mock.method(Date, "now", () => now);
+  t.mock.method(performance, "now", () => now);
+  t.mock.method(logger, "info", line => { if (line.startsWith("host-load: ffmpeg=")) lines.push(line); });
+  const host = idleHost({ cpuTotals: () => ({ busySeconds: busy, idleSeconds: idle, iowaitSeconds: 0 }) });
+  host.outputs = new Map([["watched", {}]]);
+  host.runsOf = () => [];
+  host.liveRunsOf = () => [];
+  host.runStateOf = () => null;
+  host.readMachineState = async () => ({ megahertz: null, celsius: null });
+  const load = new HostLoad(host);
+  t.after(() => load.stopLoopDelayMonitor());
+  const tick = async ms => { now += ms; busy += 0.2; idle += 3.8; await load.reportHostLoad(); };
+  await tick(0);
+  await tick(1000); // the first line begins the measurement
+  await tick(100);
+  assert.equal(lines.length, 2);
+  assert.match(lines[1], / max=100ms$/);
+});

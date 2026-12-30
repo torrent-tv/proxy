@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.117.10
+
+### Patch Changes
+
+- The proxy log now states the full delay when the proxy was held up just before or just after a delay reading.
+
 ## 2.117.9
 
 ### Patch Changes

@@ -32,6 +32,8 @@ const REQUEST_TIMEOUT_SECONDS = 2_147_483;
 const OTHER_SIDE = "other";
 /** Kept free in a first answer for the envelope and, beside records, for the store's values. Chosen. */
 const RESERVED_BYTES = 4_096;
+/** Characters of a `source` in a line: `/proxies/` and a proxy id of 200, the length the server's log lines give an id. */
+const MAX_LOGGED_SOURCE_CHARACTERS = "/proxies/".length + 200;
 /** What the library puts before the JSON text of an object. */
 const JSON_MARK = "\uFFFD";
 /** Arrays and objects around a cell in the library's largest message: the body, then a stamp and what it stamps for the tables, a table and a row, and the cell's stamp. */
@@ -395,7 +397,7 @@ export function createReader({ type, subject: only, log, now, ...callbacks }) {
     if (current !== replica) return;
     const { subject, source } = replica;
     drop();
-    log(`[sync] refused type=${type} source=${source} fact=${logText(fact)} reason=${reason}`);
+    log(`[sync] refused type=${type} source=${logText(source, MAX_LOGGED_SOURCE_CHARACTERS)} fact=${logText(fact)} reason=${reason}`);
     call("onRefused", { type, subject, source, fact, reason });
     if (type === "material.sync") {
       isOver = true;
@@ -437,7 +439,7 @@ export function createReader({ type, subject: only, log, now, ...callbacks }) {
       if (facts.length > 0 && current === replica) call("onChange", facts);
     });
     if (isReplacing) {
-      log(`[sync] replaced type=${type} source=${source}`);
+      log(`[sync] replaced type=${type} source=${logText(source, MAX_LOGGED_SOURCE_CHARACTERS)}`);
       call("onReplaced", subject);
     }
   };

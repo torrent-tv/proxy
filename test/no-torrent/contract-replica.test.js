@@ -982,3 +982,37 @@ test("the close of an older connection leaves synchronized as the newest has it"
   newest.end();
   assert.equal(reader.synchronized, false);
 });
+
+// The sender in the lines.
+
+/** The most characters of a `source` in a line: `/proxies/` and a proxy id of 200 characters, the length `log-lines` gives an id. */
+const LOGGED_SOURCE_CHARACTERS = "/proxies/".length + 200;
+const LONGEST_PROXY_SOURCE = `/proxies/${"p".repeat(200)}`;
+
+/** Each `source` and what a line holds of it. */
+const LOGGED_SOURCES = [
+  [LONGEST_PROXY_SOURCE, LONGEST_PROXY_SOURCE],
+  [`${LONGEST_PROXY_SOURCE}q`, LONGEST_PROXY_SOURCE],
+  [`/viewers/a\nb c${"x".repeat(250_000)}`, `/viewers/a\\u000ab\\u0020c${"x".repeat(LOGGED_SOURCE_CHARACTERS - "/viewers/a\nb c".length)}`]
+];
+
+test("the line of a refusal holds at most 209 characters of the source, as one word", { timeout: BOUND }, async (t) => {
+  for (const [source, written] of LOGGED_SOURCES) {
+    const hostile = await rawWriter({ type: "viewer.sync" });
+    hostile.store.setValue("foreign", 1);
+    const { reader, lines } = await readerOf(t, "viewer.sync");
+    await quiet(linked(t, hostile, reader, { source }));
+    assert.deepEqual(linesWith(lines, "[sync] refused"), [`[sync] refused type=viewer.sync source=${written} fact=foreign reason=foreign`]);
+  }
+});
+
+test("the line of a replaced store holds at most 209 characters of the source, as one word", { timeout: BOUND }, async (t) => {
+  for (const [source, written] of LOGGED_SOURCES) {
+    const [gone, fresh] = [await writerOf("viewer.sync"), await writerOf("viewer.sync")];
+    const { reader, lines } = await readerOf(t, "viewer.sync");
+    const first = linked(t, gone, reader, { source: SOURCE });
+    await quiet(first);
+    await quiet(first, linked(t, fresh, reader, { source }));
+    assert.deepEqual(linesWith(lines, "[sync] replaced"), [`[sync] replaced type=viewer.sync source=${written}`]);
+  }
+});

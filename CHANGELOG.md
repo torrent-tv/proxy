@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.120.2
+
+### Patch Changes
+
+- One line in the log about shared facts can no longer grow without limit because of a very long sender name.
+
 ## 2.120.1
 
 ### Patch Changes

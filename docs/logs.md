@@ -257,7 +257,8 @@ Implementation: `utils/client-log-file.js`, route `routes/api/client-logs/post.j
 - `[sync] question failed id=<id8> error=<message>`: computing what this host could serve of a file a server asks
   about failed; the verdict written is null, which the server reads as "cannot say". `id8` is of the question.
 - `[sync] refused type=server.sync source=<source> fact=<fact> reason=<reason>`: the server's store held a fact the
-  contract does not take; every connection to that server is closed with 1008 and opened again.
+  contract does not take; every connection to that server is closed with 1008 and opened again. `source` is the
+  sender's, escaped, at most 209 characters; `[sync] replaced type=<type> source=<source>` holds it the same way.
 - `Tunnel disconnected (code=1013 reason=<text>)`, and the other lines about a closed connection with that code: the
   server is full. The text is the server's, escaped, at most 64 characters, `-` when there is none.
 

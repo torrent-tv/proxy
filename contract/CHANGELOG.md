@@ -1,5 +1,11 @@
 # @torrent-tv/contract
 
+## 0.14.1
+
+### Patch Changes
+
+- One line in the log about shared facts can no longer grow without limit because of a very long sender name.
+
 ## 0.14.0
 
 ### Minor Changes

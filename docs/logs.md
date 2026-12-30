@@ -233,6 +233,24 @@ Implementation: `utils/client-log-file.js`, route `routes/api/client-logs/post.j
 - `[tunnel] state left out films=<n> bytes=<bytes before>`: the `proxy-state` was longer than the 262 144 bytes the
   server takes, and its last films were left out.
 
+## Refused requests of a page
+
+A request relayed over the data channel that is refused for its path, or for a
+body that is not the stated size, writes one warning line and is answered `400`.
+`<path>` includes `?<query>` when there is a query; control characters of the
+page's text are written as escapes. The line has no request id, so the same
+refusal repeated is counted (see "Repeated lines and their counts").
+
+```
+[dc] Session <session>: <method> <path> → 400: Invalid request path.
+[dc] Session <session>: <method> <path> → 400: Request body size mismatch. (<received>B of <stated>B)
+```
+
+A body not received in time writes `dropped stale partial request <id>`, and a
+failed call to the local server writes `[dc] <method> <path> requestId=<id> → error: <message>`.
+For a body with no room see "Request body lines"; for a message that is dropped
+unanswered see the `[contract] dropped` lines above.
+
 ## Request body lines
 
 Written by `BodyRoom` (`services/transport/body-room.js`) for a body longer than one data-channel message (262 144

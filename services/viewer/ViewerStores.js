@@ -2,8 +2,8 @@
  * @file What each viewer's page says of its viewing, read from the page's store, and what the proxy answers, written
  * to a store of its own.
  *
- * The page is the only writer of `viewer.sync`: the file, the last seek, the pause, the picture on screen, the chosen
- * subtitle and the last report. The proxy is the only writer of `viewing.sync`: which store of the page it answers, and
+ * The page is the only writer of `viewer.sync`: the file, the last seek, the pause, the chosen soundtrack, the picture
+ * on screen, the chosen subtitle and the last report. The proxy is the only writer of `viewing.sync`: which store of the page it answers, and
  * the answer to the last seek. A viewer is the sender of the events, and may be here on several connections at once:
  * they all carry the same two stores.
  *
@@ -26,6 +26,7 @@ const escaped = (text) => JSON.stringify(String(text)).slice(1, -1);
  *   now: () => number,
  *   intents: {
  *     adoptSeek: (viewerId: string, change: { file: object, seek: object, paused?: boolean, report?: object }, arrivedAt: number) => { adopted: boolean },
+ *     soundtrack: (viewerId: string, wish: { trackIndex: number, browserPlays: boolean }) => void,
  *     picture: (viewerId: string, picture: object) => void,
  *     report: (viewerId: string, report: object, receivedAt: number | null) => void,
  *     subtitles: (viewerId: string, choice: object) => void
@@ -79,11 +80,13 @@ export function createViewerStores({ createReader, createWriter, log, now, inten
 
   /**
    * The page has written. What stands in its store is acted on in one order, whatever it wrote first: a new seek, the
-   * picture, the report, the subtitle; the seek is answered last, when all that came with it has been acted on.
+   * soundtrack, the picture, the report, the subtitle; the seek is answered last, when all that came with it has been
+   * acted on. The soundtrack stands before the report: a report that names an output joins the viewer to it, and from
+   * then on their soundtrack is read.
    */
   function changed(viewer, facts) {
     const answers = answersOf(viewer);
-    const { file, seek, paused, picture, report, subtitles } = viewer.reader.replica.getValues();
+    const { file, seek, paused, soundtrack, picture, report, subtitles } = viewer.reader.replica.getValues();
     const { reader, file: before } = viewer;
     if (facts.includes("report")) viewer.reportedAt = reader.synchronized ? viewer.arrivedAt : null;
     let answer = null;
@@ -92,14 +95,15 @@ export function createViewerStores({ createReader, createWriter, log, now, inten
       answer = { id: seek.id, ...adopt(viewer, { file, seek, paused, report }) };
     }
     const isAdopted = answer?.adopted === true;
+    // What the viewer chose was of the file they left, so it is read again in another one.
+    const isInAnotherFile = isAdopted && !(before?.sourceKey === file.sourceKey && before.fileIndex === file.fileIndex);
+    if (soundtrack && (isInAnotherFile || facts.includes("soundtrack"))) act(viewer, "soundtrack", soundtrack);
     // The report is the page's of one seek: of another than the adopted one it says nothing of where the viewer is now.
     const isReportActed = report?.seekId === viewer.adopted && (isAdopted || facts.includes("report"));
     // A step stated before its output exists has no effect then, and its value does not change afterwards: so each
     // report that is acted on states it again, before the report is read.
     if (picture && (facts.includes("picture") || isReportActed)) act(viewer, "picture", picture);
     if (isReportActed) act(viewer, "report", report, viewer.reportedAt);
-    // The viewer's choice was of the file they left.
-    const isInAnotherFile = isAdopted && !(before?.sourceKey === file.sourceKey && before.fileIndex === file.fileIndex);
     if (subtitles && (isInAnotherFile || facts.includes("subtitles"))) act(viewer, "subtitles", subtitles);
     if (answer) answers.set("seekAnswer", answer);
   }

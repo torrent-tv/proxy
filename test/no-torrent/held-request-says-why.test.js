@@ -160,3 +160,33 @@ test("a consumer id with a line break is written escaped in the waits line", { t
   leave();
   await held;
 });
+
+test("a held answer that gives no reason writes no waits line", { timeout: 10_000 }, async (t) => {
+  const { manager, lines } = outputWithNothingMade(t);
+  let looked;
+  const asked = new Promise((resolve) => { looked = resolve; });
+  manager.serving.getFileStream = async () => { looked(); return { kind: "warming-up" }; };
+  const { held, leave } = holdSegment(manager);
+
+  await asked;
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.deepEqual(lines.filter((line) => line.startsWith("[hold] ")), []);
+  leave();
+  await held;
+});
+
+test("a held request that names no viewer is logged as an unnamed viewer's", { timeout: 10_000 }, async (t) => {
+  const { manager, lines, untilWaiting } = outputWithNothingMade(t);
+  let leave;
+  const until = new Promise((resolve) => { leave = resolve; });
+  const held = waitForSessionFile(manager.serving, SESSION_ID, "segment-00003.mp4", { until });
+
+  await untilWaiting();
+
+  const said = lines.filter((line) => line.startsWith("[hold] "));
+  assert.equal(said.length, 1);
+  assert.ok(said[0].startsWith(`[hold] segment-00003.mp4 of ${SESSION_ID} for an unnamed viewer waits: `), said[0]);
+  leave();
+  await held;
+});

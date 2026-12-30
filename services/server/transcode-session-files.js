@@ -186,9 +186,11 @@ function holdWhileSending(reply, stream, release) {
  * @param {string} sessionId
  * @param {string} fileName
  * @param {string} consumerId
+ * @param {() => string | null} nameNow - The file the warm-up waits for, asked at each look: it moves with the
+ *   viewer's place. Null keeps the name of the look before.
  * @returns {ReturnType<typeof waitForSessionFile>}
  */
-export async function waitForRequestedFile(req, reply, serving, sessionId, fileName, consumerId) {
+export async function waitForRequestedFile(req, reply, serving, sessionId, fileName, consumerId, nameNow) {
   let cancel;
   const until = new Promise(resolve => { cancel = resolve; });
   let gone = false;
@@ -198,7 +200,7 @@ export async function waitForRequestedFile(req, reply, serving, sessionId, fileN
   reply.raw?.on?.("close", closed);
   if (req.raw?.aborted || reply.raw?.destroyed) aborted();
   try {
-    const result = await waitForSessionFile(serving, sessionId, fileName, { until, consumerId, warmUp: true });
+    const result = await waitForSessionFile(serving, sessionId, fileName, { until, consumerId, warmUp: true, nameNow });
     if (gone) {
       result.stream?.destroy?.();
       return { kind: "cancelled" };
@@ -229,10 +231,12 @@ export async function waitForRequestedFile(req, reply, serving, sessionId, fileN
  * @param {string | null} [hold.seekId] - The seek the viewer had when the request came.
  * @param {() => boolean} [hold.stillGiven] - Whether the address is still given to this session.
  * @param {boolean} [hold.warmUp] - Not a request of the player's: nothing is kept in the viewer.
+ * @param {(() => string | null) | null} [hold.nameNow] - The file waited for, asked at each look; `fileName` while it
+ *   has none. A request of the player names one file.
  * @returns {Promise<Awaited<ReturnType<import("./SegmentServing.js").SegmentServing["getFileStream"]>>>}
  */
 export async function waitForSessionFile(serving, sessionId, fileName, { until = null, consumerId = "",
-  seekId = serving.seekIdOf?.(consumerId) ?? null, stillGiven = null, warmUp = false } = {}) {
+  seekId = serving.seekIdOf?.(consumerId) ?? null, stillGiven = null, warmUp = false, nameNow = null } = {}) {
   // A request made for a place the viewer has left since ranks nothing, which its seek says.
   const request = { sessionId, fileName, consumerId, seekId };
   let kept = false;
@@ -242,7 +246,7 @@ export async function waitForSessionFile(serving, sessionId, fileName, { until =
     serving.noteHeld(request);
   };
   try {
-    return await holdUntilAnswered(serving, request, { until, stillGiven, held });
+    return await holdUntilAnswered(serving, request, { until, stillGiven, held, nameNow });
   } finally {
     if (kept) serving.noteReleased(request);
   }
@@ -253,25 +257,28 @@ export async function waitForSessionFile(serving, sessionId, fileName, { until =
  *
  * @param {object} serving
  * @param {{ sessionId: string, fileName: string, consumerId: string, seekId: string | null }} request
- * @param {{ until: Promise<void> | null, stillGiven: (() => boolean) | null, held: () => void }} hold
+ * @param {{ until: Promise<void> | null, stillGiven: (() => boolean) | null, held: () => void,
+ *   nameNow: (() => string | null) | null }} hold
  * @returns {ReturnType<typeof waitForSessionFile>}
  */
-async function holdUntilAnswered(serving, request, { until, stillGiven, held }) {
-  const { sessionId, fileName, consumerId } = request;
+async function holdUntilAnswered(serving, request, { until, stillGiven, held, nameNow }) {
+  const { sessionId, consumerId } = request;
   let gone = false;
   const requesterGone = until ? until.then(() => { gone = true; }) : new Promise(() => {});
   /** @type {{ address: string, rank: number, topRank: number } | null} */
   let lastRanked = null;
-  // What this request last said it waits for: said when the wait begins and
-  // each time it changes, so a held request is never silent.
-  let lastReason = null;
+  // What this request last said it waits for, the file and the reason: said when
+  // the wait begins and each time either changes, so a held request is never silent.
+  let lastSaid = null;
   while (!gone) {
     const change = serving.subscribeFileChange(sessionId);
     try {
     if (stillGiven && !stillGiven()) {
       return { kind: "reassigned" };
     }
-    const result = await serving.getFileStream(sessionId, fileName, { consumerId });
+    // Asked after the subscription, so that a move between the two still wakes this look.
+    request.fileName = nameNow?.() ?? request.fileName;
+    const result = await serving.getFileStream(sessionId, request.fileName, { consumerId });
     if (gone) {
       result.stream?.destroy?.();
       return { kind: "cancelled" };
@@ -284,9 +291,10 @@ async function holdUntilAnswered(serving, request, { until, stillGiven, held }) 
     // ending, which has no result of its own. `serveSessionFile` does not count
     // the wait of a request whose requester has gone.
     lastRanked = result.ranked ?? lastRanked;
-    if (result.reason && result.reason !== lastReason) {
-      lastReason = result.reason;
-      logger.info(`[hold] ${fileName} of ${sessionId} for ${consumerId ? JSON.stringify(consumerId).slice(1, -1) : "an unnamed viewer"} waits: ${result.reason}`);
+    const waits = `[hold] ${request.fileName} of ${sessionId} for ${consumerId ? JSON.stringify(consumerId).slice(1, -1) : "an unnamed viewer"} waits: ${result.reason}`;
+    if (result.reason && waits !== lastSaid) {
+      lastSaid = waits;
+      logger.info(waits);
     }
     await Promise.race([change.changed, requesterGone]);
     } finally {

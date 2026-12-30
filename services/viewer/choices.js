@@ -56,6 +56,23 @@ export function isInAnotherFile(viewers, output, consumerId) {
 }
 
 /**
+ * The viewer of this name while the file they are in is the one this output is made of, or null. A file of a
+ * soundtrack is asked for, and the load of a link weighed, also before they are on the output named.
+ *
+ * @param {object} viewers
+ * @param {object} output
+ * @param {string} consumerId
+ * @returns {object | null}
+ */
+function inFileOf(viewers, output, consumerId) {
+  const viewer = consumerId ? viewers.get(consumerId) : null;
+  const source = viewer?.source;
+  return source && source.sourceKey === output.file?.sourceKey && source.selectedFileIndex === output.file?.fileIndex
+    ? viewer
+    : null;
+}
+
+/**
  * Whether the size on this viewer's screen was picked by hand.
  *
  * "manual" for a page that has not said, which is what every page was before it
@@ -84,8 +101,8 @@ export function linkMbpsOf(viewers, output, consumerId) {
 }
 
 /**
- * Which soundtrack this viewer chose and whether their browser needs it
- * re-encoded, or null when they have not said.
+ * Which soundtrack this viewer is sent and whether it reaches them re-encoded,
+ * or null while nothing is recorded.
  *
  * @param {object} viewers
  * @param {object} output
@@ -93,8 +110,36 @@ export function linkMbpsOf(viewers, output, consumerId) {
  * @returns {{ trackIndex: number, transcode: boolean } | null}
  */
 export function audioChoiceOf(viewers, output, consumerId) {
-  const stated = on(viewers, output, consumerId)?.audio ?? null;
-  return stated ? { ...stated } : null;
+  const viewer = on(viewers, output, consumerId) ?? inFileOf(viewers, output, consumerId);
+  return viewer?.audio ? { ...viewer.audio } : null;
+}
+
+/**
+ * The soundtrack this viewer's page states, for an output of the file they are
+ * in, or null. The statement itself and not a copy: what is said about one
+ * statement is said once.
+ *
+ * @param {object} viewers
+ * @param {object} output
+ * @param {string} consumerId
+ * @returns {{ trackIndex: number, browserPlays: boolean } | null}
+ */
+export function soundtrackWishOf(viewers, output, consumerId) {
+  return inFileOf(viewers, output, consumerId)?.soundtrackWish ?? null;
+}
+
+/**
+ * Record what this viewer is sent, made from their page's statement. It puts
+ * them on no output.
+ *
+ * @param {object} viewers
+ * @param {string} consumerId
+ * @param {{ trackIndex: number, transcode: boolean }} choice
+ * @returns {void}
+ */
+export function noteSoundtrackSent(viewers, consumerId, choice) {
+  const viewer = viewers.get(consumerId);
+  if (viewer) viewer.audio = { trackIndex: choice.trackIndex, transcode: choice.transcode === true };
 }
 
 /**
@@ -102,10 +147,10 @@ export function audioChoiceOf(viewers, output, consumerId) {
  * needs it re-encoded.
  *
  * BOTH FIELDS COME FROM THE CALLER. Taking only the track number and keeping
- * whatever this record held looks equivalent and is not: a viewer who has never
- * stated a choice holds the default `transcode: false`, while what they are
- * actually being given is the output's own decision about their browser. The
- * rendition is keyed on both, so the difference is a different soundtrack.
+ * the mode this record held looks equivalent and is not: of a viewer for whom
+ * nothing is recorded it holds none, while what they are actually being given
+ * is the output's own decision about their browser. The rendition is keyed on
+ * both, so the difference is a different soundtrack.
  *
  * @param {object} viewers
  * @param {object} output
@@ -711,6 +756,8 @@ export function viewerRelationsFor(viewers, { isRequestOpen = () => true } = {})
     linkMbpsOf: (output, consumerId) => linkMbpsOf(viewers, output, consumerId),
     audioChoiceOf: (output, consumerId) => audioChoiceOf(viewers, output, consumerId),
     chooseAudioTrack: (output, consumerId, choice) => chooseAudioTrack(viewers, output, consumerId, choice),
+    soundtrackWishOf: (output, consumerId) => soundtrackWishOf(viewers, output, consumerId),
+    noteSoundtrackSent: (consumerId, choice) => noteSoundtrackSent(viewers, consumerId, choice),
     stepOnScreenOf: (output, consumerId) => stepOnScreenOf(viewers, output, consumerId),
     noteStepOnScreen: (output, consumerId, stepId) => noteStepOnScreen(viewers, output, consumerId, stepId),
     stepBeingWarmedOf: (output, consumerId) => stepBeingWarmedOf(viewers, output, consumerId),

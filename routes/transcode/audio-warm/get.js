@@ -15,8 +15,10 @@
  * playhead, so switching first and producing second shows the track's cold
  * start as a spinner over a stopped picture (measured 2026-08-15).
  *
- * Answers 204 when the segment at that position is ready, so the caller can
- * switch into bytes that already exist. Otherwise it waits for readiness or refusal.
+ * Answers 204 when the segment at the viewer's place is ready, so the caller can
+ * switch into bytes that already exist: the request's position, and where they
+ * are since, when a report or a seek has moved them. Otherwise it waits for
+ * readiness or refusal.
  */
 
 import { waitForRequestedFile } from "../../../services/server/transcode-session-files.js";
@@ -72,7 +74,8 @@ export async function handleTranscodeAudioWarmGet(req, reply, { renditions, serv
     req, reply, serving,
     prepared.sessionId,
     prepared.fileName,
-    consumerId
+    consumerId,
+    () => renditions.fileNameAtPlaceOf(prepared.sessionId, consumerId)
   );
   if (result.kind === "cancelled") return;
   if (result.kind === "file") {

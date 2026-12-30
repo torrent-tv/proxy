@@ -390,6 +390,16 @@ test("what a page says of itself is written within its bounds and left out beyon
   ]);
 });
 
+test("the soundtrack is written for a track from 0 with either answer, and left out in any other form (AC 3.6)", { timeout: BOUND }, async () => {
+  const soundtrack = (over = {}) => ({ trackIndex: 1, browserPlays: true, ...over });
+  await assertBounds([
+    ["viewer.sync", "soundtrack", [soundtrack({ trackIndex: 0 }), soundtrack({ trackIndex: 7, browserPlays: false })], {
+      schema: [{}, { trackIndex: 1 }, { browserPlays: true }, soundtrack({ trackIndex: -1 }), soundtrack({ trackIndex: 0.5 }), soundtrack({ trackIndex: "1" }),
+        soundtrack({ trackIndex: null }), soundtrack({ browserPlays: "yes" }), soundtrack({ browserPlays: null }), soundtrack({ language: "eng" }), 1]
+    }]
+  ]);
+});
+
 test("the largest report we have seen fits beside every other fact, and a reader gets it whole (AC 3.2)", { timeout: BOUND }, async (t) => {
   const writer = await writerOf("viewer.sync");
   const { reader, refused } = await readerOf(t, "viewer.sync");

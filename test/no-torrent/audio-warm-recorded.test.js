@@ -37,7 +37,8 @@ test("an accepted soundtrack waits for its produced bytes before confirming read
       prepareAudioTrack: async (...args) => {
         preparedFor = args;
         return { sessionId: "rendition", fileName: "segment-00268.mp4" };
-      }
+      },
+      fileNameAtPlaceOf: () => "segment-00268.mp4"
     },
     serving: {
       subscribeFileChange: () => ({ changed: new Promise(resolve => { changed = resolve; }), release() {} }),

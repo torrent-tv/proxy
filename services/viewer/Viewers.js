@@ -110,6 +110,8 @@ export class Viewers {
     if (changed) {
       viewer.source.selectedFileIndex = fileIndex;
       viewer.subtitle = null;
+      viewer.soundtrackWish = null;
+      viewer.audio = null;
       // What was being prepared was of the file left.
       viewer.warmingAudioId = null;
       viewer.warmingVariantId = null;

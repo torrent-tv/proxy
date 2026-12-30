@@ -92,6 +92,15 @@ export const BAD_FACTS = [
   ].map(({ what, fact, value }) => ({ what, type: "viewer.sync", reason: "schema", fact,
     spoil: ({ store }) => store.setValue(fact, value), carried: crossed(new RegExp(`"${fact}":`)) })),
   ...[
+    { what: "a soundtrack with a field too many", value: { trackIndex: 1, browserPlays: true, language: "eng" } },
+    { what: "a soundtrack that does not say what the browser plays", value: { trackIndex: 1 } },
+    { what: "a soundtrack that names no track", value: { browserPlays: true } },
+    { what: "a soundtrack of a track before the first", value: { trackIndex: -1, browserPlays: true } },
+    { what: "a soundtrack of a fraction of a track", value: { trackIndex: 1.5, browserPlays: true } },
+    { what: "a soundtrack whose answer is no truth value", value: { trackIndex: 1, browserPlays: "yes" } }
+  ].map(({ what, value }) => ({ what, type: "viewer.sync", reason: "schema", fact: "soundtrack",
+    spoil: ({ store }) => store.setValue("soundtrack", value), carried: crossed(/"soundtrack":/) })),
+  ...[
     { what: "a report with 129 samples", value: () => ({ ...fullReport(SEEK_A), appendService: fullReport(SEEK_A, { samples: 129 }).appendService }) },
     { what: "a report with 257 ranges", value: () => fullReport(SEEK_A, { ranges: 257 }) },
     { what: "a report with 65 requests", value: () => fullReport(SEEK_A, { requests: 65 }) }

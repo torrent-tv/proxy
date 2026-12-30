@@ -1,6 +1,6 @@
 /**
- * @file What the facts of a viewer's page do: its seek, the picture on its screen, its report, its subtitle choice and
- * the samples of its link.
+ * @file What the facts of a viewer's page do: its seek, its soundtrack, the picture on its screen, its report, its
+ * subtitle choice and the samples of its link.
  *
  * Every fact has been checked against the message contract where it entered (`contract/validators.js`), and
  * `services/viewer/ViewerStores.js` says which are acted on and in what order. A fact of a viewer who is not here makes
@@ -17,9 +17,10 @@
  * @param {() => void} [parts.planSoon] - Plan the encoders again.
  * @param {(output: object, seconds: number) => number | null} [parts.segmentAt] - The piece of an output a place is in,
  *   null while its pieces are not known.
+ * @param {(output: object) => void} [parts.invalidateWaits] - Have the requests held on an output look again.
  */
 export function createViewerIntents({ outputs, viewers, renditions, quality, viewerRequests, planSoon = () => {},
-  segmentAt = () => null }) {
+  segmentAt = () => null, invalidateWaits = () => {} }) {
   /** The viewer, while they are here. */
   const here = viewerId => {
     const viewer = viewers.get(viewerId);
@@ -33,6 +34,18 @@ export function createViewerIntents({ outputs, viewers, renditions, quality, vie
   return {
     /** @see {@link import("./ViewerRequests.js").ViewerRequests#adoptSeek} */
     adoptSeek: (viewerId, change, arrivedAt) => viewerRequests.adoptSeek(viewerId, change, arrivedAt),
+
+    /**
+     * The soundtrack their page states. It is kept as their wish and nothing else: what they are sent is the proxy's own
+     * record, made from the wish when it is first read (`Renditions`).
+     *
+     * @param {string} viewerId
+     * @param {{ trackIndex: number, browserPlays: boolean }} wish
+     */
+    soundtrack(viewerId, wish) {
+      const viewer = here(viewerId);
+      if (viewer) viewer.soundtrackWish = wish;
+    },
 
     /**
      * The picture on their screen: how its step was chosen, which it is and how large they see it. What is not stated
@@ -52,7 +65,8 @@ export function createViewerIntents({ outputs, viewers, renditions, quality, vie
 
     /**
      * What they say of their playback. On an output the encoders are planned again when it changes what they are planned
-     * from, and the steps and the quality budget judge it; a file played without an output has neither.
+     * from, and the steps and the quality budget judge it; a file played without an output has neither. A request that
+     * prepares a step or a soundtrack for them waits for the segment at their place, so it is woken to look again.
      *
      * @param {string} viewerId
      * @param {object} report - One of the adopted seek.
@@ -71,6 +85,10 @@ export function createViewerIntents({ outputs, viewers, renditions, quality, vie
         return;
       }
       if (movedForThePlan(was, viewer, outputs.get(sessionId), segmentAt)) planSoon();
+      for (const id of [viewer.warmingVariantId, viewer.warmingAudioId]) {
+        const prepared = id && outputs.get(id);
+        if (prepared) invalidateWaits(prepared);
+      }
       // After the report is recorded, so what is judged is what they just said.
       renditions.noteViewerReported(sessionId, viewerId);
       void quality.noteViewerReported(sessionId, viewerId);

@@ -212,6 +212,8 @@ answer contains `sessionId`, `playlistPath`, `offeredHeights`, declared `tracks`
 `soundtrack`, and `lookaheadSeconds`. `masterPath` and `variantHeight` are
 present only when the session has quality variants.
 
+The page fills the selected track and whether audio is transcoded from the
+`soundtrack` it states in its store ("The viewer's store" below).
 `transcodeAudio` states whether the browser can play the selected track as it
 is. The proxy decides the actual mode: it copies a track the browser plays
 when the track has a `peakKbps` or a `bitrateKbps`, and otherwise re-encodes it
@@ -287,6 +289,7 @@ peer connection, `/viewers/<consumerId>`; there is no message that names one.
 | `file` | `{ sourceKey, fileIndex }`: the file the page has open. Its source need not be registered yet. |
 | `seek` | `{ id, positionSeconds }`: the last seek, the opening of the file included. `id` is a UUID, compared for equality only. |
 | `paused` | Whether the viewer had paused, before the first report of this seek. |
+| `soundtrack` | `{ trackIndex, browserPlays }`: the track the viewer listens to, by the number of the proxy's inventory (the one in `/transcode/<id>/a/<track>/`), and whether their browser plays it as it is. Absent until the page has chosen a track. |
 | `picture` | `{ mode, height, visible }`: whether the step is chosen automatically or by the viewer (`auto`, `manual`), the step on the screen, and the picture's size there in physical pixels. `height` and `visible` may be absent and then change nothing. |
 | `subtitles` | `{ off: true }`, or `{ fileIndex, trackIndex }`: the subtitle the viewer chose. `trackIndex` is `null` for a file beside the video. |
 | `report` | What the page says of its playback ("The report" below). |
@@ -301,7 +304,8 @@ seek is adopted, if it came before. A refused seek is
 not tried again. A new store of the page, one for another `file` or after a
 reload, gets a new store of the proxy, without the answers of the last one.
 
-The facts of one change are read in the order seek, picture, report, subtitles.
+The facts of one change are read in the order seek, soundtrack, picture, report, subtitles.
+`soundtrack` and `subtitles` are read when they change, and again when a seek is adopted in another file.
 `picture` is read when it changes, and again with every report that is read, so a
 step stated before its output exists is taken once the output is there.
 Each does its own work: one whose work throws is logged (`[viewing] fact
@@ -310,6 +314,13 @@ report that is read), and stops none of the others. A
 subtitle choice is kept as stated. One that names a track the file's track table
 does not have, or has as no text, counts as refused once the table is read, and
 playback does not wait for it.
+
+What the proxy sends a viewer is its own record, which `soundtrack` does not replace: a track without a stated
+rate is sent as AAC also to a browser that plays it. While there is no record, as after a restart of the proxy or after
+the viewer's last connection closed, the proxy makes it from `soundtrack` once, before the first file of a soundtrack
+and before it weighs the load of their link. A record changes with the first segment of another track and with a
+session start; another file clears the record and the statement. A statement of a track that the file does not have, or
+that the browser does not play where nothing is re-encoded, has no effect.
 
 A seek ends no request: the page cancels its own with `http.cancel`. The proxy
 notes which output answered an address with the ids of the requests it answered,
@@ -387,7 +398,7 @@ request or report states the link.
 | `POST /api/transcode-sessions/:id/fragment-far` | Diagnostic fragment and buffer positions; does not change encoding. Best effort, success `204`. |
 | `POST /api/transcode-sessions/:id/release` | `{ consumerId, reason }` releases this viewer's session assignment. |
 | `GET /transcode/:id/:fileName` | HLS playlist, init, or media segment. A file that is still being produced is held, with no deadline, and never answered `202`: the answer is the file, `409` `request-obsolete` for a segment that is in nobody's zone of the priority map, `500` when its production failed, or `404` for an output that is gone. |
-| `GET /transcode/:id/v/:height/warm` and `/transcode/:id/a/:track/warm` | Prepare the requested video height or audio track at a position. The request is held until the segment at that position can be served, with no deadline: `204` means ready, `500` that it could not be prepared or made, `404` that the session has no such height or track or that the output is no longer wanted. A quality step the viewer's link does not suit is refused at once. Audio warm-up takes an optional `transcode=0\|1`: whether the browser cannot play THAT track's codec as it is. The proxy decides the track's mode by the rule used when a file is opened; without the parameter it assumes the browser needs what it needed for its current track. |
+| `GET /transcode/:id/v/:height/warm` and `/transcode/:id/a/:track/warm` | Prepare the requested video height or audio track at a position. The request is held until the segment at the viewer's place can be served (the position of the request, and where they are since, when a report or a seek has moved them), with no deadline: `204` means ready, `500` that it could not be prepared or made, `404` that the session has no such height or track or that the output is no longer wanted. A quality step the viewer's link does not suit is refused at once. Audio warm-up takes an optional `transcode=0\|1`: whether the browser cannot play THAT track's codec as it is. The proxy decides the track's mode by the rule used when a file is opened; without the parameter it assumes the browser needs what it needed for its current track. |
 | `GET /stream?sourceKey=…&fileIndex=N` | Direct file bytes with HTTP range support. |
 
 ### Viewing advice and session end

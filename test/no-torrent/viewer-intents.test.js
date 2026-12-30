@@ -36,6 +36,7 @@ async function intentsOf(t) {
     quality: { noteViewerReported: async (...args) => tell("quality")(...args) },
     viewerRequests: {},
     planSoon: () => { told.push(["plan"]); },
+    invalidateWaits: (output) => { told.push(["wake", output]); },
     segmentAt: (output, seconds) => { assert.equal(output, outputs.get(PICTURE)); return Math.floor(seconds / 4); }
   });
   /** A viewer on the picture, who stands at 8 s and plays, as their last report said. */
@@ -126,6 +127,30 @@ test("the first report of a viewer who has no place yet plans the encoders (AC 3
   assert.deepEqual(told.map(([name]) => name), ["plan", "renditions", "quality"]);
 });
 
+test("each report of a viewer wakes the waits of the step and the soundtrack prepared for them, and no other; a prepared output that has gone is left alone (AC 3.6)", async (t) => {
+  const { intents, outputs, told, watching } = await intentsOf(t);
+  const one = watching("one"), other = watching("other");
+  const sound = { id: "sound" }, elsewhere = { id: "elsewhere" };
+  for (const output of [sound, elsewhere]) outputs.set(output.id, output);
+  other.warmingVariantId = elsewhere.id;
+  const woken = () => told.splice(0).filter(([what]) => what === "wake").map(([, output]) => output);
+  for (const [step, soundtrack, expected] of [
+    [STEP, null, [outputs.get(STEP)]],
+    [null, sound.id, [sound]],
+    [STEP, sound.id, [outputs.get(STEP), sound]],
+    ["gone", "gone-too", []],
+    [null, null, []]
+  ]) {
+    Object.assign(one, { warmingVariantId: step, warmingAudioId: soundtrack });
+    // Twice in one piece of the picture: the plan stays, the waits are woken.
+    for (const report of [sessionReport(9, { playing: true, waiting: false }), sessionReport(9, { playing: true, waiting: false })]) {
+      intents.report("one", report, AT);
+      const found = woken().sort((a, b) => String(a?.id).localeCompare(String(b?.id)));
+      assert.deepEqual(found, expected.toSorted((a, b) => a.id.localeCompare(b.id)), `${step} ${soundtrack}`);
+    }
+  }
+});
+
 // Picture.
 
 test("the picture on screen: its step is the viewer's, with the way it was chosen and the visible size (AC 3.2)", async (t) => {
@@ -160,6 +185,36 @@ for (const [what, file] of [["another file", { sourceKey: "source", fileIndex: 1
     assert.deepEqual(told, [["plays", PICTURE, "one", 720]]);
   });
 }
+
+// Soundtrack.
+
+test("the soundtrack a page states is kept as its viewer's wish: no record is written, no output is opened, nothing is planned (AC 3.6)", async (t) => {
+  const { intents, told, watching } = await intentsOf(t);
+  const viewer = watching();
+  for (const wish of [{ trackIndex: 2, browserPlays: true }, { trackIndex: 1, browserPlays: false }]) {
+    intents.soundtrack("one", wish);
+    assert.deepEqual(viewer.soundtrackWish, wish, "the last one stated");
+    assert.equal(viewer.audio, null, "what the viewer is sent is not the page's to write");
+    assert.deepEqual([...viewer.outputs], [PICTURE]);
+    assert.deepEqual(told, []);
+  }
+});
+
+test("a viewer who has a record of what they are sent keeps it when their page states another soundtrack (AC 3.6)", async (t) => {
+  const { intents, watching } = await intentsOf(t);
+  const viewer = watching();
+  viewer.audio = { trackIndex: 1, transcode: true };
+  intents.soundtrack("one", { trackIndex: 0, browserPlays: true });
+  assert.deepEqual(viewer.audio, { trackIndex: 1, transcode: true });
+  assert.deepEqual(viewer.soundtrackWish, { trackIndex: 0, browserPlays: true });
+});
+
+test("a soundtrack stated by a viewer who is not here makes no viewer (AC 3.6)", async (t) => {
+  const { intents, viewers, told } = await intentsOf(t);
+  intents.soundtrack("nobody", { trackIndex: 0, browserPlays: true });
+  assert.equal(viewers.size, 0);
+  assert.deepEqual(told, []);
+});
 
 // Subtitles.
 

@@ -9,8 +9,9 @@
  * wait to where it cannot be seen: the rung on screen goes on playing, and it
  * keeps its own encoder until the player actually moves.
  *
- * Answers when the segment at that position is ready, so the caller can switch
- * knowing there is something to fetch.
+ * Answers when the segment at the viewer's place is ready, so the caller can
+ * switch knowing there is something to fetch: the request's position, and where
+ * they are since, when a report or a seek has moved them.
  */
 
 import { replyOutputUnavailable } from "../../../services/server/http-responses.js";
@@ -58,7 +59,8 @@ export async function handleTranscodeVariantWarmGet(req, reply, { renditions, se
     req, reply, serving,
     prepared.sessionId,
     prepared.fileName,
-    consumerId
+    consumerId,
+    () => renditions.fileNameAtPlaceOf(prepared.sessionId, consumerId)
   );
   if (result.kind === "cancelled") return;
   if (result.kind === "file") {

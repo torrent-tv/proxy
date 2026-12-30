@@ -515,6 +515,13 @@
               }
             ]
           },
+          "soundtrack": {
+            "type": "object",
+            "description": "What the viewer listens to: the track's number in the proxy's inventory, and whether their browser plays it as it is.",
+            "additionalProperties": false,
+            "required": ["trackIndex", "browserPlays"],
+            "properties": { "trackIndex": { "$ref": "#/components/schemas/index" }, "browserPlays": { "type": "boolean" } }
+          },
           "report": { "$ref": "#/components/schemas/report" }
         }
       },

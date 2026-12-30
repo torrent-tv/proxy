@@ -894,7 +894,8 @@ export async function startProxyServer({
     segmentAt: (output, seconds) => {
       // A cut table not built yet has no pieces to move between.
       try { return outputTimes.segmentIndexForTime(output, seconds); } catch { return null; }
-    } });
+    },
+    invalidateWaits: (output) => serving.invalidateWaits(output) });
   const viewerStores = createViewerStores({ createReader, createWriter, log: line => logger.info(line), now: Date.now,
     intents: viewerIntents });
 

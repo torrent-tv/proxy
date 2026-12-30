@@ -141,7 +141,12 @@ The request and response fields the page relies on:
   message and keeps for a connection at most 100 added and 100 dropped addresses, and holds the pieces of a description
   as they come, taking no memory for the size a peer states. It also points every
   wire whose complete description equals the torrent's at the torrent's own
-  bytes; a wire whose bytes differ keeps its own.
+  bytes; a wire whose bytes differ keeps its own. It makes the library's two requests to web
+  servers, a description (`xs`) and a range of a piece (`ws`, `as`, `url-list`), through
+  `public-fetch.js`, which connects only to public addresses, judged at each connection and
+  redirect. A description is read while `description-room.js` holds it and passes the checks of
+  a `.torrent` file; the answer for a piece is read up to the bytes asked for
+  (OpenSpec change `web-addresses`).
 - `torrent/PlaybackResolution.js` — the segment → bytes projection of a played
   file, handed to `viewer/DownloadMaps` as `resolvePlayback`; reads
   `segment-reading.js` and `SegmentSourceRanges.js` through ports.
@@ -346,6 +351,12 @@ with another version of them.
   `utils/loopback-address.js` — whether a connection comes from this machine (`routes/encode-input/get.js`,
   `server/direct-body-room.js`).
   `utils/read-whole.js` — a file read whole with one request for its length (`storage/segment-store/SegmentStore.js`).
+  `utils/public-address.js` — whether an address is public, by the IANA special-purpose address registries
+  (`torrent/worker/public-fetch.js`).
+  `utils/body-need.js` — the measured memory a body and what a torrent states need (`transport/body-room.js`,
+  `torrent/worker/description-room.js`).
+  `utils/logged-value.js` — a value from outside cut to a bounded length for a log line
+  (`encode/HostCalibrationStore.js`, `torrent/torrent-pool.js`).
 - `scripts/` — `check-tests-start-no-torrent.mjs` , `build-contract-validators.mjs`
   (see `contract/`) and build helpers;
   `assets/calibration/` — encode calibration samples.

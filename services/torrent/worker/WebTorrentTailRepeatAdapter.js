@@ -1,7 +1,7 @@
 /**
  * @file The boundary for private WebTorrent 2.8.5 state and wire queues.
  * Keep library-private assumptions here and check them when the pinned
- * WebTorrent, torrent-piece, bittorrent-protocol (4.1.21), ut_metadata (4.0.3) or
+ * WebTorrent (with its `lib/webconn.js`), torrent-piece, bittorrent-protocol (4.1.21), ut_metadata (4.0.3) or
  * ut_pex (4.0.4) version changes.
  */
 
@@ -10,12 +10,15 @@ import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import path from "node:path";
 import parseTorrent from "parse-torrent";
+import { concat } from "uint8-util";
 
 import { readStated } from "../../../utils/bencoded-values.js";
 import { unionInclusive } from "../../../utils/byte-ranges.js";
 import { packageFolder } from "../../../utils/package-folder.js";
 import { statedPiecesDisagreement } from "../../../utils/stated-pieces.js";
+import { pieceStart } from "../demand/pieces.js";
 import { pieceStoreOf } from "../piece-store-of.js";
+import { refusalOf } from "./public-fetch.js";
 
 // torrent-piece 3.0.2, index.js: BLOCK_LENGTH.
 export const BLOCK_BYTES = 1 << 14;
@@ -797,6 +800,212 @@ export function observeStartupVerification(torrent, begin) {
       }
       return done?.(...result);
     }, ...args);
+  });
+}
+
+/** @returns {URL | null} Null when the text is no http or https address. */
+function webAddress(text) {
+  // The library's own check (`addWebSeed`). `new URL` alone also takes other spellings, which the library refuses
+  // with a warning that holds the whole text.
+  return /^https?:\/\/.+/.test(text) && URL.canParse(text) ? new URL(text) : null;
+}
+
+/**
+ * Tells once of each named address of a torrent that is left. No line holds the text of an address.
+ *
+ * @param {object} torrent
+ * @param {(report: { kind: "refused" | "dropped", stated: string, origin: string | null, reason: string }) => void}
+ *   onLeft
+ */
+function leftAddresses(torrent, onLeft) {
+  const told = new Set();
+  const tell = (kind, address, origin, reason) => {
+    if (told.has(address)) return;
+    told.add(address);
+    onLeft({ kind, stated: torrent.infoHash, origin, reason });
+  };
+  return {
+    notWeb: (address) => tell("refused", address, null, "not an http or https address"),
+    dropped: (address, origin, reason) => tell("dropped", address, origin, reason),
+    /** @returns {boolean} Whether the error is the refusal of an address, which is then told. */
+    refused(address, origin, error) {
+      const refusal = refusalOf(error);
+      if (!refusal) return false;
+      const led = refusal.origin === origin ? "" : `it leads to ${refusal.origin}, and `;
+      tell("refused", address, origin, `${led}${refusal.message}`);
+      return true;
+    }
+  };
+}
+
+// What WebTorrent names itself to a web server: `lib/torrent.js` and `lib/webconn.js`.
+const USER_AGENT = `WebTorrent/${createRequire(import.meta.url)(
+  path.join(packageFolder(["webtorrent"], import.meta.url), "version.cjs"))} (https://webtorrent.io)`;
+
+/**
+ * Ends the request once `read` has: that also closes what is left unread, the body of a redirect among it, whose
+ * connection `fetch` otherwise holds until its signal is aborted.
+ *
+ * @template T
+ * @param {AbortSignal} signal
+ * @param {(signal: AbortSignal) => Promise<T>} read
+ * @returns {Promise<T>}
+ */
+async function endedAfter(signal, read) {
+  const done = new AbortController();
+  try {
+    return await read(AbortSignal.any([signal, done.signal]));
+  } finally {
+    done.abort();
+  }
+}
+
+/**
+ * The description one web server gives, through the checks of a `.torrent` file and the comparison with the infohash.
+ *
+ * @returns {Promise<string | null>} Why the answer is not used; null when it is, or is no longer wanted.
+ */
+async function takeDescription(torrent, url, { fetch, signal, body }) {
+  const response = await fetch(url, { headers: { "user-agent": USER_AGENT }, signal });
+  if (response.status !== 200) return `status ${response.status}`;
+  // One buffer that at least doubles: no part is kept, so the memory follows the bytes whatever their parts. It is at
+  // most twice as long as what `body` was told of.
+  let buffer = Buffer.alloc(0);
+  let length = 0;
+  for await (const chunk of response.body ?? []) {
+    if (!body.add(chunk.length)) return body.shortage;
+    if (length + chunk.length > buffer.length) {
+      const longer = Buffer.alloc(Math.max(2 * buffer.length, length + chunk.length));
+      longer.set(buffer.subarray(0, length));
+      buffer = longer;
+    }
+    buffer.set(chunk, length);
+    length += chunk.length;
+  }
+  const bytes = buffer.subarray(0, length);
+  let stated;
+  try {
+    stated = readStated(bytes);
+  } catch (error) {
+    return error.message;
+  }
+  if (!body.holds(stated, bytes.length)) return body.shortage;
+  let parsed;
+  try {
+    parsed = await parseTorrent(bytes);
+  } catch {
+    return "not a torrent file";
+  }
+  if (parsed.infoHash !== torrent.infoHash) return `the description of another torrent, ${parsed.infoHash}`;
+  if (!signal.aborted) torrent._onMetadata(parsed);
+  return null;
+}
+
+async function describeFrom(torrent, address, { fetch, room, signal, left }) {
+  const url = webAddress(address);
+  if (!url) return left.notWeb(address);
+  const body = room.open();
+  try {
+    const reason = await endedAfter(signal, (ends) => takeDescription(torrent, url, { fetch, signal: ends, body }));
+    if (reason && !signal.aborted) left.dropped(address, url.origin, reason);
+  } catch (error) {
+    // The torrent has its description or has ended.
+    if (signal.aborted || left.refused(address, url.origin, error)) return;
+    // The code of the network error: the text of the error itself can hold the whole address.
+    left.dropped(address, url.origin, error.cause?.code ?? error.cause?.message ?? "the request failed");
+  } finally {
+    body.end();
+  }
+}
+
+// lib/webconn.js: SOCKET_TIMEOUT.
+const PIECE_TIMEOUT_MS = 60_000;
+
+/**
+ * The parts of files that hold the bytes `first` to `last` of a torrent, asked for as `lib/webconn.js` asks for them.
+ *
+ * @returns {{ url: string, start: number, end: number, length: number }[]} `length`: the bytes the file has there.
+ */
+function rangesOf({ files, path: folder }, url, first, last) {
+  if (files.length <= 1) return [{ url, start: first, end: last, length: last - first + 1 }];
+  const held = files.filter((file) => file.offset <= last && file.offset + file.length > first);
+  if (held.length === 0) throw new Error("Could not find file corresponding to web seed range request");
+  return held.map((file) => {
+    const start = Math.max(first - file.offset, 0);
+    return {
+      url: `${url}${url.endsWith("/") ? "" : "/"}${file.path.replace(folder, "")}`,
+      start,
+      // The library's own end, which for a file after the first can be past the file's.
+      end: Math.min(file.offset + file.length - 1, last - file.offset),
+      length: Math.max(Math.min(file.length, last - file.offset + 1) - start, 0)
+    };
+  });
+}
+
+/** The bytes of one range, read no further than the first bytes past those asked for. */
+async function readRange(fetch, { url, start, end, length }, signal) {
+  const response = await fetch(url, {
+    cache: "no-store",
+    headers: { "Cache-Control": "no-store", "user-agent": USER_AGENT, range: `bytes=${start}-${end}` },
+    signal
+  });
+  if (!response.ok) throw new Error(`Unexpected HTTP status code ${response.status}`);
+  const bytes = new Uint8Array(length);
+  let here = 0;
+  for await (const chunk of response.body ?? []) {
+    if (here + chunk.length > length) throw new Error(`The answer is longer than the ${length} bytes asked for`);
+    bytes.set(chunk, here);
+    here += chunk.length;
+  }
+  if (here < length) throw new Error(`The answer has ${here} of the ${length} bytes asked for`);
+  return bytes;
+}
+
+/** Stands for `WebConn.httpRequest` of one web seed. */
+function boundedPieceRequest(torrent, address, { fetch, left }) {
+  return async (pieceIndex, offset, length, callback) => {
+    let data;
+    try {
+      const first = pieceStart(pieceIndex, torrent.pieceLength) + offset;
+      const ranges = rangesOf(torrent, address, first, first + length - 1);
+      data = concat(await Promise.all(ranges.map((range) =>
+        endedAfter(AbortSignal.timeout(PIECE_TIMEOUT_MS), (signal) => readRange(fetch, range, signal)))));
+    } catch (error) {
+      // A server that only fails is not told of.
+      left.refused(address, webAddress(address).origin, error);
+      return callback(error);
+    }
+    return callback(null, data);
+  };
+}
+
+/**
+ * Make the two requests WebTorrent sends to web servers through `fetch`, which connects only to public addresses, and
+ * read no more of an answer than there is room for: a description of `xs` while `room` holds it, a range of a web seed
+ * up to its length (OpenSpec change `web-addresses`, design.md, "Where the requests are replaced"). To be called
+ * before the library has read the source of the torrent.
+ *
+ * @param {object} torrent
+ * @param {object} ports
+ * @param {(url: string | URL, options: object) => Promise<Response>} ports.fetch - Of `createPublicFetch`.
+ * @param {import("./description-room.js").DescriptionRoom} ports.room
+ * @param {Parameters<typeof leftAddresses>[1]} ports.onLeft - Once for each named address that is left.
+ */
+export function boundWebAddresses(torrent, { fetch, room, onLeft }) {
+  const left = leftAddresses(torrent, onLeft);
+  wrapTorrentMethod(torrent, "_getMetadataFromServer", () => function () {
+    // The library's own: it aborts it once the torrent has its description or ends.
+    this._xsRequestsController = new AbortController();
+    const { signal } = this._xsRequestsController;
+    for (const address of [this.xs].flat()) describeFrom(this, address, { fetch, room, signal, left });
+  });
+  wrapTorrentMethod(torrent, "addWebSeed", (addWebSeed) => function (address) {
+    if (typeof address !== "string") return addWebSeed.call(this, address);
+    // The library's own line for such an address holds its text.
+    if (!webAddress(address)) return left.notWeb(address);
+    addWebSeed.call(this, address);
+    const connection = this._peers.get(address)?.conn;
+    if (connection) connection.httpRequest = boundedPieceRequest(this, address, { fetch, left });
   });
 }
 

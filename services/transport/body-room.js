@@ -4,75 +4,14 @@
  * promised and keeps no copy of the free memory, which is read anew for each question.
  */
 
-import { MAX_DC_MESSAGE_BYTES } from "./webrtc-manager.js";
+import {
+  BODY_POINTS, bodyNeed, HEAP_PER_VALUE, MAX_DC_MESSAGE_BYTES, needOf, statedNeed, VALUE_POINTS, valuesNeed
+} from "../../utils/body-need.js";
+
+export { bodyNeed, needOf, valuesNeed };
 
 /** How long the whole body of a request may take to arrive. */
 export const PARTIAL_REQUEST_TTL_MS = 60_000;
-
-/*
- * The measured points of openspec change `body-by-free-memory`, design.md, "Measurements": Node 24.23.0, 2026-12-29,
- * the median growth of the highest resident memory of the main thread and of the torrent thread, added.
- */
-
-/** [body bytes, memory it needs]: the largest real `.torrent` of 574, then built one-film torrents. */
-const BODY_POINTS = [
-  [925_204, 139_587_596],
-  [2_097_064, 231_493_928],
-  [5_592_316, 411_379_420],
-  [11_184_716, 690_371_892],
-  [16_777_120, 912_101_832],
-  [32_156_240, 1_263_336_280]
-];
-
-/*
- * The points of openspec change `torrent-room-by-values`, design.md, "The need": [values stated, memory they need
- * besides the body]. The first is the largest real `.torrent`, whose values are in the need of a body already; then
- * two real ones and built ones.
- */
-const VALUE_POINTS = [
-  [2_355, 0],
-  [34_141, 217_140_958],
-  [64_741, 380_736_485],
-  [105_011, 560_755_702],
-  [180_011, 746_016_857],
-  [600_013, 2_209_600_012],
-  [2_000_013, 4_059_352_421]
-];
-
-/** The heap of a thread that one value needs: the same design, "The heap". */
-const HEAP_PER_VALUE = 594;
-
-/*
- * What is not in proportion to the values: the same design, "What is not in proportion to the values". The bytes of
- * names copied into the files.
- */
-const MEMORY_PER_NAME_BYTE = 16.04;
-const HEAP_PER_NAME_BYTE = 2.16;
-/** The bytes of names of the torrent with 2355 values, which are in the need of a body: the same section. */
-const MEASURED_NAME_BYTES = 3_330;
-
-/**
- * The need at `x`: between two points on their line, below the first and above the last by the ratio of that point.
- *
- * @param {number[][]} points - [size, need], by size.
- * @param {number} x
- * @returns {number}
- */
-export function needOf(points, x) {
-  const above = points.findIndex(([size]) => size >= x);
-  if (above <= 0) {
-    const [size, need] = points.at(above);
-    return (x * need) / size;
-  }
-  const [lowSize, lowNeed] = points[above - 1];
-  const [highSize, highNeed] = points[above];
-  return lowNeed + (highNeed - lowNeed) * ((x - lowSize) / (highSize - lowSize));
-}
-
-/** @param {number} bytes */
-export const bodyNeed = (bytes) => Math.ceil(needOf(BODY_POINTS, bytes));
-/** @param {number} values */
-export const valuesNeed = (values) => Math.ceil(needOf(VALUE_POINTS, values));
 
 /** The largest size whose need is at most `room`: `needOf` read the other way. */
 const sizeWithin = (points, room) => Math.floor(needOf(points.map(([size, need]) => [need, size]), room));
@@ -155,10 +94,9 @@ export class BodyRoom {
    * @returns {(() => void) | null}
    */
   takeValues({ values, nameBytes }, sourceBytes) {
-    const names = Math.max(0, nameBytes - MEASURED_NAME_BYTES);
-    const need = Math.ceil(valuesNeed(values) + names * MEMORY_PER_NAME_BYTE);
-    if (need === 0 || bodyNeed(sourceBytes) + need <= bodyNeed(MAX_DC_MESSAGE_BYTES)) return () => {};
-    const heapNeed = Math.ceil(values * HEAP_PER_VALUE + names * HEAP_PER_NAME_BYTE);
+    const needed = statedNeed({ values, nameBytes }, sourceBytes);
+    if (!needed) return () => {};
+    const { need, heapNeed, names } = needed;
     const what = `values of a torrent of ${Math.round(sourceBytes / KIB)} KiB`;
     let stated = `${values} stated`;
     if (names > 0) stated += `, names copied to ${needMib(nameBytes)} MiB`;

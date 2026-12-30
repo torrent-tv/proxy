@@ -431,42 +431,6 @@ output leaves or a new waiting phase notes another (the owner's decision of 2026
 - **WHEN** the viewer leaves
 - **THEN** `PlaybackStorageDemand.bytes()` is 0
 
-### Requirement: The proxy tells the page the quality advice when it changes
-
-The proxy SHALL send the viewer, on the data channel that carries it, `{ type: "viewing-advice", sessionId,
-requestedHeight, requestedUrgent, minimumBufferSeconds, servingVerdict }`, the values taken from the functions the
-progress answer takes them from, after each judgement of the viewer's report, when and only when the four values differ
-from those last sent for that viewer and session, and once when the viewer is named on a connection (by the `viewer` message of that
-connection, and by no other path: a route that presents the viewer, such as the source or the playback plan, SHALL NOT send it). It SHALL send
-`{ type: "session-gone", sessionId }` to each viewer present on a session the proxy disposes. A viewer with no channel
-at the moment SHALL get the advice again when it is named on a connection.
-
-#### Scenario: The proxy asks for a lower height
-
-- **GIVEN** a viewer in automatic quality with a stated report
-- **WHEN** its judgement sets a standing ask of 720
-- **THEN** one `viewing-advice` message with `requestedHeight: 720` is sent to that viewer
-- **WHEN** the next report is judged with the same ask
-- **THEN** no message is sent
-- **WHEN** the ask is dropped
-- **THEN** a message with `requestedHeight: 0` is sent
-
-#### Scenario: A viewer connects again
-
-- **WHEN** a viewer is named on a new connection
-- **THEN** one `viewing-advice` message with the current values is sent on it
-
-#### Scenario: A route presents the viewer
-
-- **GIVEN** a viewer on a connection that was sent its advice
-- **WHEN** the viewer posts a source or a playback plan, or is otherwise presented by a route
-- **THEN** no `viewing-advice` message is sent, whether or not the four values changed since the naming
-
-#### Scenario: An encoder fails with a viewer present
-
-- **WHEN** the proxy disposes the outputs of a failed encoder while a viewer is on one
-- **THEN** that viewer is sent `session-gone` with the id it addressed, and a viewer on no disposed output is sent none
-
 ### Requirement: No figure of the proxy's room leaves the proxy
 
 "Room" is what the proxy may keep pieces in under its limits minus what other viewers' starts require (`sourceStorageBytes`). No answer or
@@ -493,7 +457,7 @@ keep its own reason, and the proxy's own log MAY print them.
 
 #### Scenario: Other messages
 
-- **WHEN** the tunnel `proxy-state` description, the `409` refusals, `/health` and the `viewing-advice` message are built
+- **WHEN** the tunnel `proxy-state` description, the `409` refusals, `/health` and the `advice` fact are built
 - **THEN** none has a key named as above and none contains S, S - R, R
 
 ### Requirement: A wait whose start stock does not fit the room is refused as no-capacity

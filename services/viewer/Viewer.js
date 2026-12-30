@@ -399,6 +399,14 @@ export class Viewer {
      * @type {Set<string>}
      */
     this.outputs = new Set();
+    /**
+     * The outputs their page addresses, by id: true once the page has the id (a start was answered with it, or
+     * their report names it), false while only a start not yet answered has claimed it. Not `outputs`, which also
+     * holds the steps and soundtracks the page never addresses, and loses a step they move off.
+     *
+     * @type {Map<string, boolean>}
+     */
+    this.addressed = new Map();
     /** Source selection exists before any prepared output. */
     this.source = null;
     /**

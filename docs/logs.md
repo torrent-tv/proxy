@@ -566,9 +566,12 @@ fps was torrent-tv/meta#263); ends that differ once are a piece the page holds i
 holds nothing or no piece was read. The answer to the page has no `clock`.
 
 `viewing advice <session> consumer=<id>: requested <h>p urgent=<b>, cushion <s>s, verdict <v>` is written by
-`ViewerRequests` each time the proxy sends the page the `viewing-advice` message (`browser-proxy-contract.md`, "Viewing
-advice and session end"): after a judgement of the viewer's report that changed one of the four values, and once when the
-viewer is named on a connection. `<h>` is `0` when no quality is asked for.
+`ViewerRequests` each time a judgement of the viewer's report writes another `advice` into the viewer's store
+(`browser-proxy-contract.md`, "The advice and the sessions"). `<h>` is `0` when no quality is asked for. A viewer whose
+page has no store gets neither the fact nor the line.
+
+`[viewing] sessions viewer=<id> ids=<id,id|->` is written by `ViewerStores` each time a change of the viewers writes
+another `sessions` into a viewer's store. `-` is none. What a new store begins with has no line.
 
 ## Chosen subtitle lines
 

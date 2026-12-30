@@ -23,7 +23,8 @@ import { activeOutputFor } from "./active-output.js";
  *
  * @param {object} params
  * @param {{ get: (id: string) => object | undefined }} params.outputs - Every live output, by id.
- * @param {{ join: (session: object, consumerId: string) => import("./Viewer.js").Viewer | null }} params.viewers
+ * @param {{ join: (session: object, consumerId: string) => import("./Viewer.js").Viewer | null,
+ *   addresses: (output: object, consumerId: string, isAnswered: boolean) => void }} params.viewers
  * @param {string} params.sessionId - The session the page addresses, which is
  *   always the picture's: the browser is not told which rung it is on.
  * @param {string} params.consumerId - Whose report it is.
@@ -42,6 +43,8 @@ export function recordViewerReport({ outputs, viewers, sessionId, consumerId, re
   const session = activeOutputFor({ base: named, consumerId, outputs, viewers });
   const viewer = viewers.join(session, consumerId);
   if (!viewer) return false;
+  // A viewer who was let go of and returns has their session again by this.
+  viewers.addresses(named, consumerId, true);
   viewer.report(report, now, receivedAt);
   return true;
 }

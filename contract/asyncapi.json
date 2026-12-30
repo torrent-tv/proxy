@@ -772,6 +772,29 @@
               "reason": { "enum": ["failed"] }
             }
           },
+          "advice": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["sessionId", "requestedHeight", "requestedUrgent"],
+            "properties": {
+              "sessionId": { "type": "string", "minLength": 1, "maxLength": 256 },
+              "requestedHeight": { "$ref": "#/components/schemas/index" },
+              "requestedUrgent": { "type": "boolean" },
+              "minimumBufferSeconds": { "$ref": "#/components/schemas/count" },
+              "servingVerdict": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["verdict"],
+                "properties": { "verdict": { "enum": ["fits", "estimated to fit", "does not fit", "no safe bound", "no measurement"] } }
+              }
+            }
+          },
+          "sessions": {
+            "type": "array",
+            "maxItems": 64,
+            "description": "The bound is chosen.",
+            "items": { "type": "string", "minLength": 1, "maxLength": 256 }
+          },
           "material": {
             "type": "object",
             "additionalProperties": false,

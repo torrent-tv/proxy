@@ -24,7 +24,9 @@ export function openPage(viewerId = randomUUID(), { intents: given } = {}) {
   const log = (line) => { lines.push(line); };
   const newIntents = () => createWriter({ type: "viewer.sync", log });
   let intents = given ?? newIntents();
-  const viewing = createReader({ type: "viewing.sync", log });
+  const arrivals = [];
+  const viewing = createReader({ type: "viewing.sync", log,
+    onChange: (facts) => { arrivals.push(Object.fromEntries(facts.map((fact) => [fact, viewing.replica.getValue(fact)]))); } });
   /** The open connections, each with the page's end of it. */
   const ends = new Set();
 
@@ -39,6 +41,10 @@ export function openPage(viewerId = randomUUID(), { intents: given } = {}) {
       const replica = viewing.replica;
       return { viewing: replica?.getValue("viewing"), seekAnswer: replica?.getValue("seekAnswer") };
     },
+    /** Every fact the page has read of the proxy's store. */
+    get told() { return viewing.replica?.getValues() ?? {}; },
+    /** The changes of that store in the order they came: the facts that changed together, with their values. */
+    arrivals,
     /**
      * Facts of one call of the page: they arrive together or not at all.
      *

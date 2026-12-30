@@ -660,13 +660,15 @@ test("a viewer whose naming channel closed is reached on the channel of the same
   const handler = createDataChannelHandler({
     proxyPort: 9090,
     proxyId: "p1",
-    getTransportSnapshot: () => ({ bytesSent: 0, bytesReceived: 0 })
+    getTransportSnapshot: () => ({ bytesSent: 0, bytesReceived: 0 }),
+    viewersWantingCues: () => ["viewer-1"]
   });
   const control = new FakeDataChannel("proxy-control"), media = new FakeDataChannel("proxy");
   handler.handleChannel("peer", control);
   handler.handleChannel("peer", media);
-  const said = (channel) => channel.messages.filter((message) => message.includes("session-gone")).length;
-  const tell = () => handler.publishSessionGone({ consumerId: "viewer-1", sessionId: "session" });
+  const said = (channel) => channel.messages.filter((message) => message.includes("subtitle-cues")).length;
+  const tell = () => handler.publishSubtitleCues({ sourceKey: "torrent:abc", fileIndex: 0, trackIndex: 0,
+    cues: [{ start: 1, end: 2, text: "line" }], language: "en", detectedLanguage: null, cursor: 1 });
   control.message(JSON.stringify(eventOf("link.ping", "/viewers/viewer-1")));
   media.message(JSON.stringify(eventOf("link.ping", "/viewers/viewer-1")));
   tell();

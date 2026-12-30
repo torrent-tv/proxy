@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.115.0
+
+### Minor Changes
+
+- After a short loss of the connection the picture now goes to the quality last asked for, and a session that ended meanwhile is started again at once. This version works only together with the server version that reads this.
+
 ## 2.114.3
 
 ### Patch Changes

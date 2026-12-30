@@ -37,10 +37,11 @@ const SEGMENTS = 40;
 
 /**
  * @param {import("node:test").TestContext} t
- * @param {{ planned?: () => void, routes?: Record<string, (req: object, reply: object) => Promise<unknown>> }} [options] - `planned`:
- *   called each time a plan of the encoders is asked for. `routes`: more routes of the proxy's server, by address.
+ * @param {{ planned?: () => void, routes?: Record<string, (req: object, reply: object) => Promise<unknown>>, parts?: object }} [options] -
+ *   `planned`: called each time a plan of the encoders is asked for. `routes`: more routes of the proxy's server, by
+ *   address. `parts`: options of the manager over those of the scene.
  */
-export async function intentsScene(t, { planned = () => {}, routes = {} } = {}) {
+export async function intentsScene(t, { planned = () => {}, routes = {}, parts = {} } = {}) {
   // Loaded in the check itself, so that a check fails for a missing part and the file does not.
   const { createViewerStores } = await import("../../../services/viewer/ViewerStores.js");
   const { createViewerIntents } = await import("../../../services/server/viewer-intents.js");
@@ -49,8 +50,9 @@ export async function intentsScene(t, { planned = () => {}, routes = {} } = {}) 
   const lines = [];
   for (const level of ["info", "warn", "error"]) t.mock.method(logger, level, (line) => { lines.push(String(line)); });
   const wire = createWire();
-  let handler;
-  const { manager, cleanup } = managerWithOwnStore({ planless: true, isRequestOpen: (id) => handler.isRequestOpen(id) });
+  let handler, stores;
+  const { manager, cleanup } = managerWithOwnStore({ planless: true, isRequestOpen: (id) => handler.isRequestOpen(id),
+    advise: (viewerId, advice) => stores.advise(viewerId, advice), ...parts });
   for (const plan of ["planEncodersNow", "planEncodersSoon"]) manager.encodeRuns[plan] = () => { planned(); };
   const app = Fastify();
   const { serving, viewerRequests, renditions } = manager;
@@ -77,7 +79,9 @@ export async function intentsScene(t, { planned = () => {}, routes = {} } = {}) 
     segmentAt: (_output, seconds) => Math.floor(seconds / SEGMENT_SECONDS),
     invalidateWaits: (output) => serving.invalidateWaits(output)
   });
-  const stores = createViewerStores({ createReader, createWriter, log: (line) => { lines.push(line); }, now: () => Date.now(), intents });
+  stores = createViewerStores({ createReader, createWriter, log: (line) => { lines.push(line); }, now: () => Date.now(), intents,
+    sessionsOf: (viewerId) => viewerRequests.sessionsOf(viewerId) });
+  manager.viewerChanges.on("change", () => stores.sessionsChanged?.());
   /** The channels of each peer connection. */
   const peers = new Map();
   /** Who was named on a connection, and who was let go of. */
@@ -90,7 +94,7 @@ export async function intentsScene(t, { planned = () => {}, routes = {} } = {}) 
     bodyRoom: roomFor(),
     onViewerPresent: (viewerId) => {
       present.push(viewerId);
-      viewerRequests.viewerNamed(manager.viewers.present(viewerId));
+      manager.viewers.present(viewerId);
     },
     onViewerGone: (viewerId, because) => {
       gone.push(viewerId);
@@ -136,6 +140,21 @@ export async function intentsScene(t, { planned = () => {}, routes = {} } = {}) 
     /** Everything said has arrived and been answered. */
     quiet: () => wire.quiet(),
     page: (viewerId, options) => openPage(viewerId, options),
+    /**
+     * A page that has said which file it is in, on a connection, answered. Its channel is `channel`.
+     *
+     * @param {string} [viewerId]
+     * @param {Record<string, unknown>} [facts] - What else it says, or another file.
+     */
+    async opens(viewerId, facts = {}) {
+      const page = openPage(viewerId);
+      page.say({ file: FILE, ...facts });
+      const channel = join(page);
+      await wire.quiet();
+      return Object.assign(page, { channel });
+    },
+    /** Another connection names the viewer and carries nothing of their page: it keeps them here while the page is away. */
+    keeps(page) { open().message(JSON.stringify(eventOf("link.ping", page.source))); },
     /** The lines that begin so. */
     said: (start) => lines.filter((line) => line.startsWith(start)),
 

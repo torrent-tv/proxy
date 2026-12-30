@@ -111,9 +111,9 @@ A request body longer than one data-channel message (256 KiB) is taken only when
 | Browser → Proxy | `link.sample` | the rate of one transfer over the viewer's link, and the median of the last ones |
 | Browser → Proxy | `link.tunnel-unseen` | the page found the server not listing this proxy; the proxy pings the server and replaces the tunnel connection only if it gets no reply |
 | both | `viewer.sync` | the store the page writes: the open file, the last seek, the pause, the picture on the screen, the subtitle choice, the report of the playback |
-| both | `viewing.sync` | the store the proxy writes for that viewer: the answer to the seek |
+| both | `viewing.sync` | the store the proxy writes for that viewer: the answer to the seek, the quality advice and the sessions the viewer's page addresses |
 
-The sender of the first valid event on a peer connection is its viewer. Four kinds still have a form of their own, all from the proxy: `subtitle-cues`, `viewing-advice`, `session-gone` and `chapters-changed`.
+The sender of the first valid event on a peer connection is its viewer. Two kinds still have a form of their own, both from the proxy: `subtitle-cues` and `chapters-changed`.
 
 ### HealthCollector
 

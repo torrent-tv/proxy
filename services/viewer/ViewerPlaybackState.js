@@ -1,7 +1,7 @@
 /**
  * Cross-request facts owned by one live viewing. A viewer is the key, rather
  * than its reusable wire id, so a later viewing with the same id starts with
- * fresh facts. Per viewer, and for the forecast and the advice per output:
+ * fresh facts. Per viewer, and for the forecast per output:
  *
  *   - the rate readings its forecast reads and the waits it observes;
  *   - the page reports its forecast read, each when it was sent on the page's
@@ -11,8 +11,7 @@
  *     KEPT RESULT, the last not-ready result with a stated wait and the marks
  *     it is true of (`stored-forecast.js`). A request that finds a run is told
  *     to wait; one that finds a result still true is answered from it
- *     (torrent-tv/meta#539);
- *   - the viewing advice last sent for the output, so only a change is sent.
+ *     (torrent-tv/meta#539).
  */
 
 import { keepable, servedFrom, stillTrue } from "./stored-forecast.js";
@@ -26,7 +25,7 @@ export class ViewerPlaybackState {
     if (!viewer || typeof viewer !== "object") return null;
     let state = this.#byViewer.get(viewer);
     if (!state && create) {
-      state = { ratesByOutput: new Map(), waits: new Map(), forecasts: new Map(), advice: new Map() };
+      state = { ratesByOutput: new Map(), waits: new Map(), forecasts: new Map() };
       this.#byViewer.set(viewer, state);
     }
     return state ?? null;
@@ -51,7 +50,6 @@ export class ViewerPlaybackState {
     for (const [viewer, owner] of this.#byViewer) {
       owner.ratesByOutput.delete(output);
       owner.forecasts.delete(output);
-      owner.advice.delete(output);
       this.#deleteIfEmpty(viewer, owner);
     }
   }
@@ -61,7 +59,6 @@ export class ViewerPlaybackState {
     if (!owner) return false;
     const removed = owner.ratesByOutput.delete(output);
     owner.forecasts.delete(output);
-    owner.advice.delete(output);
     this.#deleteIfEmpty(viewer, owner);
     return removed;
   }
@@ -249,24 +246,6 @@ export class ViewerPlaybackState {
     const record = owner.forecasts.get(output);
     if (!record.run && !record.kept) owner.forecasts.delete(output);
     this.#deleteIfEmpty(viewer, owner);
-  }
-
-  /**
-   * Note the four values the viewer was last advised of for this output.
-   *
-   * @param {object} viewer
-   * @param {object} output
-   * @param {object} advice
-   * @param {boolean} [again] - Tell it although nothing changed (the viewer is named on a connection).
-   * @returns {boolean} Whether it differs from what was last sent, or `again`: whether to send.
-   */
-  noteAdvice(viewer, output, advice, again = false) {
-    const owner = this.#stateFor(viewer, true);
-    if (!owner) return false;
-    const text = JSON.stringify(advice);
-    if (!again && owner.advice.get(output) === text) return false;
-    owner.advice.set(output, text);
-    return true;
   }
 
   /**
@@ -482,8 +461,7 @@ export class ViewerPlaybackState {
   }
 
   #deleteIfEmpty(viewer, owner) {
-    if (owner.ratesByOutput.size === 0 && owner.waits.size === 0 && owner.forecasts.size === 0 &&
-        owner.advice.size === 0) this.#byViewer.delete(viewer);
+    if (owner.ratesByOutput.size === 0 && owner.waits.size === 0 && owner.forecasts.size === 0) this.#byViewer.delete(viewer);
   }
 }
 

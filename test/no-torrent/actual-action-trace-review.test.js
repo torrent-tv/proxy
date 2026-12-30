@@ -836,7 +836,7 @@ function scene(names, options = {}) {
 /** The page of viewer-a and the proxy's stores of it, adopting by `viewerRequests`, after what the page first says. */
 async function openSeeks(t, viewerRequests, facts) {
   const wire = createWire();
-  const stores = createViewerStores({ createReader, createWriter, log: () => {}, now: Date.now, intents: {
+  const stores = createViewerStores({ createReader, createWriter, log: () => {}, now: Date.now, sessionsOf: () => [], intents: {
     adoptSeek: (viewerId, change) => viewerRequests.adoptSeek(viewerId, change), picture() {}, report() {}, subtitles() {} } });
   const page = openPage("viewer-a");
   let isOpen = true;

@@ -342,7 +342,7 @@ export class ViewerRequests {
   /** Last frame contribution transition logged for each held viewer. */
   #frameSaid = new WeakMap();
   /**
-   * @param {object} host - `opening`, `activeOutputFor`, `viewerSecondsOn`, `minimumBufferSecondsFor`, `getSourceStats`, `planEncodersSoon`, `encodeRuns`, `encodeSpeedReadingsOf`, `outputs`, `lookaheadSeconds`, `quality`, `qualityOffer`, `renditions`, `segmentDurationSec`, `segmentStore`, `sourceFiles`, `startupWaitMs`, `startupWorkOf`, `subtitleReadyFor`, `subtitleReadOf`, `subtitleCueWorkOf`, `viewers`, `placeViewerOn`, `chooseAudioTrack`, `noteGivenOutput`, `holdForResponse`, `noteServingVerdict`, `servingVerdictOf`, `onViewingAdvice`, `onSeekAdopted`
+   * @param {object} host - `opening`, `activeOutputFor`, `viewerSecondsOn`, `minimumBufferSecondsFor`, `getSourceStats`, `planEncodersSoon`, `encodeRuns`, `encodeSpeedReadingsOf`, `outputs`, `lookaheadSeconds`, `quality`, `qualityOffer`, `renditions`, `segmentDurationSec`, `segmentStore`, `sourceFiles`, `startupWaitMs`, `startupWorkOf`, `subtitleReadyFor`, `subtitleReadOf`, `subtitleCueWorkOf`, `viewers`, `placeViewerOn`, `chooseAudioTrack`, `noteGivenOutput`, `holdForResponse`, `noteServingVerdict`, `servingVerdictOf`, `advise`, `onSeekAdopted`
    */
   constructor(host) {
     this.#host = host;
@@ -663,6 +663,8 @@ export class ViewerRequests {
     // the moment they are put on it.
     let alreadyOn = false;
     let admitted = false;
+    // The id this start has put among those their page addresses.
+    let claimedId = null;
     // THE PLACE ON THIS MACHINE, AND THE VIEWER IN IT, in one synchronous call
     // the opening makes the moment it has the output (roadmap item 97, step 14).
     // Asked and placed together, so the next viewer to open anything is asked
@@ -680,58 +682,68 @@ export class ViewerRequests {
           if (answer.admitted) {
             admitted = true;
             known = this.#host.viewers.of(candidate, consumerId);
+            // Before the start is answered, so the page has the id when the answer comes.
+            this.#host.viewers.addresses(candidate, consumerId);
+            claimedId = candidate.id;
             if (!alreadyOn) this.#sayPlaced(known, candidate);
           }
           return answer;
         }
       : null;
-    const { output, existed, audio, verdict } = await this.#host.opening.open({
-      ...request,
-      startPositionSeconds,
-      viewerLinkMbps,
-      claim
-    });
-    requireViewing();
-    if (consumerId) {
-      const joined = existed && !alreadyOn;
-      // What THIS viewer wants of the sound, which an output they are joining
-      // knows nothing about: they may have chosen another language, and their
-      // browser may need a track re-encoded that the first viewer's could
-      // decode as it stands.
-      const viewer = this.#host.viewers.of(output, consumerId);
-      this.#host.chooseAudioTrack(output, consumerId, audio);
-      if (admitted) {
-        this.#openSoundtrackWith(output, consumerId, viewer.positionSeconds() ?? 0);
+    try {
+      const { output, existed, audio, verdict } = await this.#host.opening.open({
+        ...request,
+        startPositionSeconds,
+        viewerLinkMbps,
+        claim
+      });
+      requireViewing();
+      if (consumerId) {
+        const joined = existed && !alreadyOn;
+        // What THIS viewer wants of the sound, which an output they are joining
+        // knows nothing about: they may have chosen another language, and their
+        // browser may need a track re-encoded that the first viewer's could
+        // decode as it stands.
+        const viewer = this.#host.viewers.of(output, consumerId);
+        // Another start of theirs that claimed this output may have ended without an answer since this one claimed it.
+        this.#host.viewers.addresses(output, consumerId, true);
+        this.#host.chooseAudioTrack(output, consumerId, audio);
+        if (admitted) {
+          this.#openSoundtrackWith(output, consumerId, viewer.positionSeconds() ?? 0);
+        }
+        // The picture as their page sees it bounds the height made for them (roadmap
+        // item 98). A size their page has stated in its store is the newer one.
+        if (!viewer.visiblePicture) viewer.noteVisiblePicture(request.visiblePicture);
+        // On what their output was judged. Recorded where the output is opened
+        // for them; a step opened on their behalf is recorded by `Renditions`.
+        this.#host.noteServingVerdict(consumerId, verdict ? { ...verdict, outputKey: output.outputKey } : null);
+        // Reuse said nothing at all once, so an output serving two viewers looked
+        // exactly like one serving a single viewer — and the whole question its
+        // key exists to answer is which of the two happened.
+        if (joined) {
+          logger.info(
+            `transcode ${output.id} joined by ${consumerId} ` +
+            `(${this.#host.viewers.forOutput(output).size} viewer(s)) key=${output.outputKey}`
+          );
+        }
       }
-      // The picture as their page sees it bounds the height made for them (roadmap
-      // item 98). A size their page has stated in its store is the newer one.
-      if (!viewer.visiblePicture) viewer.noteVisiblePicture(request.visiblePicture);
-      // On what their output was judged. Recorded where the output is opened
-      // for them; a step opened on their behalf is recorded by `Renditions`.
-      this.#host.noteServingVerdict(consumerId, verdict ? { ...verdict, outputKey: output.outputKey } : null);
-      // Reuse said nothing at all once, so an output serving two viewers looked
-      // exactly like one serving a single viewer — and the whole question its
-      // key exists to answer is which of the two happened.
-      if (joined) {
-        logger.info(
-          `transcode ${output.id} joined by ${consumerId} ` +
-          `(${this.#host.viewers.forOutput(output).size} viewer(s)) key=${output.outputKey}`
-        );
+      this.#host.outputs.touch(output);
+      if (!existed) {
+        // Where the first encoder goes is the plan's, from where the viewers stand.
+        this.#host.planEncodersSoon();
       }
+      // Return the allocated session before a keyframe-based output writes its
+      // first playlist. The browser can then poll this session's live playback
+      // forecast while the source, proxy and client-link work is still underway;
+      // otherwise this request hides all revised estimates until the first
+      // segment is already ready. The playlist route and the viewer's existing
+      // wait loop handle output that is still being prepared, and the progress
+      // route reports a terminal encoder failure.
+      return output;
+    } catch (error) {
+      if (claimedId !== null) this.#host.viewers.startUnanswered(claimedId, consumerId);
+      throw error;
     }
-    this.#host.outputs.touch(output);
-    if (!existed) {
-      // Where the first encoder goes is the plan's, from where the viewers stand.
-      this.#host.planEncodersSoon();
-    }
-    // Return the allocated session before a keyframe-based output writes its
-    // first playlist. The browser can then poll this session's live playback
-    // forecast while the source, proxy and client-link work is still underway;
-    // otherwise this request hides all revised estimates until the first
-    // segment is already ready. The playlist route and the viewer's existing
-    // wait loop handle output that is still being prepared, and the progress
-    // route reports a terminal encoder failure.
-    return output;
   }
 
   /** A start has put the viewer on the output, where their own record says they are. */
@@ -1116,8 +1128,8 @@ export class ViewerRequests {
 
   /**
    * The four values the page is advised of: what a progress answer states of the quality the proxy asks for, the
-   * cushion and the verdict on the viewer's link. Read in one place for the answer and for the message of the same
-   * name (`viewing-advice`), so the two cannot differ.
+   * cushion and the verdict on the viewer's link. Read in one place for the answer and for the fact `advice`, so the
+   * two cannot differ.
    *
    * @param {object} named - The output the page addressed.
    * @param {object} session - The output on the viewer's screen.
@@ -1135,42 +1147,42 @@ export class ViewerRequests {
   }
 
   /**
-   * Tell the viewer's page the advice for this session when it differs from what it was last told. Called after
-   * each judgement of the viewer's report (an event, not a timer); `again` tells it whatever it was told, for a
-   * viewer named on a connection, whose page may not hold the last message.
+   * State the advice for this session in the viewer's store. Called after each judgement of the viewer's report
+   * (an event, not a timer); the store says whether it differs from what it had.
    *
    * @param {string} sessionId - The output the page addressed.
    * @param {string} consumerId
-   * @param {boolean} [again]
    */
-  tellViewingAdvice(sessionId, consumerId, again = false) {
-    if (!this.#host.onViewingAdvice) return;
+  tellViewingAdvice(sessionId, consumerId) {
+    if (!this.#host.advise) return;
     const named = this.#host.outputs.get(sessionId);
-    const viewer = this.#host.viewers.get(consumerId);
-    if (!named || !viewer) return;
+    if (!named || !this.#host.viewers.get(consumerId)) return;
     const session = this.#host.activeOutputFor({ base: named, consumerId, outputs: this.#host.outputs });
-    const advice = this.#viewingAdviceOf(named, session, consumerId);
-    if (!this.#host.viewerPlaybackState.noteAdvice(viewer, named, advice, again)) return;
-    logger.info(`viewing advice ${named.id} consumer=${consumerId}: requested ${advice.requestedHeight}p ` +
-      `urgent=${advice.requestedUrgent}, cushion ${advice.minimumBufferSeconds ?? "none"}s, ` +
-      `verdict ${advice.servingVerdict?.verdict ?? "none"}`);
-    this.#host.onViewingAdvice({ consumerId, sessionId: named.id, ...advice });
+    const { requestedHeight, requestedUrgent, minimumBufferSeconds, servingVerdict } =
+      this.#viewingAdviceOf(named, session, consumerId);
+    // What the proxy does not have is left out, and of the verdict only its word is said.
+    const isNew = this.#host.advise(consumerId, {
+      sessionId: named.id,
+      requestedHeight,
+      requestedUrgent,
+      ...(minimumBufferSeconds === null ? {} : { minimumBufferSeconds }),
+      ...(servingVerdict === null ? {} : { servingVerdict: { verdict: servingVerdict.verdict } })
+    });
+    if (!isNew) return;
+    logger.info(`viewing advice ${named.id} consumer=${consumerId}: requested ${requestedHeight}p ` +
+      `urgent=${requestedUrgent}, cushion ${minimumBufferSeconds ?? "none"}s, ` +
+      `verdict ${servingVerdict?.verdict ?? "none"}`);
   }
 
   /**
-   * A viewer was named on a connection: it is told the advice of each picture it is on, which its page may not
-   * hold (a reconnect, or an ask made while it had no channel).
+   * The sessions this viewer's page addresses that are live, in one order, so that equal sets are equal values.
    *
-   * @param {{ id: string, outputs: Set<string> }} viewer
+   * @param {string} viewerId
+   * @returns {string[]}
    */
-  viewerNamed(viewer) {
-    if (!this.#host.onViewingAdvice) return;
-    for (const id of viewer.outputs) {
-      const output = this.#host.outputs.get(id);
-      if (output && output.spec.carries !== "audio-only" && this.#host.outputs.pictureOf(output) === output) {
-        this.tellViewingAdvice(id, viewer.id, true);
-      }
-    }
+  sessionsOf(viewerId) {
+    const viewer = this.#host.viewers.get(viewerId);
+    return viewer ? [...viewer.addressed.keys()].filter((id) => this.#host.outputs.get(id)).sort() : [];
   }
 
   /**

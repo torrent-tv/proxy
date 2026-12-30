@@ -305,6 +305,8 @@ peer connection, `/viewers/<consumerId>`; there is no message that names one.
 | `report` | What the page says of its playback ("The report" below). |
 | `viewing` | Written by the proxy: the id of the page's store it answers. |
 | `seekAnswer` | Written by the proxy: `{ id, adopted: true }`, or `{ id, adopted: false, reason: "failed" }` when the adoption threw. |
+| `advice` | Written by the proxy: `{ sessionId, requestedHeight, requestedUrgent, minimumBufferSeconds, servingVerdict: { verdict } }`, the quality it asks this viewer for, for the session their page addressed ("The advice and the sessions" below). |
+| `sessions` | Written by the proxy: the ids of the live sessions the viewer's page addresses. |
 
 A `seek` whose id is not the last one acted on is adopted once, as soon as the
 store has it and a `file`, with outputs or without. The viewer is placed at the
@@ -338,6 +340,24 @@ drops all of a viewer's notes at an adoption, and the note of a request at its
 cancellation, also when that comes after the whole answer. A note keeps at most
 64 ids; with one more it keeps none, stands until the next adoption, and the
 proxy logs `[assignment] stands until the next seek`.
+
+### The advice and the sessions
+
+Both are facts of `viewing.sync`, so every connection of the viewer brings them to the page, now and after a loss. The
+progress answer still carries the advice and still answers `404` for a session that has gone.
+
+`advice` is written after each judgement of the viewer's report, when it differs from what the store has. Its values are
+those the progress answer carries under the same names for the session the page addressed (`sessionId`).
+`requestedHeight` is `0` when the proxy asks for nothing (no ask, an ask let go, or the manual mode).
+`minimumBufferSeconds` and `servingVerdict` are left out when the proxy has none, and of the verdict only the word is
+said: `fits`, `estimated to fit`, `does not fit`, `no safe bound` or `no measurement`. A new store begins without it.
+
+`sessions` holds the ids the viewer's starts were answered with or their report names, whichever picture they are a
+step of, at most 64 (chosen), sorted. It is written when it changes and into every new store. An id is there before the
+start that gives it is answered, and leaves when the session ends, when the page releases it, or when its start ends
+without an answer and the page did not have the id. An id says nothing of order (a restarted proxy gives the same
+picture the same id), so a session has ended when a value of one store had its id and a later value of that store has
+not.
 
 ### The report
 
@@ -410,17 +430,6 @@ request or report states the link.
 | `GET /transcode/:id/:fileName` | HLS playlist, init, or media segment. A file that is still being produced is held, with no deadline, and never answered `202`: the answer is the file, `409` `request-obsolete` for a segment that is in nobody's zone of the priority map, `500` when its production failed, or `404` for an output that is gone. |
 | `GET /transcode/:id/v/:height/warm` and `/transcode/:id/a/:track/warm` | Prepare the requested video height or audio track at a position. The request is held until the segment at the viewer's place can be served (the position of the request, and where they are since, when a report or a seek has moved them), with no deadline: `204` means ready, `500` that it could not be prepared or made, `404` that the session has no such height or track or that the output is no longer wanted. A quality step the viewer's link does not suit is refused at once. Audio warm-up takes an optional `transcode=0\|1`: whether the browser cannot play THAT track's codec as it is. The proxy decides the track's mode by the rule used when a file is opened; without the parameter it assumes the browser needs what it needed for its current track. |
 | `GET /stream?sourceKey=…&fileIndex=N` | Direct file bytes with HTTP range support. |
-
-### Viewing advice and session end
-
-The proxy tells the page two things on the control data channel, in addition to the progress answer, which still carries the advice and still answers `404` for a session that has gone, so a page that keeps asking is served as before. Both are JSON messages from the proxy, sent to the channel whose event named the viewer, or after its end to the one the viewer's next event comes on, and neither answers a request:
-
-| Message | Meaning |
-|---|---|
-| `{ type: "viewing-advice", sessionId, requestedHeight, requestedUrgent, minimumBufferSeconds, servingVerdict }` | The quality the proxy asks this viewer for, whether it is urgent, the cushion it asks the page to keep and the verdict on the viewer's link, for the session the page addressed (`sessionId`). The values are those the progress answer carries under the same names. `requestedHeight` is `0` when the proxy asks for nothing (no ask, an ask let go, or the manual mode). Sent after each judgement of the viewer's report when, and only when, one of the four values differs from the last sent to that viewer for that session, and once when the viewer is named on a connection, which repeats the standing values for a page that has reconnected. |
-| `{ type: "session-gone", sessionId }` | The proxy has disposed this session while the viewer was on it. Sent to each viewer on the session before the proxy drops it, so the page learns it without a request that fails. |
-
-A viewer with no open channel is sent nothing: the advice is repeated when it is next named, and a request to a session that has gone is still answered `404`. The progress answer still carries the four advice fields while the page asks.
 
 ### First-frame forecast status
 

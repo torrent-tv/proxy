@@ -9,10 +9,12 @@ import { ContainerFactory } from "../../services/media/container/ContainerFactor
 import { AudioTrack } from "../../services/media/tracks/AudioTrack.js";
 import { matroskaInput } from "../../services/encode/MatroskaInput.js";
 import { matroskaIdOf } from "./support/codec-lookup.js";
+import { box, u32 } from "./helpers/mp4-file.js";
+import { movieFile, readerOf } from "./helpers/mp4-movie.js";
 
 // Local synthetic media and pipes only; no torrent source is opened.
 for (const [format, codec, codecName, fragmented] of [["mkv", "libmp3lame", "mp3"], ["mp4", "libmp3lame", "mp3"],
-  ["asf", "libmp3lame", "mp3"], ["mp4", "aac", "aac"], ["mov", "aac", "aac"], ["mp4", "libmp3lame", "mp3", true]]) {
+  ["asf", "libmp3lame", "mp3"], ["mp4", "aac", "aac"], ["mov", "aac", "aac"], ["mov", "libmp3lame", "mp3"], ["mp4", "libmp3lame", "mp3", true]]) {
   test(`${fragmented ? "fragmented " : ""}${format} ${codecName} declarations and decoder preparation preserve decoded audio`, async () => {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), "ttv-mp3-admitted-"));
     try {
@@ -78,5 +80,45 @@ for (const [format, codec, codecName, fragmented] of [["mkv", "libmp3lame", "mp3
       assert.ok(path.basename(directory).startsWith("ttv-mp3-admitted-"));
       await fs.rm(directory, { recursive: true, force: true });
     }
+  });
+}
+
+/** @param {number} value @returns {Buffer} */
+function u16(value) {
+  const out = Buffer.alloc(2);
+  out.writeUInt16BE(value);
+  return out;
+}
+
+/**
+ * A `.mp3` sound entry of one QuickTime sound description version: 48 kHz stereo,
+ * 16 bits.
+ *
+ * @param {0 | 1 | 2} version
+ * @returns {Buffer}
+ */
+function mp3Entry(version) {
+  // Six reserved bytes, data reference 1, then version, revision and vendor.
+  const head = Buffer.concat([Buffer.alloc(6), u16(1), u16(version), u16(0), u32(0)]);
+  if (version < 2) {
+    const fields = Buffer.concat([u16(2), u16(16), u16(0), u16(0), u32(48000 * 65536)]);
+    // Version 1 adds four 32-bit packet and frame sizes.
+    return box(".mp3", head, fields, ...(version === 1 ? [u32(1152, 0, 0, 2)] : []));
+  }
+  const rate = Buffer.alloc(8);
+  rate.writeDoubleBE(48000);
+  return box(".mp3", head, u16(3), u16(16), u16(0xfffe), u16(0), u32(65536, 72), rate,
+    u32(2, 0x7f000000, 16, 0, 0, 1152));
+}
+
+for (const version of [0, 1, 2]) {
+  test(`a .mp3 sound entry of version ${version} is MP3`, async () => {
+    const bytes = movieFile({ movieDuration: 1000, tracks: [{ id: 1, kind: "audio", timescale: 48000,
+      durations: [[4, 1152]], sampleEntries: [mp3Entry(version)] }] });
+    const container = await ContainerFactory.create({ fileSize: bytes.length, readRange: readerOf(bytes) });
+    const audio = (await container.readTracks()).find(track => track.type === "audio");
+    assert.equal(AudioTrack.codecNameOf(audio), "mp3");
+    assert.equal(audio.channels, 2);
+    assert.equal(audio.samplingFrequency, 48000);
   });
 }

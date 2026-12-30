@@ -463,7 +463,7 @@ export async function handleStreamGet(req, reply, { sourceRegistry, torrentPool,
         `stream: read of "${file.name}" bytes ${start}-${end} ended after ` +
         `${sent} of ${contentLength} bytes: ${message}`;
       if (consumerLeft) {
-        logger.debug(`${line} (the reader disconnected — expected on an encoder restart)`);
+        logger.info(`${line} (the reader disconnected — expected on an encoder restart)`);
       } else {
         logger.warn(line);
       }

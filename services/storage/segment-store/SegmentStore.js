@@ -44,11 +44,11 @@
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, watch, writeFileSync } from "node:fs";
 import { rmSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { writeFileAtomic } from "../../../utils/atomic-json.js";
 import { megabytes } from "../../../utils/units.js";
+import { readWhole } from "../../../utils/read-whole.js";
 
 /** Where every output's segments live. One root for the process. */
 const DEFAULT_STORE_ROOT = path.join(os.tmpdir(), "torrent-tv-hls");
@@ -932,12 +932,13 @@ export class SegmentStore {
 
   /** Whole-file serving reads from the current available path, then checks
    * that neither physical member changed while the asynchronous read ran.
-   * Only original media bytes leave the store. */
+   * The file is asked for in one request (`utils/read-whole.js`). Only original
+   * media bytes leave the store. */
   async readSegmentBytes(key, index, expectedPath = null) {
     const full = this.pathOf(key, index);
     if (!full || (expectedPath && expectedPath !== full)) return null;
     const identity = this.#held.get(key)?.physical.get(index);
-    const bytes = await readFile(full);
+    const bytes = await readWhole(full);
     if (this.pathOf(key, index) !== full || this.#held.get(key)?.physical.get(index) !== identity) return null;
     const envelope = this.#formats.get(key)?.copyProofEnvelope?.(bytes);
     if (identity?.required ? !envelope?.checksum : envelope !== null && envelope !== undefined) return null;

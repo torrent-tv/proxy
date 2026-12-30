@@ -36,7 +36,9 @@ the body, went:
 A `[fragment-file]` line is written for each media fragment that is read whole
 before it is answered: the output, the file, `bytes` of the answer, and `lookMs`
 with `look=[…]` for the check that the file is there and `readMs` with
-`read=[…]` for its read, the parts as above.
+`read=[…]` for its read, the parts as above. A piece is read with four requests
+of the file system (open, length, read, close), so on a busy thread `turns` near 4
+is the least.
 
 The kernel adds processor time to a thread's counter at its ticks, so `cpuMs`
 is off by at most `tick x reads`. The stated error is `E = tick x sqrt(reads)`,

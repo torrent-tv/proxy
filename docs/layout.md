@@ -309,6 +309,7 @@ with another version of them.
   names copied into its files, read without parsing it (`utils/torrent-source-key.js`).
   `utils/loopback-address.js` — whether a connection comes from this machine (`routes/encode-input/get.js`,
   `server/direct-body-room.js`).
+  `utils/read-whole.js` — a file read whole with one request for its length (`storage/segment-store/SegmentStore.js`).
 - `scripts/` — `check-tests-start-no-torrent.mjs` , `build-contract-validators.mjs`
   (see `contract/`) and build helpers;
   `assets/calibration/` — encode calibration samples.

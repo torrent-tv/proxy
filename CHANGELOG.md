@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.120.11
+
+### Patch Changes
+
+- On a slow computer a film no longer starts too early and then stops.
+
 ## 2.120.10
 
 ### Patch Changes

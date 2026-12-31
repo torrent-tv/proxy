@@ -116,3 +116,23 @@ other recognizable legacy facts only when the recorded version and exact
 identity permit. Producer/capture gaps bar a pass, and historical lines
 cannot stand in for emitted #601 decisions. Keep original/sanitized source
 line mappings and exact attachment identity as part of field provenance.
+
+
+## Large-capture audit mode
+
+The explicit audit interface and measured limits are specified in
+[large-capture-audit.md](large-capture-audit.md). Native fragments are verified
+against their descriptor bytes, candidate count and digest before owner
+projection. The audit indexes the full admitted pair once and uses the
+existing physical limits, journals original and derived markers, and
+reconstructs only the bounded selected prefixes. Exact scope/operation and
+owner/request indexes charge the binding and witness expansion against their
+existing 100,000-entry/comparison ceilings before materialization. Journal
+revision is derived from the valid action lifecycle at the source sequence,
+independently of a marker's own native scope. The output parts preserve
+historical shared demand and native source locators, and retain unavailable
+focused proof as a diagnostic rather than a completion. This is not a
+complete all-cut incremental reconstruction. The original standard command
+remains unchanged. The saved field pair's actual proxy/worker losses,
+missing remote stream ends and the reopened fifth action's absent typed
+terminal remain acceptance gaps; AC5 is still open.

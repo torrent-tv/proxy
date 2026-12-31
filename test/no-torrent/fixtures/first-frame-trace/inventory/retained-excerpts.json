@@ -1,0 +1,210 @@
+{
+  "262-synthetic": {
+    "scenario": {
+      "version": 1,
+      "producerVersions": {
+        "proxy": "2.110.0",
+        "contract": null,
+        "server": null
+      },
+      "captures": {
+        "browser": {
+          "format": "legacy",
+          "mode": "partial",
+          "owners": []
+        },
+        "proxy": {
+          "format": "legacy",
+          "mode": "partial",
+          "owners": []
+        }
+      },
+      "actions": [
+        {
+          "page": "ttv262-synthetic-client.log",
+          "action": "frame-1",
+          "kind": "open",
+          "setup": {}
+        },
+        {
+          "page": "ttv262-synthetic-client.log",
+          "action": "frame-2",
+          "kind": "seek",
+          "setup": {
+            "controls": [
+              "seek"
+            ],
+            "targetSeconds": 10.326911
+          }
+        },
+        {
+          "page": "ttv262-synthetic-client.log",
+          "action": "frame-3",
+          "kind": "seek",
+          "setup": {
+            "controls": [
+              "seek"
+            ],
+            "targetSeconds": 31.320503
+          }
+        }
+      ]
+    },
+    "browser": {
+      "39": "[Mac/Chrome batch=1] 13:18:44.960 debug: [wait-trace] {\"version\":1,\"clock\":\"browser\",\"wait\":\"A2:7a66e423-c143-4b04-abdb-a9dc5cbd0571\",\"attempt\":0,\"at\":601,\"event\":\"begin\",\"operation\":\"b1\",\"name\":\"A2.1.choose\",\"process\":\"A2.1\",\"phase\":\"begin\"}",
+      "40": "[Mac/Chrome batch=1] 13:18:44.960 debug: [wait-trace] {\"version\":1,\"clock\":\"browser\",\"wait\":\"A2:7a66e423-c143-4b04-abdb-a9dc5cbd0571\",\"attempt\":0,\"at\":639.1000000238419,\"event\":\"end\",\"operation\":\"b1\",\"name\":\"A2.1.choose\",\"process\":\"A2.1\",\"phase\":\"end\",\"start\":601,\"endedAt\":639.1000000238419,\"duration\":38.10000002384186,\"outcome\":\"ok\"}",
+      "260": "[Mac/Chrome batch=6] 13:18:47.228 debug: [wait-trace] {\"version\":1,\"clock\":\"browser\",\"wait\":\"3a38c2f0-178c-462e-bee5-2e9cfb6f7885\",\"attempt\":1,\"at\":3363,\"event\":\"LEVEL_LOADED\"",
+      "280": "[Mac/Chrome batch=7] 13:18:47.239 debug: [wait-trace] {\"version\":1,\"clock\":\"browser\",\"wait\":\"3a38c2f0-178c-462e-bee5-2e9cfb6f7885\",\"attempt\":1,\"at\":3373.6999999284744,\"event\":\"AUDIO_TRACK_LOADED\"",
+      "1486": "[Mac/Chrome batch=38] 13:19:16.239 debug: [wait-trace] {\"version\":1,\"clock\":\"browser\",\"wait\":\"3a38c2f0-178c-462e-bee5-2e9cfb6f7885\",\"attempt\":1,\"at\":32330.7,\"event\":\"end\",\"operation\":\"b417\",\"name\":\"C6.presentation\",\"process\":\"C6\",\"phase\":\"end\",\"startedAt\":32283.600000023842,\"endedAt\":32330.7,\"duration\":47.09999997615887,\"outcome\":\"ok\",\"confirmedAt\":32372.4,\"action\":{\"id\":\"frame-1\",\"revision\":4,\"kind\":\"open\",\"startedAt\":1268.8999999761581,\"targetSeconds\":null}}",
+      "1487": "[Mac/Chrome batch=38] 13:19:16.239 debug: [wait-trace] {\"version\":1,\"clock\":\"browser\",\"wait\":\"3a38c2f0-178c-462e-bee5-2e9cfb6f7885\",\"attempt\":1,\"at\":32330.7,\"event\":\"C7.audio-ready\",\"process\":\"C7\",\"phase\":\"event\",\"action\":{\"id\":\"frame-1\",\"revision\":4,\"kind\":\"open\",\"startedAt\":1268.8999999761581,\"targetSeconds\":null},\"frameAt\":32330.7,\"confirmedAt\":32372.4,\"elapsedMs\":31061.800000023843,\"mediaTime\":0.04,\"presentedFrames\":2,\"audioRequired\":true,\"audioReady\":true}",
+      "1488": "[Mac/Chrome batch=38] 13:19:16.239 debug: [wait-trace] {\"version\":1,\"clock\":\"browser\",\"wait\":\"3a38c2f0-178c-462e-bee5-2e9cfb6f7885\",\"attempt\":1,\"at\":32374.100000023842,\"event\":\"end\",\"operation\":\"b394\",\"name\":\"B12.a\",\"process\":\"B12.a\",\"phase\":\"end\",\"start\":30040,\"endedAt\":32374.100000023842,\"duration\":2334.100000023842,\"outcome\":\"active-at-wait-end\",\"reason\":\"wait-ended\"}",
+      "1489": "[Mac/Chrome batch=38] 13:19:16.239 debug: [wait-trace] {\"version\":1,\"clock\":\"browser\",\"wait\":\"3a38c2f0-178c-462e-bee5-2e9cfb6f7885\",\"attempt\":1,\"at\":32330.7,\"event\":\"outcome\",\"outcome\":\"advancing-with-decoded-audio\",\"process\":\"A0\",\"phase\":\"end\",\"startedAt\":1268.8999999761581,\"elapsed\":31061.800000023843,\"emitMs\":12.599999785423279,\"firstAdvancingFrameElapsedMs\":31061.800000023843,\"firstAdvancingFrameAt\":32330.7,\"action\":{\"id\":\"frame-1\",\"revision\":4,\"kind\":\"open\",\"startedAt\":1268.8999999761581,\"targetSeconds\":null},\"frameAt\":32330.7,\"confirmedAt\":32372.4,\"elapsedMs\":31061.800000023843,\"mediaTime\":0.04,\"presentedFrames\":2,\"audioRequired\":true,\"audioReady\":true}",
+      "1491": "[Mac/Chrome batch=38] 13:19:16.240 debug: [evt] 13:19:16.240 [frame-endpoint] action=frame-1 revision=4 frameAt=32330.7 confirmedAt=32372.4 elapsedMs=31061.800000023843 mediaTime=0.04 audioReady=true",
+      "1576": "[Mac/Chrome batch=43] 13:19:25.592 debug: [wait-trace] {\"version\":1,\"clock\":\"browser\",\"wait\":\"2780828f-d920-4213-961d-20cd78b16743\",\"attempt\":1,\"at\":41646.5,\"event\":\"begin\",\"operation\":\"b421\",\"name\":\"C6.presentation\",\"process\":\"C6\",\"phase\":\"begin\",\"confirmedAt\":41726.5,\"action\":{\"id\":\"frame-2\",\"revision\":0,\"kind\":\"seek\",\"startedAt\":41646.5,\"targetSeconds\":10.326911}}",
+      "1577": "[Mac/Chrome batch=43] 13:19:25.593 debug: [wait-trace] {\"version\":1,\"clock\":\"browser\",\"wait\":\"2780828f-d920-4213-961d-20cd78b16743\",\"attempt\":1,\"at\":41651.5,\"event\":\"end\",\"operation\":\"b421\",\"name\":\"C6.presentation\",\"process\":\"C6\",\"phase\":\"end\",\"startedAt\":41646.5,\"endedAt\":41651.5,\"duration\":5,\"outcome\":\"ok\",\"confirmedAt\":41726.5,\"action\":{\"id\":\"frame-2\",\"revision\":0,\"kind\":\"seek\",\"startedAt\":41646.5,\"targetSeconds\":10.326911}}",
+      "1578": "[Mac/Chrome batch=43] 13:19:25.593 debug: [wait-trace] {\"version\":1,\"clock\":\"browser\",\"wait\":\"2780828f-d920-4213-961d-20cd78b16743\",\"attempt\":1,\"at\":41651.5,\"event\":\"C7.audio-ready\",\"process\":\"C7\",\"phase\":\"event\",\"action\":{\"id\":\"frame-2\",\"revision\":0,\"kind\":\"seek\",\"startedAt\":41646.5,\"targetSeconds\":10.326911},\"frameAt\":41651.5,\"confirmedAt\":41726.5,\"elapsedMs\":5,\"mediaTime\":10.32,\"presentedFrames\":235,\"audioRequired\":true,\"audioReady\":true}",
+      "1579": "[Mac/Chrome batch=43] 13:19:25.593 debug: [wait-trace] {\"version\":1,\"clock\":\"browser\",\"wait\":\"2780828f-d920-4213-961d-20cd78b16743\",\"attempt\":1,\"at\":41651.5,\"event\":\"outcome\",\"outcome\":\"advancing-with-decoded-audio\",\"process\":\"A0\",\"phase\":\"end\",\"startedAt\":41646.5,\"elapsed\":5,\"emitMs\":0,\"firstAdvancingFrameElapsedMs\":5,\"firstAdvancingFrameAt\":41651.5,\"action\":{\"id\":\"frame-2\",\"revision\":0,\"kind\":\"seek\",\"startedAt\":41646.5,\"targetSeconds\":10.326911},\"frameAt\":41651.5,\"confirmedAt\":41726.5,\"elapsedMs\":5,\"mediaTime\":10.32,\"presentedFrames\":235,\"audioRequired\":true,\"audioReady\":true}",
+      "1581": "[Mac/Chrome batch=43] 13:19:25.593 debug: [evt] 13:19:25.593 [frame-endpoint] action=frame-2 revision=0 frameAt=41651.5 confirmedAt=41726.5 elapsedMs=5 mediaTime=10.32 audioReady=true"
+    },
+    "proxy": {
+      "1": "[proxy-client] [13:18:45.333] [wait-trace] {\"version\":1,\"clock\":\"torrent-worker\",\"wait\":\"3a38c2f0-178c-462e-bee5-2e9cfb6f7885\",\"attempt\":0,\"operation\":null,\"event\":\"process\",\"at\":2667890.622925,\"sourceKey\":\"torrent:[redacted]\",\"process\":\"W1\",\"phase\":\"begin\",\"type\":\"wait-trace\",\"startedAt\":2667890.412243,\"moment\":\"add-request\"}",
+      "3": "[proxy-client] [13:18:45.342] [wait-trace] {\"version\":1,\"clock\":\"proxy-main\",\"wait\":\"3a38c2f0-178c-462e-bee5-2e9cfb6f7885\",\"attempt\":0,\"operation\":\"b25\",\"event\":\"http-start\",\"at\":2667911.838076,\"process\":\"A6\",\"phase\":\"begin\",\"method\":\"GET\",\"path\":\"[redacted]\",\"requestId\":\"70d49142-6a44-4075-9bc8-57868f389455\"}"
+    }
+  },
+  "262-boundary": {
+    "scenario": {
+      "version": 1,
+      "producerVersions": {
+        "proxy": "2.110.0",
+        "contract": null,
+        "server": null
+      },
+      "captures": {
+        "browser": {
+          "format": "legacy",
+          "mode": "partial",
+          "owners": []
+        },
+        "proxy": {
+          "format": "legacy",
+          "mode": "partial",
+          "owners": []
+        }
+      },
+      "actions": [
+        {
+          "page": "ttv262-boundary-client.log",
+          "action": "frame-1",
+          "kind": "open",
+          "setup": {}
+        },
+        {
+          "page": "ttv262-boundary-client.log",
+          "action": "frame-2",
+          "kind": "seek",
+          "setup": {
+            "controls": [
+              "seek"
+            ],
+            "targetSeconds": 21.499999
+          }
+        },
+        {
+          "page": "ttv262-boundary-client.log",
+          "action": "frame-3",
+          "kind": "seek",
+          "setup": {
+            "controls": [
+              "seek"
+            ],
+            "targetSeconds": 21.085706
+          }
+        }
+      ]
+    },
+    "browser": {
+      "40": "[Mac/Chrome batch=1] 13:22:22.679 debug: [wait-trace] {\"version\":1,\"clock\":\"browser\",\"wait\":\"A2:90741279-8baa-4397-a34a-37655781db28\",\"attempt\":0,\"at\":916.6000000238419,\"event\":\"begin\",\"operation\":\"b1\",\"name\":\"A2.1.choose\",\"process\":\"A2.1\",\"phase\":\"begin\"}",
+      "41": "[Mac/Chrome batch=1] 13:22:22.679 debug: [wait-trace] {\"version\":1,\"clock\":\"browser\",\"wait\":\"A2:90741279-8baa-4397-a34a-37655781db28\",\"attempt\":0,\"at\":947.1999999284744,\"event\":\"end\",\"operation\":\"b1\",\"name\":\"A2.1.choose\",\"process\":\"A2.1\",\"phase\":\"end\",\"start\":916.6000000238419,\"endedAt\":947.1999999284744,\"duration\":30.59999990463257,\"outcome\":\"ok\"}",
+      "260": "[Mac/Chrome batch=6] 13:22:24.601 debug: [wait-trace] {\"version\":1,\"clock\":\"browser\",\"wait\":\"677a7ab7-41f7-4d73-9f83-94b117d642f4\",\"attempt\":1,\"at\":3361.6999999284744,\"event\":\"LEVEL_LOADED\"",
+      "274": "[Mac/Chrome batch=6] 13:22:24.603 debug: [wait-trace] {\"version\":1,\"clock\":\"browser\",\"wait\":\"677a7ab7-41f7-4d73-9f83-94b117d642f4\",\"attempt\":1,\"at\":3363.899999976158,\"event\":\"AUDIO_TRACK_LOADED\"",
+      "1332": "[Mac/Chrome batch=33] 13:22:48.809 debug: [wait-trace] {\"version\":1,\"clock\":\"browser\",\"wait\":\"677a7ab7-41f7-4d73-9f83-94b117d642f4\",\"attempt\":1,\"at\":27528,\"event\":\"end\",\"operation\":\"b368\",\"name\":\"C6.presentation\",\"process\":\"C6\",\"phase\":\"end\",\"startedAt\":27474.5,\"endedAt\":27528,\"duration\":53.5,\"outcome\":\"ok\",\"confirmedAt\":27569.6,\"action\":{\"id\":\"frame-1\",\"revision\":4,\"kind\":\"open\",\"startedAt\":1583.6000000238419,\"targetSeconds\":null}}",
+      "1333": "[Mac/Chrome batch=33] 13:22:48.809 debug: [wait-trace] {\"version\":1,\"clock\":\"browser\",\"wait\":\"677a7ab7-41f7-4d73-9f83-94b117d642f4\",\"attempt\":1,\"at\":27528,\"event\":\"C7.audio-ready\",\"process\":\"C7\",\"phase\":\"event\",\"action\":{\"id\":\"frame-1\",\"revision\":4,\"kind\":\"open\",\"startedAt\":1583.6000000238419,\"targetSeconds\":null},\"frameAt\":27528,\"confirmedAt\":27569.6,\"elapsedMs\":25944.399999976158,\"mediaTime\":0.04,\"presentedFrames\":2,\"audioRequired\":true,\"audioReady\":true}",
+      "1334": "[Mac/Chrome batch=33] 13:22:48.810 debug: [wait-trace] {\"version\":1,\"clock\":\"browser\",\"wait\":\"677a7ab7-41f7-4d73-9f83-94b117d642f4\",\"attempt\":1,\"at\":27570.5,\"event\":\"end\",\"operation\":\"b336\",\"name\":\"B12.a\",\"process\":\"B12.a\",\"phase\":\"end\",\"start\":24990.600000023842,\"endedAt\":27570.5,\"duration\":2579.899999976158,\"outcome\":\"active-at-wait-end\",\"reason\":\"wait-ended\"}",
+      "1335": "[Mac/Chrome batch=33] 13:22:48.810 debug: [wait-trace] {\"version\":1,\"clock\":\"browser\",\"wait\":\"677a7ab7-41f7-4d73-9f83-94b117d642f4\",\"attempt\":1,\"at\":27528,\"event\":\"outcome\",\"outcome\":\"advancing-with-decoded-audio\",\"process\":\"A0\",\"phase\":\"end\",\"startedAt\":1583.6000000238419,\"elapsed\":25944.399999976158,\"emitMs\":9.799999117851257,\"firstAdvancingFrameElapsedMs\":25944.399999976158,\"firstAdvancingFrameAt\":27528,\"action\":{\"id\":\"frame-1\",\"revision\":4,\"kind\":\"open\",\"startedAt\":1583.6000000238419,\"targetSeconds\":null},\"frameAt\":27528,\"confirmedAt\":27569.6,\"elapsedMs\":25944.399999976158,\"mediaTime\":0.04,\"presentedFrames\":2,\"audioRequired\":true,\"audioReady\":true}",
+      "1337": "[Mac/Chrome batch=33] 13:22:48.810 debug: [evt] 13:22:48.810 [frame-endpoint] action=frame-1 revision=4 frameAt=27528 confirmedAt=27569.6 elapsedMs=25944.399999976158 mediaTime=0.04 audioReady=true",
+      "1692": "[Mac/Chrome batch=43] 13:22:59.101 debug: [wait-trace] {\"version\":1,\"clock\":\"browser\",\"wait\":\"9dc96740-d365-4da0-9632-69f870b4f2f0\",\"attempt\":1,\"at\":37819.6,\"event\":\"end\",\"operation\":\"b464\",\"name\":\"C6.frame-presentation-tail\",\"process\":\"C6a\",\"phase\":\"end\",\"startedAt\":37764.699999928474,\"endedAt\":37819.6,\"duration\":54.90000007152412,\"outcome\":\"ok\",\"confirmedAt\":37861.3,\"action\":{\"id\":\"frame-2\",\"revision\":0,\"kind\":\"seek\",\"startedAt\":27804.600000023842,\"targetSeconds\":21.499999}}",
+      "1693": "[Mac/Chrome batch=43] 13:22:59.101 debug: [wait-trace] {\"version\":1,\"clock\":\"browser\",\"wait\":\"9dc96740-d365-4da0-9632-69f870b4f2f0\",\"attempt\":1,\"at\":37819.6,\"event\":\"C7.audio-ready\",\"process\":\"C7\",\"phase\":\"event\",\"action\":{\"id\":\"frame-2\",\"revision\":0,\"kind\":\"seek\",\"startedAt\":27804.600000023842,\"targetSeconds\":21.499999},\"frameAt\":37819.6,\"confirmedAt\":37861.3,\"elapsedMs\":10014.999999976157,\"mediaTime\":21.72,\"presentedFrames\":16,\"audioRequired\":true,\"audioReady\":true}",
+      "1694": "[Mac/Chrome batch=43] 13:22:59.101 debug: [wait-trace] {\"version\":1,\"clock\":\"browser\",\"wait\":\"9dc96740-d365-4da0-9632-69f870b4f2f0\",\"attempt\":1,\"at\":37862.199999928474,\"event\":\"end\",\"operation\":\"b449\",\"name\":\"B12.a\",\"process\":\"B12.a\",\"phase\":\"end\",\"start\":36564.10000002384,\"endedAt\":37862.10000002384,\"duration\":1298,\"outcome\":\"active-at-wait-end\",\"reason\":\"wait-ended\"}",
+      "1695": "[Mac/Chrome batch=43] 13:22:59.101 debug: [wait-trace] {\"version\":1,\"clock\":\"browser\",\"wait\":\"9dc96740-d365-4da0-9632-69f870b4f2f0\",\"attempt\":1,\"at\":37819.6,\"event\":\"outcome\",\"outcome\":\"advancing-with-decoded-audio\",\"process\":\"A0\",\"phase\":\"end\",\"startedAt\":27804.600000023842,\"elapsed\":10014.999999976157,\"emitMs\":2.1999999284744263,\"firstAdvancingFrameElapsedMs\":10014.999999976157,\"firstAdvancingFrameAt\":37819.6,\"action\":{\"id\":\"frame-2\",\"revision\":0,\"kind\":\"seek\",\"startedAt\":27804.600000023842,\"targetSeconds\":21.499999},\"frameAt\":37819.6,\"confirmedAt\":37861.3,\"elapsedMs\":10014.999999976157,\"mediaTime\":21.72,\"presentedFrames\":16,\"audioRequired\":true,\"audioReady\":true}",
+      "1697": "[Mac/Chrome batch=43] 13:22:59.101 debug: [evt] 13:22:59.101 [frame-endpoint] action=frame-2 revision=0 frameAt=37819.6 confirmedAt=37861.3 elapsedMs=10014.999999976157 mediaTime=21.72 audioReady=true"
+    },
+    "proxy": {
+      "1": "[proxy-client] [13:22:22.951] [wait-trace] {\"version\":1,\"clock\":\"torrent-worker\",\"wait\":\"677a7ab7-41f7-4d73-9f83-94b117d642f4\",\"attempt\":0,\"operation\":null,\"event\":\"process\",\"at\":2885518.556294,\"sourceKey\":\"torrent:[redacted]\",\"process\":\"W1\",\"phase\":\"begin\",\"type\":\"wait-trace\",\"startedAt\":2885518.498147,\"moment\":\"add-request\"}",
+      "3": "[proxy-client] [13:22:22.963] [wait-trace] {\"version\":1,\"clock\":\"proxy-main\",\"wait\":\"677a7ab7-41f7-4d73-9f83-94b117d642f4\",\"attempt\":0,\"operation\":\"b25\",\"event\":\"http-start\",\"at\":2885532.397997,\"process\":\"A6\",\"phase\":\"begin\",\"method\":\"GET\",\"path\":\"[redacted]\",\"requestId\":\"61166d07-428f-4e0d-b00b-34d46719c3ef\"}"
+    }
+  },
+  "263-run7": {
+    "scenario": {
+      "version": 1,
+      "producerVersions": {
+        "proxy": "2.111.8",
+        "contract": null,
+        "server": null
+      },
+      "captures": {
+        "browser": {
+          "format": "legacy",
+          "mode": "partial",
+          "owners": []
+        },
+        "proxy": {
+          "format": "legacy",
+          "mode": "partial",
+          "owners": []
+        }
+      },
+      "actions": [
+        {
+          "page": "ttv263-run7-client-d9ccc329.log",
+          "action": "frame-1",
+          "kind": "open",
+          "setup": {}
+        },
+        {
+          "page": "ttv263-run7-client-d9ccc329.log",
+          "action": "frame-2",
+          "kind": "seek",
+          "setup": {
+            "controls": [
+              "seek"
+            ],
+            "targetSeconds": 5000
+          }
+        },
+        {
+          "page": "ttv263-run7-client-d9ccc329.log",
+          "action": "frame-3",
+          "kind": "seek",
+          "setup": {
+            "controls": [
+              "seek"
+            ]
+          }
+        }
+      ]
+    },
+    "browser": {
+      "48": "[Mac/Chrome batch=2] 13:08:43.754 debug: [evt] 13:08:43.754 [frame-endpoint] action=frame-1 revision=0 state=pending reason=video-range-unavailable report=not-scheduled required=false remainingMs=unknown",
+      "51": "[Mac/Chrome batch=3] 13:08:44.753 debug: [evt] 13:08:44.752 [frame-endpoint] action=frame-1 revision=1 state=pending reason=video-range-unavailable report=not-scheduled required=false remainingMs=unknown",
+      "194": "[Mac/Chrome batch=21] 13:09:20.153 debug: [evt] 13:09:20.153 [frame-endpoint] action=frame-1 revision=4 frameAt=42988.1 confirmedAt=43029.8 elapsedMs=36373.69999990463 mediaTime=0.042 audioReady=true",
+      "500": "[Mac/Chrome batch=65] 13:10:48.324 debug: [evt] 13:10:48.324 [frame-endpoint] action=frame-2 revision=0 frameAt=131117.1 confirmedAt=131200.4 elapsedMs=27506.999999976164 mediaTime=5000.042 audioReady=true",
+      "693": "[Mac/Chrome batch=95] 13:11:48.829 debug: [evt] 13:11:48.829 [frame-endpoint] action=frame-3 revision=0 frameAt=191662.8 confirmedAt=191704.4 elapsedMs=14715.999999928463 mediaTime=12.458 audioReady=true"
+    },
+    "proxy": {
+      "29": "[proxy-client] [13:02:24.563] host calibration: decode cost will be measured because the proxy version changed from \"2.111.7\" to 2.111.8",
+      "613": "[proxy-client] [13:09:04.154] transcode e33db35afda7171e start (proxy 2.111.8) \"[redacted]\" start=0.0s video=copy audio=aac branch=B(copy,copyts) seg=keyframe src=1920x1080 duration=01:59:54 segments=691 key=torrent:[redacted]:fmt=fmp4:grid=kf@0:video-only:v=0/copy",
+      "648": "[proxy-client] [13:09:04.762] completion support e33db35afda7171e consumer=0c44b481-7942-4fe8-a4b5-03d0eb0a19c7: 0 scenarios in 2ms {\"event\":\"first-required-fragments-processed\",\"pointSeconds\":null,\"immediateProbability\":null,\"supportCount\":0,\"uncertainty\":null,\"support\":[],\"unsupported\":[{\"reason\":\"copy-service-unavailable\",\"unavailableRun\":{\"trackId\":\"torrent:[redacted]:fmt=fmp4:grid=kf@0:video-only:v=0/copy\",\"segmentIndex\":0}}]}",
+      "4907": "[proxy-client] [13:10:47.378] completion support e33db35afda7171e consumer=0c44b481-7942-4fe8-a4b5-03d0eb0a19c7: 0 scenarios in 3ms {\"event\":\"first-required-fragments-processed\",\"pointSeconds\":0,\"immediateProbability\":1,\"supportCount\":1,\"uncertainty\":{\"leastSeconds\":0,\"mostSeconds\":0,\"expectedRelativeError\":null},\"support\":[{\"window\":null,\"completionSeconds\":0,\"probability\":1}],\"unsupported\":[]}"
+    }
+  }
+}

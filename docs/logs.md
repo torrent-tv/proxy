@@ -1426,3 +1426,55 @@ when the viewer changes soundtrack groups. That attachment proves the
 physical lifetime alone; its new logical selection requires its own exact
 transfer, parse, append and range witnesses. Across scopes, for retained
 pages, or for muxed logical membership, the selection remains strict.
+
+#### Check a saved first-frame action
+
+Run the offline checker on local, sanitized files. It does not start the
+proxy, a player, or a network connection.
+
+```sh
+node scripts/check-first-frame-trace.mjs --scenario scenario.json \
+  --browser browser.ndjson --proxy proxy.ndjson
+```
+
+Add `--relay relay.ndjson` when the capture includes relay evidence. The
+proxy file may include worker records. Select an exact action with
+`--page PAGE --action ACTION`; otherwise the checker reports every action
+
+in the scenario. `--max-records N` may lower the total 36,000-record
+ceiling; typed records retain a separate 4,096-record limit and the
+1,900-byte wire bound. Each input file is limited to 8 MiB; historical
+files have at most 12,000 physical lines of at most 65,536 bytes each.
+`--max-traversal N` may lower the 100,000-visit critical-path budget.
+Graph and report expansion are also bounded. The [version-1 manifest, report fields and evidence rules](../openspec/changes/ttv-603-first-frame-trace-check/design.md)
+describe the inputs and output. A complete stream needs its original
+begin and end; a bounded live window instead needs independent sequence
+
+bounds and cross-role positive receipt evidence at both ends. A source
+cannot certify its own trimmed or resequenced window. Historical selectors
+use the original archived browser basename and exact action ID, not a
+typed producer incarnation. The recognized archived wrapper and frame
+endpoint observations retain their source-local line and reported revision.
+Truncation or missing current capture bounds remains visible; historical
+observations explain only the recorded facts, never a current typed
+terminal.
+
+The single JSON report distinguishes the playback outcome, what can be
+measured, and whether the trace is complete. Exit 0 means the trace
+evidence is complete, not necessarily that playback succeeded or an
+estimate was possible. Exit 1 means missing or contradictory evidence;
+exit 2 means invalid input, usage or a safety limit. Earlier cuts use only
+browser observations and remote evidence available at that cut. The
+retrospective action may use evidence that arrived later. The report keeps
+the 179 audit rows and 117 historical work rows separate from actual
+physical jobs and counts logging, measurement, calculation and integration
+independently. A snapshot-age observation that names a producer role alone
+does not identify the remote process or its clock epoch. It cannot place
+arbitrary proxy jobs on the browser clock. The report leaves those times
+
+unavailable unless the capture supplies an exact owner and epoch bracket.
+Finishes on one uninterrupted owner clock can still be ordered without
+placing that clock on the browser timeline. A completed parse in an old
+attempt, consumer or seek scope cannot close the current parse. The
+browser's allocation dispatch names its preceding seek answer; deleting
+that answer does not remove the independently witnessed requirement.

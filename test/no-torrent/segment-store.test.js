@@ -5,8 +5,11 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, watch, writeFileSync } from "node:fs";
 import os from "node:os";
+import { EventEmitter } from "node:events";
 import path from "node:path";
 import { directoryNameFor, SegmentStore } from "../../services/storage/segment-store/SegmentStore.js";
 import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
@@ -451,4 +454,182 @@ test("an output this store publishes is answered from its record, without lookin
   // back, it shows the store did not look before the watch could tell it.
   writeSegment(dir, 1, 20);
   assert.equal(store.pathOf(KEY, 1), null, "a piece the store was not told of is not looked for");
+});
+
+/** Counts every synchronous file system call; the store imports these by name. */
+function fileCalls(t) {
+  const calls = [];
+  const fakes = ["statSync", "lstatSync", "existsSync", "readdirSync", "readFileSync", "openSync"].map((method) => {
+    const actual = fs[method];
+    return t.mock.method(fs, method, (...args) => {
+      calls.push(`${method} ${path.basename(String(args[0]))}`);
+      return actual.apply(fs, args);
+    });
+  });
+  syncBuiltinESMExports();
+  return {
+    calls,
+    restore() {
+      for (const fake of fakes) fake.mock.restore();
+      syncBuiltinESMExports();
+    }
+  };
+}
+
+/** Three pieces published with what was read of each at its closing. */
+function publishedPieces(t) {
+  const { store, root } = storeInATempRoot();
+  t.after(() => { store.dropAll("the check is over"); rmSync(root, { recursive: true, force: true }); });
+  const walks = [];
+  const format = { ...fmp4Format, mediaRangeSteps: function* (bytes) { walks.push(String(bytes)); return { tracks: [] }; } };
+  const dir = store.directoryFor(KEY, format);
+  const ranges = [0, 1, 2].map((index) => ({ tracks: [], index }));
+  for (const [index, mediaRanges] of ranges.entries()) {
+    const making = `making-1-0000${index}.mp4`;
+    assert.equal(store.publish(KEY, making, format, { bytes: Buffer.from(`piece ${index}`), mediaRanges }),
+      format.segmentFileName(index));
+  }
+  return { store, root, dir, format, ranges, walks };
+}
+
+function bulkAnswers(store) {
+  return {
+    numbers: store.provenNumbers(KEY),
+    files: store.filesHeld(KEY),
+    sizes: [...store.sizesOf(KEY)].sort((left, right) => left[0] - right[0]),
+    revision: store.revisionOf(KEY),
+    largest: store.largestPiece(KEY).size,
+    inventory: store.inventory()[0].segments.map((segment) => segment.index).sort((left, right) => left - right),
+    bytes: store.stats().bytes
+  };
+}
+
+test("a watched directory's bulk answers cost no file system call for pieces nothing was reported about", async (t) => {
+  const { store, root, format } = publishedPieces(t);
+  await settle(5);
+  const before = bulkAnswers(store);
+  assert.deepEqual(before.numbers, [0, 1, 2]);
+  const adopted = new SegmentStore({ root });
+  t.after(() => adopted.dropAll("the check is over"));
+  adopted.directoryFor(KEY, format);
+  assert.deepEqual(adopted.provenNumbers(KEY), [0, 1, 2], "pieces of an earlier life are read once");
+  const observed = fileCalls(t);
+  try {
+    assert.deepEqual(bulkAnswers(store), before);
+    assert.deepEqual(observed.calls, [], "pieces published by this store");
+    assert.deepEqual(bulkAnswers(adopted).numbers, [0, 1, 2]);
+    assert.deepEqual(observed.calls, [], "pieces found when the directory was read");
+  } finally { observed.restore(); }
+});
+
+test("clearing up after a run leaves what a watched directory holds known", async (t) => {
+  const { store, dir } = publishedPieces(t);
+  writeFileSync(path.join(dir, "making-2-00003.mp4"), "left open");
+  await settle(5);
+  const before = bulkAnswers(store);
+  assert.equal(store.clearUpAfter(KEY, 2), 1);
+  const observed = fileCalls(t);
+  try {
+    assert.deepEqual(bulkAnswers(store), before);
+    assert.deepEqual(observed.calls, []);
+  } finally { observed.restore(); }
+});
+
+/** Watches that say only what a check tells them to; call before the store watches. */
+function heldWatches(t) {
+  const watches = [];
+  const mocked = t.mock.method(fs, "watch", (_dir, _options, listener) => {
+    const watcher = Object.assign(new EventEmitter(), { close() {}, tell: listener });
+    watches.push(watcher);
+    return watcher;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mocked.mock.restore(); syncBuiltinESMExports(); });
+  return watches;
+}
+
+test("a record read before its watch began is followed after one more reading", (t) => {
+  heldWatches(t);
+  const { store, root } = storeInATempRoot();
+  t.after(() => { store.dropAll("the check is over"); rmSync(root, { recursive: true, force: true }); });
+  store.useFormat(KEY, fmp4Format);
+  const dir = store.pathFor(KEY);
+  mkdirSync(dir);
+  writeSegment(dir, 0);
+  const time = new Date(1000);
+  utimesSync(dir, time, time);
+  assert.deepEqual(store.provenNumbers(KEY), [0]);
+  // Arrives before the watch and leaves the directory's time as it was: nothing reports it.
+  writeSegment(dir, 1);
+  utimesSync(dir, time, time);
+  store.directoryFor(KEY);
+  assert.deepEqual(store.provenNumbers(KEY), [0, 1]);
+  const observed = fileCalls(t);
+  try {
+    assert.deepEqual(store.provenNumbers(KEY), [0, 1]);
+    assert.equal(store.filesHeld(KEY), 2);
+    assert.deepEqual(observed.calls, []);
+  } finally { observed.restore(); }
+});
+
+for (const [what, suffix] of [["media", ""], ["proof", ".copy-proof.json"]]) {
+  test(`a bulk answer looks again only at the piece whose ${what} stamp could not be read`, (t) => {
+    heldWatches(t);
+    const { root, dir, format } = publishedPieces(t);
+    const store = new SegmentStore({ root });
+    t.after(() => store.dropAll("the check is over"));
+    store.directoryFor(KEY, format);
+    const piece = format.segmentFileName(1);
+    const unreadable = path.join(dir, piece + suffix);
+    let broken = true;
+    const actual = fs.statSync;
+    const mocked = t.mock.method(fs, "statSync", (target, ...options) => {
+      if (broken && target === unreadable) throw Object.assign(new Error("no stamp"), { code: "EMFILE" });
+      return actual(target, ...options);
+    });
+    syncBuiltinESMExports();
+    t.after(() => { mocked.mock.restore(); syncBuiltinESMExports(); });
+    store.provenNumbers(KEY);
+    const arrived = [];
+    store.onPublished((_key, index) => arrived.push(index));
+    const observed = fileCalls(t);
+    try {
+      const others = () => observed.calls.filter((call) => !call.includes(piece));
+      assert.ok(!store.provenNumbers(KEY).includes(1), "not available while its stamp cannot be read");
+      assert.deepEqual(others(), []);
+      broken = false;
+      assert.deepEqual(store.provenNumbers(KEY), [0, 1, 2]);
+      assert.deepEqual(others(), [], "no other piece is looked at");
+      assert.deepEqual(arrived, [1], "the piece that became available is said to have arrived");
+      observed.calls.length = 0;
+      assert.deepEqual(store.provenNumbers(KEY), [0, 1, 2]);
+      assert.deepEqual(observed.calls, []);
+    } finally { observed.restore(); }
+  });
+}
+
+test("a piece that goes away while its stamp is unread is not looked for again", (t) => {
+  const watches = heldWatches(t);
+  const { root, dir, format } = publishedPieces(t);
+  const store = new SegmentStore({ root });
+  t.after(() => store.dropAll("the check is over"));
+  store.directoryFor(KEY, format);
+  const unreadable = path.join(dir, format.segmentFileName(1));
+  let broken = true;
+  const actual = fs.statSync;
+  const mocked = t.mock.method(fs, "statSync", (target, ...options) => {
+    if (broken && target === unreadable) throw Object.assign(new Error("no stamp"), { code: "EMFILE" });
+    return actual(target, ...options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mocked.mock.restore(); syncBuiltinESMExports(); });
+  store.provenNumbers(KEY);
+  rmSync(unreadable);
+  broken = false;
+  watches.at(-1).tell("rename", format.segmentFileName(1));
+  const observed = fileCalls(t);
+  try {
+    assert.deepEqual(store.provenNumbers(KEY), [0, 2]);
+    assert.deepEqual(observed.calls, []);
+  } finally { observed.restore(); }
 });

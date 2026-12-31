@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.121.8
+
+### Patch Changes
+
+- The proxy uses less processor time while a film is playing.
+
 ## 2.121.7
 
 ### Patch Changes

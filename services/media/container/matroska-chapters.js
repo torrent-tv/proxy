@@ -1,5 +1,5 @@
 /** RFC 9559 §§5.1.7, 6.6, 11.1.1 and 20: chapter metadata only. */
-import { stripTrailingNuls } from "./container-text.js";
+import { decodedText, stripTrailingNuls } from "./container-text.js";
 import { readVint } from "./ebml-reader.js";
 import { ChapterBytes, ChapterUnsupported, CHAPTER_LIMITS, chapterResult, chapterSeconds, navigationSections } from "./chapters.js";
 import { Statement } from "../../../utils/own-words.js";
@@ -54,7 +54,7 @@ async function integer(reader, field, fallback = null) {
 
 async function text(reader, field) {
   if (field.size > CHAPTER_LIMITS.textBytes) throw new ChapterUnsupported("chapter-title-budget");
-  return stripTrailingNuls(new TextDecoder("utf-8", { fatal: true }).decode(await reader.bytes(field.dataOffset, field.size)));
+  return stripTrailingNuls(decodedText(await reader.bytes(field.dataOffset, field.size), "utf-8"));
 }
 
 async function display(reader, field, depth) {

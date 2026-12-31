@@ -3,7 +3,7 @@
   "info": {
     "title": "Torrent TV messages",
     "version": "1.0.0",
-    "description": "Every text message in the new form between page, proxy and server. The bodies of requests and answers are binary frames and are not described here. `<type>.values` and `<type>.tables` are the facts a store of that type may hold."
+    "description": "Every text message in the new form between page, proxy and server, and the messages that stay inside a program: the channels torrentThread, cacheWorker and page. The bodies of requests and answers are binary frames and are not described here. `<type>.values` and `<type>.tables` are the facts a store of that type may hold."
   },
   "defaultContentType": "application/cloudevents+json",
   "channels": {
@@ -44,6 +44,109 @@
       "messages": {
         "connecting.sync": { "$ref": "#/components/messages/connecting.sync" },
         "signalling.sync": { "$ref": "#/components/messages/signalling.sync" }
+      }
+    },
+    "torrentThread": {
+      "address": null,
+      "description": "Inside the proxy: its main thread and its torrent thread. A message is the event as an object, not as text, because it carries memory; its sources are /threads/main and /threads/torrent.",
+      "messages": {
+        "thread.add-source": { "$ref": "#/components/messages/thread.add-source" },
+        "thread.trace-demand": { "$ref": "#/components/messages/thread.trace-demand" },
+        "thread.file-stats": { "$ref": "#/components/messages/thread.file-stats" },
+        "thread.torrent-totals": { "$ref": "#/components/messages/thread.torrent-totals" },
+        "thread.held-torrents": { "$ref": "#/components/messages/thread.held-torrents" },
+        "thread.priority-map": { "$ref": "#/components/messages/thread.priority-map" },
+        "thread.download-rate": { "$ref": "#/components/messages/thread.download-rate" },
+        "thread.speculative-hold": { "$ref": "#/components/messages/thread.speculative-hold" },
+        "thread.read-range": { "$ref": "#/components/messages/thread.read-range" },
+        "thread.cancel-read": { "$ref": "#/components/messages/thread.cancel-read" },
+        "thread.held-ranges": { "$ref": "#/components/messages/thread.held-ranges" },
+        "thread.read-held": { "$ref": "#/components/messages/thread.read-held" },
+        "thread.read-held-ranges": { "$ref": "#/components/messages/thread.read-held-ranges" },
+        "thread.acquire-whole-file": { "$ref": "#/components/messages/thread.acquire-whole-file" },
+        "thread.release-whole-file": { "$ref": "#/components/messages/thread.release-whole-file" },
+        "thread.spill-allowance": { "$ref": "#/components/messages/thread.spill-allowance" },
+        "thread.memory-allowance": { "$ref": "#/components/messages/thread.memory-allowance" },
+        "thread.whole-files-allowance": { "$ref": "#/components/messages/thread.whole-files-allowance" },
+        "thread.cpu-profile": { "$ref": "#/components/messages/thread.cpu-profile" },
+        "thread.destroy-all": { "$ref": "#/components/messages/thread.destroy-all" },
+        "thread.fragment-done": { "$ref": "#/components/messages/thread.fragment-done" },
+        "thread.result": { "$ref": "#/components/messages/thread.result" },
+        "thread.error": { "$ref": "#/components/messages/thread.error" },
+        "thread.fragment": { "$ref": "#/components/messages/thread.fragment" },
+        "thread.read-end": { "$ref": "#/components/messages/thread.read-end" },
+        "thread.log": { "$ref": "#/components/messages/thread.log" },
+        "thread.wait-trace": { "$ref": "#/components/messages/thread.wait-trace" },
+        "thread.pieces-changed": { "$ref": "#/components/messages/thread.pieces-changed" },
+        "thread.source-forgotten": { "$ref": "#/components/messages/thread.source-forgotten" },
+        "thread.file-complete": { "$ref": "#/components/messages/thread.file-complete" },
+        "thread.holdings-changed": { "$ref": "#/components/messages/thread.holdings-changed" }
+      }
+    },
+    "cacheWorker": {
+      "address": null,
+      "description": "Inside the server: its main thread (/threads/main) and its cache worker (/threads/cache). A message is the event as an object, not as text.",
+      "messages": {
+        "cache.get": { "$ref": "#/components/messages/cache.get" },
+        "cache.set": { "$ref": "#/components/messages/cache.set" },
+        "cache.close": { "$ref": "#/components/messages/cache.close" },
+        "cache.result": { "$ref": "#/components/messages/cache.result" }
+      }
+    },
+    "page": {
+      "address": null,
+      "description": "Inside the page: the events that its components send each other through the document. Each is a CustomEvent: `type` is its name and `data` its detail, null for one without. An object of the browser, and a form that another module owns, is described as an object only.",
+      "messages": {
+        "TORRENT.FILE_DETAILS_READY": { "$ref": "#/components/messages/TORRENT.FILE_DETAILS_READY" },
+        "TORRENT.MAGNET_READY": { "$ref": "#/components/messages/TORRENT.MAGNET_READY" },
+        "WAITING.STEP": { "$ref": "#/components/messages/WAITING.STEP" },
+        "LOADING.SHOW": { "$ref": "#/components/messages/LOADING.SHOW" },
+        "LOADING.SET_STATUS": { "$ref": "#/components/messages/LOADING.SET_STATUS" },
+        "LOADING.PROCESS_PLAYBACK": { "$ref": "#/components/messages/LOADING.PROCESS_PLAYBACK" },
+        "LOADING.PROCESS_MAGNET": { "$ref": "#/components/messages/LOADING.PROCESS_MAGNET" },
+        "LOADING.FILE_CHOICE_READY": { "$ref": "#/components/messages/LOADING.FILE_CHOICE_READY" },
+        "LOADING.PLAYBACK_READY": { "$ref": "#/components/messages/LOADING.PLAYBACK_READY" },
+        "LOADING.FILE_CHOSEN": { "$ref": "#/components/messages/LOADING.FILE_CHOSEN" },
+        "LOADING.PLAYBACK_FAILED": { "$ref": "#/components/messages/LOADING.PLAYBACK_FAILED" },
+        "MEDIA_INFO.CHAPTERS": { "$ref": "#/components/messages/MEDIA_INFO.CHAPTERS" },
+        "MEDIA_INFO.SELECTED": { "$ref": "#/components/messages/MEDIA_INFO.SELECTED" },
+        "MEDIA_INFO.CONTENTS": { "$ref": "#/components/messages/MEDIA_INFO.CONTENTS" },
+        "MEDIA_INFO.WANT_FILES": { "$ref": "#/components/messages/MEDIA_INFO.WANT_FILES" },
+        "MEDIA_INFO.SUBTITLE_EVIDENCE": { "$ref": "#/components/messages/MEDIA_INFO.SUBTITLE_EVIDENCE" },
+        "MEDIA_INFO.FINGERPRINT": { "$ref": "#/components/messages/MEDIA_INFO.FINGERPRINT" },
+        "MEDIA_INFO.HASH_IDENTITY": { "$ref": "#/components/messages/MEDIA_INFO.HASH_IDENTITY" },
+        "MEDIA_INFO.CONTAINER": { "$ref": "#/components/messages/MEDIA_INFO.CONTAINER" },
+        "MEDIA_INFO.CONTAINER_COVER": { "$ref": "#/components/messages/MEDIA_INFO.CONTAINER_COVER" },
+        "MEDIA_INFO.PROBED": { "$ref": "#/components/messages/MEDIA_INFO.PROBED" },
+        "ERROR.SHOW": { "$ref": "#/components/messages/ERROR.SHOW" },
+        "PLAYER.BUFFER": { "$ref": "#/components/messages/PLAYER.BUFFER" },
+        "PLAYER.FIRST_FRAME": { "$ref": "#/components/messages/PLAYER.FIRST_FRAME" },
+        "PLAYER.FRAME_ENDPOINT": { "$ref": "#/components/messages/PLAYER.FRAME_ENDPOINT" },
+        "PLAYER.FRAME_SAMPLE": { "$ref": "#/components/messages/PLAYER.FRAME_SAMPLE" },
+        "PLAYER.PLAY_PERMISSION": { "$ref": "#/components/messages/PLAYER.PLAY_PERMISSION" },
+        "PLAYER.DECLARED_TRACKS": { "$ref": "#/components/messages/PLAYER.DECLARED_TRACKS" },
+        "PLAYER.BUFFER_CEILING": { "$ref": "#/components/messages/PLAYER.BUFFER_CEILING" },
+        "PLAYER.SELECT_MEDIA_FILE": { "$ref": "#/components/messages/PLAYER.SELECT_MEDIA_FILE" },
+        "PLAYER.READY": { "$ref": "#/components/messages/PLAYER.READY" },
+        "PLAYER.REQUEST_READY": { "$ref": "#/components/messages/PLAYER.REQUEST_READY" },
+        "PLAYER.OPEN_PLAYLIST": { "$ref": "#/components/messages/PLAYER.OPEN_PLAYLIST" },
+        "PLAYER.CLOSE_PLAYLIST": { "$ref": "#/components/messages/PLAYER.CLOSE_PLAYLIST" },
+        "PLAYER.SET_PANEL": { "$ref": "#/components/messages/PLAYER.SET_PANEL" },
+        "PLAYER.PANEL_CHANGED": { "$ref": "#/components/messages/PLAYER.PANEL_CHANGED" },
+        "PLAYER.REQUEST_SEEK": { "$ref": "#/components/messages/PLAYER.REQUEST_SEEK" },
+        "PLAYER.POSITION_CHANGED": { "$ref": "#/components/messages/PLAYER.POSITION_CHANGED" },
+        "PLAYER.SET_AUDIO_TRACKS": { "$ref": "#/components/messages/PLAYER.SET_AUDIO_TRACKS" },
+        "PLAYER.SELECT_AUDIO_TRACK": { "$ref": "#/components/messages/PLAYER.SELECT_AUDIO_TRACK" },
+        "PLAYER.SET_SUBTITLE_TRACKS": { "$ref": "#/components/messages/PLAYER.SET_SUBTITLE_TRACKS" },
+        "PLAYER.SELECT_SUBTITLE_TRACK": { "$ref": "#/components/messages/PLAYER.SELECT_SUBTITLE_TRACK" },
+        "PLAYER.TOGGLE_SUBTITLES": { "$ref": "#/components/messages/PLAYER.TOGGLE_SUBTITLES" },
+        "PLAYER.SET_SHARE_LINK": { "$ref": "#/components/messages/PLAYER.SET_SHARE_LINK" },
+        "APP.RESET_TO_PICKER": { "$ref": "#/components/messages/APP.RESET_TO_PICKER" },
+        "APP.BACK_TO_PLAYLIST": { "$ref": "#/components/messages/APP.BACK_TO_PLAYLIST" },
+        "APP.RETRY_PLAYBACK": { "$ref": "#/components/messages/APP.RETRY_PLAYBACK" },
+        "APP.SIGNAL": { "$ref": "#/components/messages/APP.SIGNAL" },
+        "session.gone": { "$ref": "#/components/messages/session.gone" },
+        "PROXY.MEASURED": { "$ref": "#/components/messages/PROXY.MEASURED" }
       }
     }
   },
@@ -390,6 +493,1504 @@
             }
           ]
         }
+      },
+      "thread.add-source": {
+        "name": "courses.webauth.thread.add-source",
+        "summary": "Adds a torrent, or joins the one that is there; answered when its metadata is known. Main thread to torrent thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.thread.add-source" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/thread.add-source" }
+              }
+            }
+          ]
+        }
+      },
+      "thread.trace-demand": {
+        "name": "courses.webauth.thread.trace-demand",
+        "summary": "Whose wait the work on a source belongs to; evidence only. Main thread to torrent thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.thread.trace-demand" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/thread.trace-demand" }
+              }
+            }
+          ]
+        }
+      },
+      "thread.file-stats": {
+        "name": "courses.webauth.thread.file-stats",
+        "summary": "Asks for the download figures of a torrent and of one of its files. Main thread to torrent thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.thread.file-stats" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/thread.file-stats" }
+              }
+            }
+          ]
+        }
+      },
+      "thread.torrent-totals": {
+        "name": "courses.webauth.thread.torrent-totals",
+        "summary": "Asks what every torrent has moved and what the thread has used. Main thread to torrent thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.thread.torrent-totals" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/thread.torrent-totals" }
+              }
+            }
+          ]
+        }
+      },
+      "thread.held-torrents": {
+        "name": "courses.webauth.thread.held-torrents",
+        "summary": "Asks which films this proxy holds. Main thread to torrent thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.thread.held-torrents" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/thread.held-torrents" }
+              }
+            }
+          ]
+        }
+      },
+      "thread.priority-map": {
+        "name": "courses.webauth.thread.priority-map",
+        "summary": "What is wanted of one file, and in what order. An empty list says that nothing is. Main thread to torrent thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.thread.priority-map" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/thread.priority-map" }
+              }
+            }
+          ]
+        }
+      },
+      "thread.download-rate": {
+        "name": "courses.webauth.thread.download-rate",
+        "summary": "How fast the torrents may download in all. Main thread to torrent thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.thread.download-rate" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/thread.download-rate" }
+              }
+            }
+          ]
+        }
+      },
+      "thread.speculative-hold": {
+        "name": "courses.webauth.thread.speculative-hold",
+        "summary": "Whether what nobody waits for is held back for the encoders. Main thread to torrent thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.thread.speculative-hold" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/thread.speculative-hold" }
+              }
+            }
+          ]
+        }
+      },
+      "thread.read-range": {
+        "name": "courses.webauth.thread.read-range",
+        "summary": "Reads bytes and waits for those that have not arrived; the body comes as fragments that name this event. Main thread to torrent thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.thread.read-range" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/thread.read-range" }
+              }
+            }
+          ]
+        }
+      },
+      "thread.cancel-read": {
+        "name": "courses.webauth.thread.cancel-read",
+        "summary": "Ends the read that causationid names. Main thread to torrent thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "required": ["causationid"],
+              "properties": { "type": { "const": "courses.webauth.thread.cancel-read" }, "subject": false, "data": { "$ref": "#/components/schemas/thread.cancel-read" } }
+            }
+          ]
+        }
+      },
+      "thread.held-ranges": {
+        "name": "courses.webauth.thread.held-ranges",
+        "summary": "Asks which bytes of a file are held whole. Main thread to torrent thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.thread.held-ranges" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/thread.held-ranges" }
+              }
+            }
+          ]
+        }
+      },
+      "thread.read-held": {
+        "name": "courses.webauth.thread.read-held",
+        "summary": "Reads bytes that are held, and waits for none. Main thread to torrent thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.thread.read-held" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/thread.read-held" }
+              }
+            }
+          ]
+        }
+      },
+      "thread.read-held-ranges": {
+        "name": "courses.webauth.thread.read-held-ranges",
+        "summary": "Reads several ranges that are held, all of them or none. Main thread to torrent thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.thread.read-held-ranges" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/thread.read-held-ranges" }
+              }
+            }
+          ]
+        }
+      },
+      "thread.acquire-whole-file": {
+        "name": "courses.webauth.thread.acquire-whole-file",
+        "summary": "Holds a file that is whole on disk until it is released. Main thread to torrent thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.thread.acquire-whole-file" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/thread.acquire-whole-file" }
+              }
+            }
+          ]
+        }
+      },
+      "thread.release-whole-file": {
+        "name": "courses.webauth.thread.release-whole-file",
+        "summary": "Lets such a file go. Main thread to torrent thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.thread.release-whole-file" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/thread.release-whole-file" }
+              }
+            }
+          ]
+        }
+      },
+      "thread.spill-allowance": {
+        "name": "courses.webauth.thread.spill-allowance",
+        "summary": "How much of the disk the spilled pieces may take together. Main thread to torrent thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.thread.spill-allowance" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/thread.spill-allowance" }
+              }
+            }
+          ]
+        }
+      },
+      "thread.memory-allowance": {
+        "name": "courses.webauth.thread.memory-allowance",
+        "summary": "How much memory the pieces may take together. Main thread to torrent thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.thread.memory-allowance" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/thread.memory-allowance" }
+              }
+            }
+          ]
+        }
+      },
+      "thread.whole-files-allowance": {
+        "name": "courses.webauth.thread.whole-files-allowance",
+        "summary": "How much of the disk the whole files may take together. Main thread to torrent thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.thread.whole-files-allowance" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/thread.whole-files-allowance" }
+              }
+            }
+          ]
+        }
+      },
+      "thread.cpu-profile": {
+        "name": "courses.webauth.thread.cpu-profile",
+        "summary": "Profiles the processor use of the torrent thread. Main thread to torrent thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.thread.cpu-profile" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/thread.cpu-profile" }
+              }
+            }
+          ]
+        }
+      },
+      "thread.destroy-all": {
+        "name": "courses.webauth.thread.destroy-all",
+        "summary": "Ends the torrent client. Main thread to torrent thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.thread.destroy-all" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/thread.destroy-all" }
+              }
+            }
+          ]
+        }
+      },
+      "thread.fragment-done": {
+        "name": "courses.webauth.thread.fragment-done",
+        "summary": "The fragment of the read that causationid names is not read any more, and its piece may go. Has no answer. Main thread to torrent thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "required": ["causationid"],
+              "properties": { "type": { "const": "courses.webauth.thread.fragment-done" }, "subject": false, "data": { "$ref": "#/components/schemas/thread.fragment-done" } }
+            }
+          ]
+        }
+      },
+      "thread.result": {
+        "name": "courses.webauth.thread.result",
+        "summary": "Answers the question that causationid names. The form of `result` is in thread.result.answers, by the kind of the question. Torrent thread to main thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "required": ["causationid"],
+              "properties": { "type": { "const": "courses.webauth.thread.result" }, "subject": false, "data": { "$ref": "#/components/schemas/thread.result" } }
+            }
+          ]
+        }
+      },
+      "thread.error": {
+        "name": "courses.webauth.thread.error",
+        "summary": "The question or the read that causationid names has failed. Torrent thread to main thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "required": ["causationid"],
+              "properties": { "type": { "const": "courses.webauth.thread.error" }, "subject": false, "data": { "$ref": "#/components/schemas/thread.error" } }
+            }
+          ]
+        }
+      },
+      "thread.fragment": {
+        "name": "courses.webauth.thread.fragment",
+        "summary": "A part of the read that causationid names: its place in memory that both threads have. Torrent thread to main thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "required": ["causationid"],
+              "properties": { "type": { "const": "courses.webauth.thread.fragment" }, "subject": false, "data": { "$ref": "#/components/schemas/thread.fragment" } }
+            }
+          ]
+        }
+      },
+      "thread.read-end": {
+        "name": "courses.webauth.thread.read-end",
+        "summary": "The read that causationid names is whole. Torrent thread to main thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "required": ["causationid"],
+              "properties": { "type": { "const": "courses.webauth.thread.read-end" }, "subject": false, "data": { "$ref": "#/components/schemas/thread.read-end" } }
+            }
+          ]
+        }
+      },
+      "thread.log": {
+        "name": "courses.webauth.thread.log",
+        "summary": "A line of the torrent thread, for the one file that the main thread writes. Torrent thread to main thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": { "type": { "const": "courses.webauth.thread.log" }, "subject": false, "causationid": false, "data": { "$ref": "#/components/schemas/thread.log" } }
+            }
+          ]
+        }
+      },
+      "thread.wait-trace": {
+        "name": "courses.webauth.thread.wait-trace",
+        "summary": "An observation of the torrent thread for the trace. Torrent thread to main thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.thread.wait-trace" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/thread.wait-trace" }
+              }
+            }
+          ]
+        }
+      },
+      "thread.pieces-changed": {
+        "name": "courses.webauth.thread.pieces-changed",
+        "summary": "Bytes of these files have arrived, or are held no more. Torrent thread to main thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.thread.pieces-changed" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/thread.pieces-changed" }
+              }
+            }
+          ]
+        }
+      },
+      "thread.source-forgotten": {
+        "name": "courses.webauth.thread.source-forgotten",
+        "summary": "The torrent of this source is closed. Torrent thread to main thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.thread.source-forgotten" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/thread.source-forgotten" }
+              }
+            }
+          ]
+        }
+      },
+      "thread.file-complete": {
+        "name": "courses.webauth.thread.file-complete",
+        "summary": "A file is whole on disk. Torrent thread to main thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.thread.file-complete" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/thread.file-complete" }
+              }
+            }
+          ]
+        }
+      },
+      "thread.holdings-changed": {
+        "name": "courses.webauth.thread.holdings-changed",
+        "summary": "What this proxy holds has changed. Torrent thread to main thread.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.thread.holdings-changed" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/thread.holdings-changed" }
+              }
+            }
+          ]
+        }
+      },
+      "cache.get": {
+        "name": "courses.webauth.cache.get",
+        "summary": "The server asks its cache worker for a value.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": { "type": { "const": "courses.webauth.cache.get" }, "subject": false, "causationid": false, "data": { "$ref": "#/components/schemas/cache.get" } }
+            }
+          ]
+        }
+      },
+      "cache.set": {
+        "name": "courses.webauth.cache.set",
+        "summary": "The server gives its cache worker a value to keep.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": { "type": { "const": "courses.webauth.cache.set" }, "subject": false, "causationid": false, "data": { "$ref": "#/components/schemas/cache.set" } }
+            }
+          ]
+        }
+      },
+      "cache.close": {
+        "name": "courses.webauth.cache.close",
+        "summary": "The server asks its cache worker to close the file and end.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "courses.webauth.cache.close" },
+                "subject": false,
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/cache.close" }
+              }
+            }
+          ]
+        }
+      },
+      "cache.result": {
+        "name": "courses.webauth.cache.result",
+        "summary": "The cache worker answers one request, named by `causationid`.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "required": ["causationid"],
+              "properties": { "type": { "const": "courses.webauth.cache.result" }, "subject": false, "data": { "$ref": "#/components/schemas/cache.result" } }
+            }
+          ]
+        }
+      },
+      "TORRENT.FILE_DETAILS_READY": {
+        "name": "TORRENT:FILE_DETAILS_READY",
+        "summary": "The viewer has chosen a .torrent file and the page has read it.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": { "type": { "const": "TORRENT:FILE_DETAILS_READY" }, "data": { "$ref": "#/components/schemas/page.openedFile" } }
+        }
+      },
+      "TORRENT.MAGNET_READY": {
+        "name": "TORRENT:MAGNET_READY",
+        "summary": "The viewer has given a magnet link.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "TORRENT:MAGNET_READY" },
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["magnetUri", "currentTime", "fileIndex", "startedAt"],
+              "properties": {
+                "magnetUri": { "type": "string" },
+                "currentTime": { "type": ["number", "null"] },
+                "fileIndex": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 },
+                "startedAt": { "type": "number" }
+              }
+            }
+          }
+        }
+      },
+      "WAITING.STEP": {
+        "name": "WAITING:STEP",
+        "summary": "The step that opening a film has reached.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "WAITING:STEP" },
+            "data": { "type": "object", "additionalProperties": false, "required": ["value"], "properties": { "value": { "type": "string" } } }
+          }
+        }
+      },
+      "LOADING.SHOW": {
+        "name": "LOADING:SHOW",
+        "summary": "Show the loading screen.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "LOADING:SHOW" },
+            "data": { "type": "object", "additionalProperties": false, "required": ["status"], "properties": { "status": { "type": "string" } } }
+          }
+        }
+      },
+      "LOADING.SET_STATUS": {
+        "name": "LOADING:SET_STATUS",
+        "summary": "The words of the loading screen.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "LOADING:SET_STATUS" },
+            "data": { "type": "object", "additionalProperties": false, "required": ["value"], "properties": { "value": { "type": "string" } } }
+          }
+        }
+      },
+      "LOADING.PROCESS_PLAYBACK": {
+        "name": "LOADING:PROCESS_PLAYBACK",
+        "summary": "Open the torrent of a file.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": { "type": { "const": "LOADING:PROCESS_PLAYBACK" }, "data": { "$ref": "#/components/schemas/page.openedFile" } }
+        }
+      },
+      "LOADING.PROCESS_MAGNET": {
+        "name": "LOADING:PROCESS_MAGNET",
+        "summary": "Open the torrent of a magnet link.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "LOADING:PROCESS_MAGNET" },
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["magnetUri", "currentTime", "fileIndex"],
+              "properties": {
+                "magnetUri": { "type": "string" },
+                "currentTime": { "type": ["number", "null"] },
+                "fileIndex": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 },
+                "startedAt": { "type": "number" }
+              }
+            }
+          }
+        }
+      },
+      "LOADING.FILE_CHOICE_READY": {
+        "name": "LOADING:FILE_CHOICE_READY",
+        "summary": "The viewer may choose a file.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": { "type": { "const": "LOADING:FILE_CHOICE_READY" }, "data": { "type": "null" } }
+        }
+      },
+      "LOADING.PLAYBACK_READY": {
+        "name": "LOADING:PLAYBACK_READY",
+        "summary": "The picture is ready.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "LOADING:PLAYBACK_READY" },
+            "data": { "type": "object", "additionalProperties": false, "required": ["viewerWantsPlayback"], "properties": { "viewerWantsPlayback": { "type": "boolean" } } }
+          }
+        }
+      },
+      "LOADING.FILE_CHOSEN": {
+        "name": "LOADING:FILE_CHOSEN",
+        "summary": "This picture is being loaded; nothing about it is ready yet.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "LOADING:FILE_CHOSEN" },
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["fileIndex"],
+              "properties": { "fileIndex": { "$ref": "#/components/schemas/whole" }, "startedAt": { "type": "number" }, "originalOpen": { "type": "boolean" } }
+            }
+          }
+        }
+      },
+      "LOADING.PLAYBACK_FAILED": {
+        "name": "LOADING:PLAYBACK_FAILED",
+        "summary": "Playback has failed.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "LOADING:PLAYBACK_FAILED" },
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["description", "canRetry"],
+              "properties": { "description": { "type": "string" }, "canRetry": { "type": "boolean" } }
+            }
+          }
+        }
+      },
+      "MEDIA_INFO.CHAPTERS": {
+        "name": "MEDIA_INFO:CHAPTERS",
+        "summary": "The chapters of the selected file; null when there is none.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": { "type": { "const": "MEDIA_INFO:CHAPTERS" }, "data": { "type": ["object", "null"] } }
+        }
+      },
+      "MEDIA_INFO.SELECTED": {
+        "name": "MEDIA_INFO:SELECTED",
+        "summary": "A release was chosen; `names` is what is known of it yet.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "MEDIA_INFO:SELECTED" },
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["selection", "names", "category"],
+              "properties": {
+                "selection": { "$ref": "#/components/schemas/whole" },
+                "names": { "type": "array", "items": { "type": "string" } },
+                "category": { "type": ["string", "null"] },
+                "createdAt": { "type": ["integer", "null"] },
+                "record": { "type": ["object", "null"] },
+                "recordFileIndex": { "$ref": "#/components/schemas/whole" }
+              }
+            }
+          }
+        }
+      },
+      "MEDIA_INFO.CONTENTS": {
+        "name": "MEDIA_INFO:CONTENTS",
+        "summary": "What the proxy says is in the release.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "MEDIA_INFO:CONTENTS" },
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["selection", "contents"],
+              "properties": { "selection": { "$ref": "#/components/schemas/whole" }, "contents": { "type": ["object", "null"] } }
+            }
+          }
+        }
+      },
+      "MEDIA_INFO.WANT_FILES": {
+        "name": "MEDIA_INFO:WANT_FILES",
+        "summary": "These pictures are on screen, so their names are wanted.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "MEDIA_INFO:WANT_FILES" },
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["fileIndexes"],
+              "properties": { "fileIndexes": { "type": "array", "items": { "$ref": "#/components/schemas/whole" } } }
+            }
+          }
+        }
+      },
+      "MEDIA_INFO.SUBTITLE_EVIDENCE": {
+        "name": "MEDIA_INFO:SUBTITLE_EVIDENCE",
+        "summary": "The beginning of a subtitle track, to know the film by.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "MEDIA_INFO:SUBTITLE_EVIDENCE" },
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["fileIndex", "vtt"],
+              "properties": { "fileIndex": { "$ref": "#/components/schemas/whole" }, "vtt": { "type": "string" } }
+            }
+          }
+        }
+      },
+      "MEDIA_INFO.FINGERPRINT": {
+        "name": "MEDIA_INFO:FINGERPRINT",
+        "summary": "The OpenSubtitles hash of a file, from the proxy.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "MEDIA_INFO:FINGERPRINT" },
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["selection", "fileIndex", "fingerprint"],
+              "properties": {
+                "selection": { "$ref": "#/components/schemas/whole" },
+                "fileIndex": { "$ref": "#/components/schemas/whole" },
+                "fingerprint": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["hash", "size"],
+                  "properties": { "hash": { "type": "string" }, "size": { "$ref": "#/components/schemas/whole" } }
+                }
+              }
+            }
+          }
+        }
+      },
+      "MEDIA_INFO.HASH_IDENTITY": {
+        "name": "MEDIA_INFO:HASH_IDENTITY",
+        "summary": "The catalogue ids of an exact match of a file hash.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "MEDIA_INFO:HASH_IDENTITY" },
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["selection", "fileIndex", "identity"],
+              "properties": { "selection": { "$ref": "#/components/schemas/whole" }, "fileIndex": { "$ref": "#/components/schemas/whole" }, "identity": { "type": "object" } }
+            }
+          }
+        }
+      },
+      "MEDIA_INFO.CONTAINER": {
+        "name": "MEDIA_INFO:CONTAINER",
+        "summary": "What a file states about its work, read by the proxy.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "MEDIA_INFO:CONTAINER" },
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["selection", "fileIndex", "container"],
+              "properties": { "selection": { "$ref": "#/components/schemas/whole" }, "fileIndex": { "$ref": "#/components/schemas/whole" }, "container": { "type": "object" } }
+            }
+          }
+        }
+      },
+      "MEDIA_INFO.CONTAINER_COVER": {
+        "name": "MEDIA_INFO:CONTAINER_COVER",
+        "summary": "The cover that a file carries, a Blob.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "MEDIA_INFO:CONTAINER_COVER" },
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["selection", "fileIndex", "cover"],
+              "properties": { "selection": { "$ref": "#/components/schemas/whole" }, "fileIndex": { "$ref": "#/components/schemas/whole" }, "cover": { "type": "object" } }
+            }
+          }
+        }
+      },
+      "MEDIA_INFO.PROBED": {
+        "name": "MEDIA_INFO:PROBED",
+        "summary": "The measured length and the soundtrack languages of a file.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "MEDIA_INFO:PROBED" },
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["selection", "fileIndex", "durationSeconds", "audioLanguages"],
+              "properties": {
+                "selection": { "$ref": "#/components/schemas/whole" },
+                "fileIndex": { "$ref": "#/components/schemas/whole" },
+                "durationSeconds": { "type": "number" },
+                "audioLanguages": { "type": "array", "items": { "type": "string" } }
+              }
+            }
+          }
+        }
+      },
+      "ERROR.SHOW": {
+        "name": "ERROR:SHOW",
+        "summary": "Show the error screen.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "ERROR:SHOW" },
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["title", "description", "canGoBackToPlaylist", "canRetry"],
+              "properties": {
+                "title": { "type": "string" },
+                "description": { "type": "string" },
+                "canGoBackToPlaylist": { "type": "boolean" },
+                "canRetry": { "type": "boolean" }
+              }
+            }
+          }
+        }
+      },
+      "PLAYER.BUFFER": {
+        "name": "PLAYER:BUFFER",
+        "summary": "What the media element holds ahead of the picture.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "PLAYER:BUFFER" },
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["bufferedAhead", "fillSpanMs", "remainingSeconds", "fillRate"],
+              "properties": {
+                "bufferedAhead": { "type": "number" },
+                "fillSpanMs": { "type": "number" },
+                "remainingSeconds": { "type": ["number", "null"] },
+                "fillRate": { "type": ["number", "null"] }
+              }
+            }
+          }
+        }
+      },
+      "PLAYER.FIRST_FRAME": {
+        "name": "PLAYER:FIRST_FRAME",
+        "summary": "The first picture of an action, with its sound.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "PLAYER:FIRST_FRAME" },
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["action", "frameAt", "confirmedAt", "elapsedMs", "mediaTime", "presentedFrames", "audioRequired", "audioReady"],
+              "properties": {
+                "action": { "type": "object" },
+                "frameAt": { "type": "number" },
+                "confirmedAt": { "type": "number" },
+                "elapsedMs": { "type": "number" },
+                "mediaTime": { "type": "number" },
+                "presentedFrames": { "type": "number" },
+                "audioRequired": { "type": "boolean" },
+                "audioReady": { "type": "boolean" }
+              }
+            }
+          }
+        }
+      },
+      "PLAYER.FRAME_ENDPOINT": {
+        "name": "PLAYER:FRAME_ENDPOINT",
+        "summary": "Where the wait for the picture of an action is.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "PLAYER:FRAME_ENDPOINT" },
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["action", "at", "state", "forecast", "observed", "forecastRevision"],
+              "properties": {
+                "action": { "type": ["object", "null"] },
+                "at": { "type": "number" },
+                "state": { "type": "string" },
+                "forecast": { "type": ["object", "null"] },
+                "observed": { "type": ["object", "null"] },
+                "forecastRevision": { "$ref": "#/components/schemas/whole" },
+                "report": { "type": "object" }
+              }
+            }
+          }
+        }
+      },
+      "PLAYER.FRAME_SAMPLE": {
+        "name": "PLAYER:FRAME_SAMPLE",
+        "summary": "A picture that the element has shown.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "PLAYER:FRAME_SAMPLE" },
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["scope", "at", "mediaTime", "presentedFrames", "paused", "seeking", "audioDecodedBytes"],
+              "properties": {
+                "scope": { "$ref": "#/components/schemas/page.scope" },
+                "at": { "type": "number" },
+                "mediaTime": { "type": "number" },
+                "presentedFrames": { "type": "number" },
+                "paused": { "type": "boolean" },
+                "seeking": { "type": "boolean" },
+                "audioDecodedBytes": { "type": ["number", "null"] }
+              }
+            }
+          }
+        }
+      },
+      "PLAYER.PLAY_PERMISSION": {
+        "name": "PLAYER:PLAY_PERMISSION",
+        "summary": "Whether the browser lets the element play.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "PLAYER:PLAY_PERMISSION" },
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["scope", "at", "state", "reason"],
+              "properties": {
+                "scope": { "$ref": "#/components/schemas/page.scope" },
+                "at": { "type": "number" },
+                "state": { "type": "string" },
+                "reason": { "type": ["string", "null"] }
+              }
+            }
+          }
+        }
+      },
+      "PLAYER.DECLARED_TRACKS": {
+        "name": "PLAYER:DECLARED_TRACKS",
+        "summary": "What the proxy says the output of the session carries.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "PLAYER:DECLARED_TRACKS" },
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["video", "audio"],
+              "properties": { "video": { "type": "boolean" }, "audio": { "type": "boolean" } }
+            }
+          }
+        }
+      },
+      "PLAYER.BUFFER_CEILING": {
+        "name": "PLAYER:BUFFER_CEILING",
+        "summary": "How much the player may hold ahead.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "PLAYER:BUFFER_CEILING" },
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["ceilingSeconds"],
+              "properties": { "ceilingSeconds": { "type": "number" }, "attemptId": { "$ref": "#/components/schemas/whole" } }
+            }
+          }
+        }
+      },
+      "PLAYER.SELECT_MEDIA_FILE": {
+        "name": "PLAYER:SELECT_MEDIA_FILE",
+        "summary": "The viewer has chosen a file.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "PLAYER:SELECT_MEDIA_FILE" },
+            "data": { "type": "object", "additionalProperties": false, "required": ["fileIndex"], "properties": { "fileIndex": { "$ref": "#/components/schemas/whole" } } }
+          }
+        }
+      },
+      "PLAYER.READY": {
+        "name": "PLAYER:READY",
+        "summary": "The player is there.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "PLAYER:READY" },
+            "data": { "type": "object", "additionalProperties": false, "required": ["videoElement"], "properties": { "videoElement": { "type": "object" } } }
+          }
+        }
+      },
+      "PLAYER.REQUEST_READY": {
+        "name": "PLAYER:REQUEST_READY",
+        "summary": "Asks the player to say that it is there.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": { "type": { "const": "PLAYER:REQUEST_READY" }, "data": { "type": "null" } }
+        }
+      },
+      "PLAYER.OPEN_PLAYLIST": {
+        "name": "PLAYER:OPEN_PLAYLIST",
+        "summary": "Open the list of files.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": { "type": { "const": "PLAYER:OPEN_PLAYLIST" }, "data": { "type": "null" } }
+        }
+      },
+      "PLAYER.CLOSE_PLAYLIST": {
+        "name": "PLAYER:CLOSE_PLAYLIST",
+        "summary": "Close the list of files.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": { "type": { "const": "PLAYER:CLOSE_PLAYLIST" }, "data": { "type": "null" } }
+        }
+      },
+      "PLAYER.SET_PANEL": {
+        "name": "PLAYER:SET_PANEL",
+        "summary": "Show one side panel, or none.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "PLAYER:SET_PANEL" },
+            "data": { "type": "object", "additionalProperties": false, "required": ["panel"], "properties": { "panel": { "enum": ["playlist", "chapters", null] } } }
+          }
+        }
+      },
+      "PLAYER.PANEL_CHANGED": {
+        "name": "PLAYER:PANEL_CHANGED",
+        "summary": "The side panel that is shown.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "PLAYER:PANEL_CHANGED" },
+            "data": { "type": "object", "additionalProperties": false, "required": ["panel"], "properties": { "panel": { "enum": ["playlist", "chapters", null] } } }
+          }
+        }
+      },
+      "PLAYER.REQUEST_SEEK": {
+        "name": "PLAYER:REQUEST_SEEK",
+        "summary": "Seek to a position.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "PLAYER:REQUEST_SEEK" },
+            "data": { "type": "object", "additionalProperties": false, "required": ["positionSeconds"], "properties": { "positionSeconds": { "type": "number" } } }
+          }
+        }
+      },
+      "PLAYER.POSITION_CHANGED": {
+        "name": "PLAYER:POSITION_CHANGED",
+        "summary": "The position of the media element. `duration` is NaN while it is not known.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "PLAYER:POSITION_CHANGED" },
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["currentTime", "duration"],
+              "properties": { "currentTime": { "type": "number" }, "duration": { "type": "number" } }
+            }
+          }
+        }
+      },
+      "PLAYER.SET_AUDIO_TRACKS": {
+        "name": "PLAYER:SET_AUDIO_TRACKS",
+        "summary": "The soundtracks of the menu.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "PLAYER:SET_AUDIO_TRACKS" },
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["tracks", "activeIndex"],
+              "properties": { "tracks": { "type": "array", "items": { "type": "object" } }, "activeIndex": { "$ref": "#/components/schemas/whole" } }
+            }
+          }
+        }
+      },
+      "PLAYER.SELECT_AUDIO_TRACK": {
+        "name": "PLAYER:SELECT_AUDIO_TRACK",
+        "summary": "The viewer has chosen a soundtrack.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "PLAYER:SELECT_AUDIO_TRACK" },
+            "data": { "type": "object", "additionalProperties": false, "required": ["trackIndex"], "properties": { "trackIndex": { "$ref": "#/components/schemas/whole" } } }
+          }
+        }
+      },
+      "PLAYER.SET_SUBTITLE_TRACKS": {
+        "name": "PLAYER:SET_SUBTITLE_TRACKS",
+        "summary": "The subtitle tracks of the menu.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "PLAYER:SET_SUBTITLE_TRACKS" },
+            "data": { "type": "object", "additionalProperties": false, "required": ["items"], "properties": { "items": { "type": "array", "items": { "type": "object" } } } }
+          }
+        }
+      },
+      "PLAYER.SELECT_SUBTITLE_TRACK": {
+        "name": "PLAYER:SELECT_SUBTITLE_TRACK",
+        "summary": "The viewer has chosen a subtitle track; an empty key turns them off.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "PLAYER:SELECT_SUBTITLE_TRACK" },
+            "data": { "type": "object", "additionalProperties": false, "required": ["key"], "properties": { "key": { "type": "string" } } }
+          }
+        }
+      },
+      "PLAYER.TOGGLE_SUBTITLES": {
+        "name": "PLAYER:TOGGLE_SUBTITLES",
+        "summary": "Subtitles off if they are on, otherwise on.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": { "type": { "const": "PLAYER:TOGGLE_SUBTITLES" }, "data": { "type": "null" } }
+        }
+      },
+      "PLAYER.SET_SHARE_LINK": {
+        "name": "PLAYER:SET_SHARE_LINK",
+        "summary": "The link to this film and position; empty for none.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "PLAYER:SET_SHARE_LINK" },
+            "data": { "type": "object", "additionalProperties": false, "required": ["url"], "properties": { "url": { "type": "string" } } }
+          }
+        }
+      },
+      "APP.RESET_TO_PICKER": {
+        "name": "APP:RESET_TO_PICKER",
+        "summary": "Go back to the choice of a torrent.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": { "type": { "const": "APP:RESET_TO_PICKER" }, "data": { "type": "null" } }
+        }
+      },
+      "APP.BACK_TO_PLAYLIST": {
+        "name": "APP:BACK_TO_PLAYLIST",
+        "summary": "Go back to the list of files.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": { "type": { "const": "APP:BACK_TO_PLAYLIST" }, "data": { "type": "null" } }
+        }
+      },
+      "APP.RETRY_PLAYBACK": {
+        "name": "APP:RETRY_PLAYBACK",
+        "summary": "Try to play again.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": { "type": { "const": "APP:RETRY_PLAYBACK" }, "data": { "type": "null" } }
+        }
+      },
+      "APP.SIGNAL": {
+        "name": "APP:SIGNAL",
+        "summary": "An event for the state machine of the page, or a question that the page answers by setting `answer`.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "APP:SIGNAL" },
+            "data": {
+              "if": { "type": "object", "required": ["ask"] },
+              "then": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["ask", "answer"],
+                "properties": { "ask": { "const": "APP:PLAY_AWAITS_FORECAST" }, "answer": { "type": "boolean" } }
+              },
+              "else": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["event", "context"],
+                "properties": { "event": { "type": "string" }, "context": { "type": "object" } }
+              }
+            }
+          }
+        }
+      },
+      "session.gone": {
+        "name": "session:gone",
+        "summary": "The proxy has the session of the player no more.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "session:gone" },
+            "data": { "type": "object", "additionalProperties": false, "required": ["sessionId"], "properties": { "sessionId": { "type": "string" } } }
+          }
+        }
+      },
+      "PROXY.MEASURED": {
+        "name": "PROXY:MEASURED",
+        "summary": "Answers of the proxy, as they arrive.",
+        "contentType": "application/json",
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "data"],
+          "properties": {
+            "type": { "const": "PROXY:MEASURED" },
+            "data": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "downloadStats": { "type": ["object", "null"] },
+                "transcodeProgress": { "type": ["object", "null"] },
+                "playbackReadiness": { "type": ["object", "null"] },
+                "bufferLimitSeconds": { "type": ["number", "null"] }
+              }
+            }
+          }
+        }
       }
     },
     "schemas": {
@@ -410,7 +2011,7 @@
           "id": { "$ref": "#/components/schemas/uuid" },
           "source": {
             "type": "string",
-            "pattern": "^/(viewers|proxies|servers)/([A-Za-z0-9_.!~*'()-]|%[0-9A-F]{2})+$",
+            "pattern": "^/(viewers|proxies|servers|threads)/([A-Za-z0-9_.!~*'()-]|%[0-9A-F]{2})+$",
             "description": "The sender; its id is passed through encodeURIComponent."
           },
           "type": { "type": "string" },
@@ -1181,7 +2782,567 @@
           }
         ]
       },
-      "heights": { "type": "array", "maxItems": 64, "items": { "type": "number" }, "description": "The bound is chosen." }
+      "heights": { "type": "array", "maxItems": 64, "items": { "type": "number" }, "description": "The bound is chosen." },
+      "whole": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9007199254740991,
+        "description": "A byte, an index, a length or a count of bytes inside a program. The largest is 2^53 - 1, which also refuses Infinity."
+      },
+      "byteRange": { "type": "array", "description": "First and last byte, both inclusive.", "minItems": 2, "maxItems": 2, "items": { "$ref": "#/components/schemas/whole" } },
+      "capture": {
+        "type": "object",
+        "description": "When and by whom a figure was read, on the clock it names.",
+        "additionalProperties": false,
+        "required": ["owner", "clock", "clockEpoch", "startedAt", "completedAt", "revision", "validity", "unknownReason"],
+        "properties": {
+          "owner": { "type": "string" },
+          "clock": { "type": "string" },
+          "clockEpoch": { "type": "number" },
+          "startedAt": { "type": "number" },
+          "completedAt": { "type": "number" },
+          "revision": { "$ref": "#/components/schemas/whole" },
+          "validity": { "enum": ["valid", "unknown"] },
+          "unknownReason": { "type": ["string", "null"] }
+        }
+      },
+      "thread.add-source": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sourceKey", "sourceType", "source"],
+        "properties": {
+          "sourceKey": { "type": "string" },
+          "sourceType": { "enum": ["magnet", "torrent"] },
+          "source": { "type": "string", "description": "The magnet link, or the bytes of the .torrent file in base64." },
+          "trace": { "type": "boolean" },
+          "actualContexts": { "type": "array", "items": { "type": "object" }, "description": "Contexts of a trace: checked by actual-trace.js." },
+          "traceSource": { "type": "string" },
+          "openingLink": { "type": "string" },
+          "openingContext": { "type": "object", "description": "Checked by actual-trace.js." }
+        }
+      },
+      "thread.trace-demand": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sourceKey"],
+        "properties": {
+          "sourceKey": { "type": "string" },
+          "contexts": { "type": "array", "items": { "type": "object" }, "description": "Checked by actual-trace.js." },
+          "detach": { "type": "boolean" },
+          "traceSource": { "type": "string" },
+          "opening": { "type": "object", "description": "Checked where the trace is read." }
+        }
+      },
+      "thread.file-stats": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sourceKey", "fileIndex"],
+        "properties": {
+          "sourceKey": { "type": "string" },
+          "fileIndex": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 },
+          "forecast": { "type": "boolean", "description": "Whether the arrival forecast is wanted too." }
+        }
+      },
+      "thread.torrent-totals": { "type": "object", "additionalProperties": false, "properties": {} },
+      "thread.held-torrents": { "type": "object", "additionalProperties": false, "properties": {} },
+      "thread.priority-map": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sourceKey", "fileIndex", "zones"],
+        "properties": {
+          "sourceKey": { "type": "string" },
+          "fileIndex": { "$ref": "#/components/schemas/whole" },
+          "zones": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["byteStart", "byteEnd"],
+              "properties": {
+                "byteStart": { "$ref": "#/components/schemas/whole" },
+                "byteEnd": { "$ref": "#/components/schemas/whole" },
+                "priority": { "type": "number" },
+                "urgent": { "type": "boolean" },
+                "behind": { "type": "boolean" },
+                "deferred": { "type": "boolean" },
+                "deadlineAt": { "type": ["number", "null"], "description": "When the bytes are needed, on the wall clock; Infinity for a zone that no instant ends." },
+                "standing": { "type": "boolean" },
+                "downloadOnly": { "type": "boolean" },
+                "requestId": { "type": "string" },
+                "order": { "$ref": "#/components/schemas/whole" }
+              }
+            }
+          },
+          "durationSeconds": { "type": ["number", "null"] },
+          "postedAt": { "type": "number" },
+          "mapWork": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["relatedJob", "relatedJobOwner"],
+            "properties": { "relatedJob": { "type": "string" }, "relatedJobOwner": { "type": "string" } }
+          },
+          "mapDemands": { "type": "array", "items": { "type": "object" }, "description": "Evidence of a trace: checked where it is read." },
+          "observeOnly": { "type": "boolean" }
+        }
+      },
+      "thread.download-rate": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["bytesPerSecond", "because"],
+        "properties": { "bytesPerSecond": { "type": ["number", "null"], "description": "null for no limit." }, "because": { "type": "string" } }
+      },
+      "thread.speculative-hold": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["held", "because"],
+        "properties": { "held": { "type": "boolean" }, "because": { "type": "string" } }
+      },
+      "thread.read-range": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sourceKey", "fileIndex", "start", "end"],
+        "properties": {
+          "sourceKey": { "type": "string" },
+          "fileIndex": { "$ref": "#/components/schemas/whole" },
+          "start": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991, "description": "null for the first byte of the file." },
+          "end": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991, "description": "Inclusive; null for the last byte of the file." }
+        }
+      },
+      "thread.cancel-read": { "type": "object", "additionalProperties": false, "properties": {} },
+      "thread.held-ranges": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sourceKey", "fileIndex"],
+        "properties": { "sourceKey": { "type": "string" }, "fileIndex": { "$ref": "#/components/schemas/whole" } }
+      },
+      "thread.read-held": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sourceKey", "fileIndex", "start", "end"],
+        "properties": {
+          "sourceKey": { "type": "string" },
+          "fileIndex": { "$ref": "#/components/schemas/whole" },
+          "start": { "$ref": "#/components/schemas/whole" },
+          "end": { "$ref": "#/components/schemas/whole", "description": "Inclusive." }
+        }
+      },
+      "thread.read-held-ranges": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sourceKey", "fileIndex", "ranges", "maxBytes"],
+        "properties": {
+          "sourceKey": { "type": "string" },
+          "fileIndex": { "$ref": "#/components/schemas/whole" },
+          "ranges": { "type": "array", "items": { "$ref": "#/components/schemas/byteRange" } },
+          "maxBytes": { "$ref": "#/components/schemas/whole" }
+        }
+      },
+      "thread.acquire-whole-file": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sourceKey", "fileIndex"],
+        "properties": { "sourceKey": { "type": "string" }, "fileIndex": { "$ref": "#/components/schemas/whole" } }
+      },
+      "thread.release-whole-file": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["token"],
+        "properties": { "token": { "$ref": "#/components/schemas/uuid", "description": "The one of the answer that gave the file." } }
+      },
+      "thread.spill-allowance": { "type": "object", "additionalProperties": false, "required": ["bytes"], "properties": { "bytes": { "$ref": "#/components/schemas/whole" } } },
+      "thread.memory-allowance": { "type": "object", "additionalProperties": false, "required": ["bytes"], "properties": { "bytes": { "$ref": "#/components/schemas/whole" } } },
+      "thread.whole-files-allowance": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["bytes"],
+        "properties": { "bytes": { "$ref": "#/components/schemas/whole" } }
+      },
+      "thread.cpu-profile": { "type": "object", "additionalProperties": false, "required": ["seconds"], "properties": { "seconds": { "type": "number" } } },
+      "thread.destroy-all": { "type": "object", "additionalProperties": false, "properties": {} },
+      "thread.fragment-done": { "type": "object", "additionalProperties": false, "properties": {} },
+      "thread.result": { "type": "object", "additionalProperties": false, "required": ["result"], "properties": { "result": true, "openingLink": { "type": "string" } } },
+      "thread.error": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["error"],
+        "properties": {
+          "error": { "type": "string" },
+          "code": { "type": "string" },
+          "isStated": { "const": true, "description": "The text is the proxy's own words for the viewer." },
+          "openingLink": { "type": "string" }
+        }
+      },
+      "thread.fragment": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pieceIndex", "buffer", "offset", "length"],
+        "properties": {
+          "pieceIndex": { "$ref": "#/components/schemas/whole" },
+          "buffer": { "type": "object", "description": "A SharedArrayBuffer, which a schema cannot say; the reader checks it and that the place is inside it." },
+          "offset": { "$ref": "#/components/schemas/whole" },
+          "length": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+        }
+      },
+      "thread.read-end": { "type": "object", "additionalProperties": false, "properties": {} },
+      "thread.log": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["level", "message"],
+        "properties": { "level": { "type": "string" }, "message": { "type": "string" } }
+      },
+      "thread.wait-trace": {
+        "description": "A record of the trace, checked by actual-trace.js, or an observation of a process.",
+        "if": { "type": "object", "required": ["record"] },
+        "then": { "type": "object", "additionalProperties": false, "required": ["record"], "properties": { "record": { "type": "object" } } },
+        "else": {
+          "type": "object",
+          "description": "An observation of a process of the older trace, with the further fields of that process.",
+          "additionalProperties": true,
+          "required": ["version", "clock", "sourceKey", "process", "phase", "at"],
+          "properties": {
+            "version": { "const": 1 },
+            "clock": { "type": "string" },
+            "sourceKey": { "type": "string" },
+            "process": { "type": "string" },
+            "phase": { "type": "string" },
+            "at": { "type": "number" },
+            "record": false
+          }
+        }
+      },
+      "thread.pieces-changed": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sourceKey", "fileIndexes", "reason"],
+        "properties": {
+          "sourceKey": { "type": "string" },
+          "fileIndexes": { "type": "array", "items": { "$ref": "#/components/schemas/whole" } },
+          "reason": { "enum": ["verified", "withdrawn"] },
+          "arrived": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["fileIndex", "start", "end"],
+              "properties": {
+                "fileIndex": { "$ref": "#/components/schemas/whole" },
+                "start": { "$ref": "#/components/schemas/whole" },
+                "end": { "$ref": "#/components/schemas/whole", "description": "Inclusive." }
+              }
+            }
+          }
+        }
+      },
+      "thread.source-forgotten": { "type": "object", "additionalProperties": false, "required": ["sourceKey"], "properties": { "sourceKey": { "type": "string" } } },
+      "thread.file-complete": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sourceKey", "infoHash", "fileIndex", "path", "length", "name"],
+        "properties": {
+          "sourceKey": { "type": "string" },
+          "infoHash": { "type": "string" },
+          "fileIndex": { "$ref": "#/components/schemas/whole" },
+          "path": { "type": "string" },
+          "length": { "$ref": "#/components/schemas/whole" },
+          "name": { "type": "string" }
+        }
+      },
+      "thread.holdings-changed": { "type": "object", "additionalProperties": false, "properties": {} },
+      "thread.result.answers": {
+        "type": "object",
+        "description": "The `result` of thread.result, by the kind of the question it answers.",
+        "properties": {
+          "add-source": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["infoHash", "name", "pieceLength", "files"],
+            "properties": {
+              "infoHash": { "type": "string" },
+              "name": { "type": "string" },
+              "pieceLength": { "$ref": "#/components/schemas/whole" },
+              "files": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["index", "name", "path", "length", "offset"],
+                  "properties": {
+                    "index": { "$ref": "#/components/schemas/whole" },
+                    "name": { "type": "string" },
+                    "path": { "type": "string" },
+                    "length": { "$ref": "#/components/schemas/whole" },
+                    "offset": { "$ref": "#/components/schemas/whole" }
+                  }
+                }
+              }
+            }
+          },
+          "trace-demand": { "const": true },
+          "file-stats": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["sourceCapture"],
+            "properties": {
+              "sourceCapture": { "$ref": "#/components/schemas/capture" },
+              "numPeers": { "type": "number" },
+              "downloadSpeed": { "type": "number" },
+              "uploadSpeed": { "type": "number" },
+              "selectionLimit": { "type": ["object", "null"], "description": "The sums of SelectionLimit.js." },
+              "connectedPeers": { "type": "number" },
+              "deliveringPeers": { "type": "number" },
+              "knownPeers": { "type": ["number", "null"] },
+              "queuedPeers": { "type": ["number", "null"] },
+              "trackerSeeders": { "type": ["number", "null"], "description": "As a tracker says it." },
+              "trackerLeechers": { "type": ["number", "null"] },
+              "trackersAnswered": { "type": "number" },
+              "secondsToFirstPeer": { "type": ["number", "null"] },
+              "secondsWaitingForFirstPeer": { "type": ["number", "null"] },
+              "fileProgress": { "type": ["number", "null"] },
+              "fileDownloaded": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 },
+              "fileLength": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 },
+              "fileOffset": { "$ref": "#/components/schemas/whole" },
+              "pieceLength": { "$ref": "#/components/schemas/whole" },
+              "residence": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["start", "end", "location"],
+                  "properties": {
+                    "start": { "$ref": "#/components/schemas/whole" },
+                    "end": { "$ref": "#/components/schemas/whole", "description": "Exclusive." },
+                    "location": { "type": "string" }
+                  }
+                }
+              },
+              "fileAvailable": { "type": "boolean" },
+              "resumeNeededBytes": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 },
+              "resumeDownloadedBytes": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 },
+              "resumeAnchorByteStart": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 },
+              "headerBytes": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 },
+              "headerDownloadedBytes": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 },
+              "pending": { "const": true, "description": "The source is not ready, and there are no figures." },
+              "downloadForecast": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["measuredAt", "plannedBytes", "global", "ranges", "capture"],
+                "properties": {
+                  "measuredAt": { "type": "number" },
+                  "plannedBytes": { "type": "number" },
+                  "global": { "const": true },
+                  "ranges": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["start", "end", "availableAt"],
+                      "properties": {
+                        "start": { "$ref": "#/components/schemas/whole" },
+                        "end": { "$ref": "#/components/schemas/whole", "description": "Exclusive." },
+                        "availableAt": { "type": ["number", "null"], "description": "null when no date is known." }
+                      }
+                    }
+                  },
+                  "capture": { "$ref": "#/components/schemas/capture" }
+                }
+              },
+              "supply": {
+                "type": ["object", "null"],
+                "additionalProperties": false,
+                "required": ["requiredSpeed", "worstWaitSec", "medianIntervalSec", "samples", "minimumBufferSec"],
+                "properties": {
+                  "requiredSpeed": { "type": "number" },
+                  "worstWaitSec": { "type": "number" },
+                  "medianIntervalSec": { "type": "number" },
+                  "samples": { "$ref": "#/components/schemas/whole" },
+                  "minimumBufferSec": { "type": ["number", "null"] }
+                }
+              },
+              "forecastMs": { "type": "number" }
+            }
+          },
+          "torrent-totals": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["downloaded", "uploaded", "served", "threadCpuSeconds", "readerMs", "readerReads", "loopP99Ms", "loopMaxMs", "selection"],
+            "properties": {
+              "downloaded": { "$ref": "#/components/schemas/whole" },
+              "uploaded": { "$ref": "#/components/schemas/whole" },
+              "served": { "$ref": "#/components/schemas/whole" },
+              "threadCpuSeconds": { "type": "number" },
+              "readerMs": { "type": "number" },
+              "readerReads": { "$ref": "#/components/schemas/whole" },
+              "loopP99Ms": { "type": ["number", "null"] },
+              "loopMaxMs": { "type": ["number", "null"] },
+              "selection": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["ms", "heldBackMs", "freeBytes", "freeMs"],
+                "properties": { "ms": { "type": "number" }, "heldBackMs": { "type": "number" }, "freeBytes": { "type": "number" }, "freeMs": { "type": "number" } }
+              }
+            }
+          },
+          "held-torrents": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["held"],
+            "properties": {
+              "held": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["infoHash", "progress", "bytes", "wholeFiles"],
+                  "properties": {
+                    "infoHash": { "type": "string" },
+                    "progress": { "type": ["number", "null"], "description": "null for files whose torrent is gone." },
+                    "bytes": { "$ref": "#/components/schemas/whole" },
+                    "wholeFiles": { "type": "array", "items": { "$ref": "#/components/schemas/whole" } }
+                  }
+                }
+              }
+            }
+          },
+          "priority-map": {
+            "description": "true for a map that was only observed.",
+            "if": { "type": "boolean" },
+            "then": { "const": true },
+            "else": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["appliedMs", "receivedAt", "repliedAt"],
+              "properties": {
+                "appliedMs": { "type": ["number", "null"], "description": "null when there is no torrent to apply it to." },
+                "receivedAt": { "type": "number" },
+                "repliedAt": { "type": "number" }
+              }
+            }
+          },
+          "download-rate": { "const": true },
+          "speculative-hold": { "const": true },
+          "read-range": { "const": true },
+          "cancel-read": { "const": true },
+          "held-ranges": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["ranges"],
+            "properties": { "ranges": { "type": "array", "items": { "$ref": "#/components/schemas/byteRange" } } }
+          },
+          "read-held": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["bytes"],
+            "properties": { "bytes": { "type": ["object", "null"], "description": "A Uint8Array; null when they are not all held." } }
+          },
+          "read-held-ranges": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["buffers"],
+            "properties": {
+              "buffers": { "type": ["array", "null"], "description": "A Uint8Array for each range; null when they are not all held.", "items": { "type": "object" } }
+            }
+          },
+          "acquire-whole-file": {
+            "type": ["object", "null"],
+            "description": "null when the file is not whole.",
+            "additionalProperties": false,
+            "required": ["token", "path", "length", "name", "heldBytes"],
+            "properties": {
+              "token": { "$ref": "#/components/schemas/uuid" },
+              "path": { "type": "string" },
+              "length": { "$ref": "#/components/schemas/whole" },
+              "name": { "type": "string" },
+              "heldBytes": { "$ref": "#/components/schemas/whole", "description": "What the whole files weigh together." }
+            }
+          },
+          "release-whole-file": { "$ref": "#/components/schemas/whole", "description": "What the whole files weigh together." },
+          "spill-allowance": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "What one store of pieces has on disk.",
+              "required": ["bytes"],
+              "properties": { "name": { "type": "string" }, "bytes": { "$ref": "#/components/schemas/whole" } }
+            }
+          },
+          "memory-allowance": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["held", "wanted"],
+            "properties": { "held": { "$ref": "#/components/schemas/whole" }, "wanted": { "$ref": "#/components/schemas/whole" } }
+          },
+          "whole-files-allowance": { "$ref": "#/components/schemas/whole", "description": "What they weigh together after it." },
+          "cpu-profile": { "type": "string", "description": "The profile as JSON text." },
+          "destroy-all": { "const": true }
+        }
+      },
+      "page.openedFile": {
+        "type": "object",
+        "description": "A .torrent file that is opened: a File, its bytes as a Uint8Array and what the page read in it.",
+        "additionalProperties": false,
+        "required": ["file", "torrentBytes", "meta", "startedAt", "currentTime", "fileIndex"],
+        "properties": {
+          "file": { "type": "object" },
+          "torrentBytes": { "type": "object" },
+          "meta": { "type": "object" },
+          "startedAt": { "type": "number" },
+          "currentTime": { "type": ["number", "null"] },
+          "fileIndex": { "type": ["integer", "null"], "minimum": 0, "maximum": 9007199254740991 }
+        }
+      },
+      "page.scope": {
+        "type": "object",
+        "description": "An action of the viewer that waits for a picture.",
+        "additionalProperties": false,
+        "required": ["id", "revision"],
+        "properties": { "id": { "type": "string" }, "revision": { "$ref": "#/components/schemas/whole" } }
+      },
+      "cache.get": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "now"],
+        "properties": {
+          "key": { "type": "string", "minLength": 1, "description": "The namespace, a bar and the key inside it." },
+          "now": {
+            "type": "number",
+            "minimum": -1.7976931348623157e+308,
+            "maximum": 1.7976931348623157e+308,
+            "description": "Milliseconds on the clock of whoever wrote it. Finite."
+          }
+        }
+      },
+      "cache.set": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "value", "ttlMs", "now"],
+        "properties": {
+          "key": { "type": "string", "minLength": 1, "description": "The namespace, a bar and the key inside it." },
+          "value": { "description": "Any JSON value. The worker refuses one over its entry limit." },
+          "ttlMs": {
+            "type": "number",
+            "minimum": -1.7976931348623157e+308,
+            "maximum": 1.7976931348623157e+308,
+            "description": "How long the value is kept; 0 or less keeps nothing. Finite."
+          },
+          "now": {
+            "type": "number",
+            "minimum": -1.7976931348623157e+308,
+            "maximum": 1.7976931348623157e+308,
+            "description": "Milliseconds on the clock of whoever wrote it. Finite."
+          }
+        }
+      },
+      "cache.close": { "type": "object", "additionalProperties": false, "properties": {} },
+      "cache.result": {
+        "type": "object",
+        "description": "With `error` the request had no effect that counts.",
+        "not": { "required": ["result", "error"] },
+        "additionalProperties": false,
+        "properties": {
+          "result": { "description": "The value of `cache.get`, absent when nothing is held; whether `cache.set` kept the value; true for `cache.close`." },
+          "error": { "$ref": "#/components/schemas/name" }
+        }
+      }
     }
   }
 }

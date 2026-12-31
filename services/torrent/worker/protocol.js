@@ -1,5 +1,6 @@
 /**
- * @file Message protocol between the main thread and the torrent worker.
+ * @file The names of the messages between the main thread and the torrent worker. What each carries, and the form of
+ * each answer, is in `contract/asyncapi.json`, channel `torrentThread`; `contract/inside.js` writes and checks them.
  *
  * **Why the torrent gets its own thread.** Profiling the live proxy during a
  * seek (2026-08-02) found the main thread ~85% busy, and busy with WebTorrent:
@@ -22,10 +23,10 @@
  *
  * The standard transferable stream is the obvious choice and the wrong one: it
  * negotiates every chunk across the boundary and costs 22x this design. Copying
- * is worse still. So the worker transfers ownership of large buffers, and the
- * main thread wraps the arriving buffers in an ordinary `ReadableStream` —
- * standard interface outside, ownership transfer inside. Callers cannot tell
- * the difference; the cost is a tenth of a percent of a segment's playing time.
+ * is worse still. So no body is copied across: a read hands over positions in
+ * memory that both threads have, bytes read for one question go with their
+ * memory (`responder.js`), and the main thread wraps what arrives in an ordinary
+ * `ReadableStream` where a caller wants one. Callers cannot tell the difference.
  *
  * The unit of one message follows from the same measurements: a round trip
  * costs ~100 µs, so 64 KB chunks would spend 13 ms per segment on overhead
@@ -39,24 +40,26 @@
  * the objects.
  */
 
+/** Who sends a message: its `source`. */
+export const MAIN_THREAD = "/threads/main";
+export const TORRENT_THREAD = "/threads/torrent";
+
 /**
- * Commands sent main thread → worker.
+ * Commands sent main thread → worker: the `type` of the event, without the prefix.
  *
  * @readonly
  * @enum {string}
  */
 export const Command = {
   /** Add (or join) a torrent; resolves when metadata is ready. */
-  ADD_SOURCE: "add-source",
-  TRACE_DEMAND: "trace-demand",
-  /** File list and metadata for a source. */
-  LIST_FILES: "list-files",
+  ADD_SOURCE: "thread.add-source",
+  TRACE_DEMAND: "thread.trace-demand",
   /** Live download figures for the progress display. */
-  FILE_STATS: "file-stats",
+  FILE_STATS: "thread.file-stats",
   /** Bytes every torrent here has moved, for pricing the torrent's own cost. */
-  TORRENT_TOTALS: "torrent-totals",
+  TORRENT_TOTALS: "thread.torrent-totals",
   /** Which films this proxy holds right now, for content affinity. */
-  HELD_TORRENTS: "held-torrents",
+  HELD_TORRENTS: "thread.held-torrents",
   /**
    * The priority map for one file: seconds of film against a number.
    *
@@ -66,23 +69,23 @@ export const Command = {
    * declare — fifteen reads declaring fifteen windows on a store that holds
    * sixteen pieces is what tore a film apart on 2026-09-05.
    */
-  PRIORITY_MAP: "priority-map",
+  PRIORITY_MAP: "thread.priority-map",
   /**
    * How fast the torrents may download in all, in bytes per second, or
-   * Infinity for no limit: the share of the processor the encoders leave
+   * null for no limit: the share of the processor the encoders leave
    * (`storage/processor-share.js`, torrent-tv/meta#178).
    */
-  DOWNLOAD_RATE: "download-rate",
+  DOWNLOAD_RATE: "thread.download-rate",
   /**
    * Whether the speculative levels are held back for the processor the
    * encoders need (`download/registry.js` `holdSpeculative`,
    * torrent-tv/meta#180).
    */
-  SPECULATIVE_HOLD: "speculative-hold",
-  /** Read a byte range; the body arrives as CHUNK messages. */
-  READ_RANGE: "read-range",
+  SPECULATIVE_HOLD: "thread.speculative-hold",
+  /** Read a byte range; the body arrives as FRAGMENT messages. */
+  READ_RANGE: "thread.read-range",
   /** Abandon an in-flight READ_RANGE (viewer gone, seek superseded). */
-  CANCEL_READ: "cancel-read",
+  CANCEL_READ: "thread.cancel-read",
   /**
    * The byte ranges of one file the torrent holds WHOLE, so the subtitle walk
    * can decide what it may read without asking the swarm. A list rather than a
@@ -90,7 +93,7 @@ export const Command = {
    * hundreds of round trips for a walk meant to be free when there is nothing
    * new would be the cost of the split, not of the work.
    */
-  HELD_RANGES: "held-ranges",
+  HELD_RANGES: "thread.held-ranges",
 
   /**
    * Bytes of a range the torrent already holds, read from the store and never
@@ -98,12 +101,12 @@ export const Command = {
    * which is right for a viewer waiting on a segment and wrong for a walk that
    * must pull nothing.
    */
-  READ_HELD: "read-held",
+  READ_HELD: "thread.read-held",
   /** Acquire all source pieces of an admitted input before copying its ranges. */
-  READ_HELD_RANGES: "read-held-ranges",
+  READ_HELD_RANGES: "thread.read-held-ranges",
   /** Pin a completed file; only a matching release permits its eviction. */
-  ACQUIRE_WHOLE_FILE: "acquire-whole-file",
-  RELEASE_WHOLE_FILE: "release-whole-file",
+  ACQUIRE_WHOLE_FILE: "thread.acquire-whole-file",
+  RELEASE_WHOLE_FILE: "thread.release-whole-file",
 
   /** Shut the client down, optionally deleting downloaded data. */
   /**
@@ -114,60 +117,53 @@ export const Command = {
    * and a ceiling one of two users sets for itself is not a ceiling. The worker
    * divides its share between the stores it holds.
    */
-  SPILL_ALLOWANCE: "spill-allowance",
-  WHOLE_FILES_ALLOWANCE: "whole-files-allowance",
-  MEMORY_ALLOWANCE: "memory-allowance",
+  SPILL_ALLOWANCE: "thread.spill-allowance",
+  WHOLE_FILES_ALLOWANCE: "thread.whole-files-allowance",
+  MEMORY_ALLOWANCE: "thread.memory-allowance",
   /** Profile this thread's processor for some seconds and answer with the profile as JSON text (opt-in, torrent-tv/meta#178). */
-  CPU_PROFILE: "cpu-profile",
-  DESTROY_ALL: "destroy-all"
+  CPU_PROFILE: "thread.cpu-profile",
+  DESTROY_ALL: "thread.destroy-all"
 };
 
 /**
- * Messages sent worker → main thread.
+ * Messages sent worker → main thread, named the same way.
  *
  * @readonly
  * @enum {string}
  */
 export const Event = {
   /** A command completed; carries its result. */
-  RESULT: "result",
+  RESULT: "thread.result",
   /** A command failed; carries a message (`Error`s do not survive the boundary). */
-  ERROR: "error",
-  /** One piece of a READ_RANGE body; its bytes are transferred, never copied. */
-  CHUNK: "chunk",
+  ERROR: "thread.error",
   /**
    * Where a piece of the body sits in the torrent's shared pool — an offset and
    * a length, no bytes at all. The main thread maps the same memory and reads it
    * in place; see `piece-reader.js` for why this replaces sending the bytes.
    */
-  FRAGMENT: "fragment",
+  FRAGMENT: "thread.fragment",
   /**
-   * The main thread has finished with a FRAGMENT and its pin may be dropped.
-   * Distinct from {@link CHUNK_ACK}, which only reports queue capacity: this one
-   * is a promise that nothing is reading those bytes any more.
+   * The main thread has finished with a FRAGMENT and its pin may be dropped:
+   * a promise that nothing is reading those bytes any more. The one name here
+   * that the main thread says.
    */
-  FRAGMENT_DONE: "fragment-done",
-  /** A READ_RANGE ended; no further CHUNKs bear that request id. */
-  READ_END: "read-end",
-  /** The main thread consumed a chunk — see {@link STREAM_HIGH_WATER_CHUNKS}. */
-  CHUNK_ACK: "chunk-ack",
+  FRAGMENT_DONE: "thread.fragment-done",
+  /** A READ_RANGE ended; no further FRAGMENT names it. */
+  READ_END: "thread.read-end",
   /** A log line, so worker output reaches the same place as everything else. */
-  LOG: "log",
+  LOG: "thread.log",
   /** A structured process observation from the torrent thread. */
-  WAIT_TRACE: "wait-trace",
+  WAIT_TRACE: "thread.wait-trace",
   /**
-   * Pieces of these files have arrived.
+   * Available source bytes changed after verification or withdrawal.
    *
    * ANNOUNCED, not asked: the torrent is the only thing that knows a piece just
    * verified, and what anybody does about it — walk a subtitle track's new
-   * clusters, say — is no business of this thread. It used to walk them itself,
-   * which put the cue reading in the thread that owns the swarm.
+   * clusters, say — is no business of this thread.
    */
-  PIECES_ARRIVED: "pieces-arrived",
-  /** Available source bytes changed after verification or withdrawal. */
-  PIECES_CHANGED: "pieces-changed",
+  PIECES_CHANGED: "thread.pieces-changed",
   /** A resolved source handle closed; retained media readings must be released. */
-  SOURCE_FORGOTTEN: "source-forgotten",
+  SOURCE_FORGOTTEN: "thread.source-forgotten",
 
   /**
    * A file has been downloaded whole and written out as a file.
@@ -176,20 +172,11 @@ export const Event = {
    * for anything: an ordinary read of an ordinary file, with no piece store
    * between them and nothing that can refuse it for want of memory.
    */
-  FILE_COMPLETE: "file-complete",
+  FILE_COMPLETE: "thread.file-complete",
   /**
    * What this proxy holds has changed: a torrent was added or closed, a file
    * was kept whole or let go. Announced by this thread, which owns both; the
    * main thread tells the server, which chooses proxies by what they hold.
    */
-  HOLDINGS_CHANGED: "holdings-changed"
+  HOLDINGS_CHANGED: "thread.holdings-changed"
 };
-
-/**
- * How many chunks may be in flight before the worker waits for an acknowledgement.
- *
- * Unbounded sending would let a fast disk outrun the channel and rebuild, in the
- * message queue, exactly the memory the transfers were saving. Two in flight
- * keeps the pipe full without letting it grow.
- */
-export const STREAM_HIGH_WATER_CHUNKS = 2;

@@ -3,7 +3,7 @@
 
 // contract/asyncapi.json
 var check0 = validate10;
-var pattern0 = new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u"), pattern1 = new RegExp("^/(viewers|proxies|servers)/([A-Za-z0-9_.!~*'()-]|%[0-9A-F]{2})+$", "u");
+var pattern0 = new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u"), pattern1 = new RegExp("^/(viewers|proxies|servers|threads)/([A-Za-z0-9_.!~*'()-]|%[0-9A-F]{2})+$", "u");
 function validate13(data, { instancePath = "", parentData, parentDataProperty, rootData = data } = {}) {
   let vErrors = null, errors = 0;
   if (errors === 0)
@@ -44,7 +44,7 @@ function validate13(data, { instancePath = "", parentData, parentDataProperty, r
                 if (errors === _errs6)
                   if (typeof data2 == "string") {
                     if (!pattern1.test(data2))
-                      return validate13.errors = [{ instancePath: instancePath + "/source", schemaPath: "#/properties/source/pattern", keyword: "pattern", params: { pattern: "^/(viewers|proxies|servers)/([A-Za-z0-9_.!~*'()-]|%[0-9A-F]{2})+$" } }], !1;
+                      return validate13.errors = [{ instancePath: instancePath + "/source", schemaPath: "#/properties/source/pattern", keyword: "pattern", params: { pattern: "^/(viewers|proxies|servers|threads)/([A-Za-z0-9_.!~*'()-]|%[0-9A-F]{2})+$" } }], !1;
                   } else
                     return validate13.errors = [{ instancePath: instancePath + "/source", schemaPath: "#/properties/source/type", keyword: "type", params: { type: "string" } }], !1;
                 var valid0 = _errs6 === errors;

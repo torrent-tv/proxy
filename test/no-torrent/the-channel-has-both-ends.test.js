@@ -76,16 +76,18 @@ test("every command the client sends is answered by the worker", () => {
 
 test("every event the worker posts is received somewhere on the main thread", () => {
   // TWO receivers, and they answer different shapes. `channel.js` matches the
-  // replies to a request by its id — a result, an error, a chunk of a body —
-  // while `client.js` has a `case` for each event that belongs to nobody's
+  // replies to a request by its id — a result, an error — while `client.js` has a `case` for each event that belongs to nobody's
   // request. An event handled by neither is a fact announced into silence.
   const receiving = `${source("client.js")}
 ${source("channel.js")}`;
   const handled = new Set([
     ...[...receiving.matchAll(/case Event\.([A-Z_]+):/g)].map((m) => m[1]),
-    ...[...receiving.matchAll(/message\.type === Event\.([A-Z_]+)/g)].map((m) => m[1])
+    ...[...receiving.matchAll(/\.type (?:===|!==) Event\.([A-Z_]+)/g)].map((m) => m[1])
   ]);
-  const posted = [...source("worker.js").matchAll(/type:\s*Event\.([A-Z_]+)/g)].map((m) => m[1]);
+  const posted = new Set(["worker.js", "responder.js", "channel.js"].flatMap((name) => [...source(name).matchAll(/\b(?:say|fail|writeObject)\(\s*Event\.([A-Z_]+)/g)].map((m) => m[1])));
+  assert.deepEqual([...posted].filter((name) => !handled.has(name)), []);
 
-  assert.deepEqual([...new Set(posted)].filter((name) => !handled.has(name)), []);
+  // FRAGMENT_DONE is the one name of the list that the main thread says.
+  const named = [...source("protocol.js").split("export const Event")[1].matchAll(/^ {2}([A-Z_]+):/gm)].map((m) => m[1]);
+  assert.deepEqual(named.filter((name) => !posted.has(name)), ["FRAGMENT_DONE"], "a kind that nobody sends is not named");
 });

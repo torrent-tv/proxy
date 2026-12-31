@@ -247,6 +247,11 @@ Implementation: `utils/client-log-file.js`, route `routes/api/client-logs/post.j
   the wrong field; `id` for a `*.sync` message whose request id is longer than TinyBase makes it; `duplicate` for an `http.request` with the id of one still open, `frame` for a binary message that
   is no body frame. The type and the path are the other side's text: escaped, at most 64 characters, `-` when
   there is none.
+- `[contract] dropped type=<type> reason=<reason> path=<path> from=<main-thread|torrent-thread>`: a message between the
+  proxy's own threads was refused, and whoever waited for it got an error (`from` is the thread that sent it; the lines
+  with `main-thread` are written by the torrent thread, so they begin with `torrent-worker:`). Only a defect of the proxy writes
+  one. `reason` is `json`, `type`, `source` or `schema`. At most 20 for each side in the life of the process, without a
+  `more=` line.
 - `[contract] dropped more=<n> from=<session|server>`: at the end of a connection that had more than 20
   (`MAX_DROP_LINES`), how many got no line.
 - `[tunnel] state left out films=<n> bytes=<bytes before>`: the fact `state` was longer than its 65 536 bytes

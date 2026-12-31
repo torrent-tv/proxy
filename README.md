@@ -384,7 +384,7 @@ sequenceDiagram
 
 ## Messages
 
-The messages between the page, the server and the proxy are described in `contract/asyncapi.json`, with their checks beside it. That folder is published from this repository as its own npm package, `@torrent-tv/contract`, which the server installs; the proxy carries the same files in its own package.
+The messages between the page, the server and the proxy, and those that stay inside a program (between the threads of the proxy, between the server and its cache worker, and the page's own events), are described in `contract/asyncapi.json`, with their checks beside it. That folder is published from this repository as its own npm package, `@torrent-tv/contract`, which the server installs; the proxy carries the same files in its own package.
 
 ## Notes
 

@@ -4,7 +4,8 @@
     "includes": [
       "**/*.js",
       "!**/node_modules/**",
-      "!contract/validators.js"
+      "!contract/validators.js",
+      "!contract/validators-inside.js"
     ]
   },
   "formatter": {

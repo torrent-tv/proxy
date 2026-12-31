@@ -13,6 +13,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createActualTrace } from "../../contract/actual-trace.js";
 
 // `captured-input.js` registers the seam of `predict` before the forecast's module is loaded, so the forecast and the scene are
 // imported after it, dynamically (see its header).
@@ -1730,4 +1731,158 @@ test("a readiness line of a forecast in which nothing was bounded has no pageFul
   const line = readinessLines(scene).at(-1);
   assert.equal(typeof line.delaySeconds, "number", line.reason);
   assert.equal("pageFull" in line, false);
+});
+
+function readinessTrace() {
+  const records = [];
+  const stream = createActualTrace({ producer: "proxy", incarnation: "test-proxy", emit: row => records.push(row) });
+  return {
+    get rows() { return records.filter(({ event }) => event === "readiness-observation"); },
+    request(request, seekId = SEEK_A) {
+      const action = seekId === SEEK_A ? "seek-first" : "seek-next";
+      return {
+        openingTrace: { stream, now: () => performance.now() },
+        openingContext: { page: "page", action, revision: 1, consumer: "viewer", generation: 1, request },
+        isCurrent: () => true,
+        seekId
+      };
+    }
+  };
+}
+
+test("each pending reply points to the one proxy computation without claiming its own service", { timeout: 5000 }, async t => {
+  const scene = waitingViewerScene(t, { held: true, fixedClock: true });
+  const trace = readinessTrace();
+  const first = scene.ask("viewer", trace.request("first"));
+  await scene.settle();
+  scene.advance(11);
+  const second = await scene.outcome(scene.ask("viewer", trace.request("second")));
+  scene.advance(13);
+  const third = await scene.outcome(scene.ask("viewer", trace.request("third")));
+  scene.gate.release();
+  const answer = await first;
+
+  assert.equal(second.value?.playbackReadiness.reason, "forecast-running");
+  assert.equal(third.value?.playbackReadiness.reason, "forecast-running");
+  assert.equal(scene.forecasts.length, 1);
+  const running = trace.rows.filter(row => row.phase === "running");
+  const completed = trace.rows.filter(row => row.phase === "computed");
+  assert.deepEqual(running.map(row => row.request), ["second", "third"], "both pending replies are represented");
+  assert.equal(completed.length, 1);
+  const [work] = completed;
+  assert.ok(work.result);
+  assert.deepEqual(running.map(row => row.result), [work.result, work.result]);
+  for (const row of running) {
+    assert.equal(row.serviceStart, undefined);
+    assert.equal(row.serviceEnd, undefined);
+    assert.equal(row.delayOrigin, undefined);
+  }
+  assert.equal(work.request, "first");
+  assert.equal(work.delayOrigin, answer.playbackReadiness.delayStatedAtProxyMs);
+  assert.equal(work.serviceEnd - work.serviceStart, 24);
+});
+
+test("a retained readiness reply preserves result identity and the origin of its re-aged delay", { timeout: 5000 }, async t => {
+  const scene = waitingViewerScene(t, { fixedClock: true });
+  const trace = readinessTrace();
+  const first = await scene.ask("viewer", trace.request("initial"));
+  scene.advance(1_000);
+  const second = await scene.ask("viewer", trace.request("again"));
+  scene.advance(1_000);
+  const third = await scene.ask("viewer", trace.request("again-later"));
+
+  assert.ok(second.playbackReadiness.stored);
+  assert.ok(third.playbackReadiness.stored);
+  assert.equal(scene.forecasts.length, 1);
+  assert.deepEqual(trace.rows.map(({ phase, request }) => [phase, request]),
+    [["computed", "initial"], ["retained", "again"], ["retained", "again-later"]]);
+  const [computed, retained, later] = trace.rows;
+  assert.ok(computed.result);
+  assert.equal(retained.result, computed.result);
+  assert.equal(later.result, computed.result);
+  for (const [row, answer] of [[computed, first], [retained, second], [later, third]]) {
+    assert.equal(row.delayOrigin, answer.playbackReadiness.delayStatedAtProxyMs);
+    assert.equal(row.delaySeconds, answer.playbackReadiness.delaySeconds);
+  }
+  assert.equal(retained.delayOrigin - computed.delayOrigin, 1_000);
+});
+
+test("an obsolete reply keeps its old seek scope when the new seek computes", { timeout: 5000 }, async t => {
+  const scene = waitingViewerScene(t, { held: true, fixedClock: true });
+  const trace = readinessTrace();
+  const first = scene.ask("viewer", trace.request("old", SEEK_A));
+  await scene.settle();
+  withSeek(scene.viewer, SEEK_B);
+  const second = scene.ask("viewer", trace.request("new", SEEK_B));
+  await scene.settle();
+  scene.gate.release(0);
+  assert.equal((await first).seekId, SEEK_A);
+  scene.gate.release(1);
+  assert.equal((await second).seekId, SEEK_B);
+
+  assert.deepEqual(trace.rows.map(({ phase, request, seekId, action }) => [phase, request, seekId, action]),
+    [["stale", "old", SEEK_A, "seek-first"], ["computed", "new", SEEK_B, "seek-next"]]);
+  assert.equal(trace.rows[0].delayOrigin, undefined);
+});
+
+test("a nonwaiting viewer's progress records the skipped calculation without adding work", { timeout: 5000 }, async t => {
+  const scene = waitingViewerScene(t, { fixedClock: true });
+  const trace = readinessTrace();
+  t.mock.method(scene.viewer, "forecastNeeded", () => false);
+  const plain = await scene.ask();
+  const observed = await scene.ask("viewer", trace.request("while-playing"));
+
+  assert.deepEqual(observed, plain, "opt-in tracing leaves progress unchanged");
+  assert.equal(scene.forecasts.length, 0);
+  assert.equal(scene.gate.calls.length, 0);
+  assert.deepEqual(trace.rows.map(({ phase, request }) => [phase, request]), [["skipped", "while-playing"]]);
+  assert.equal(trace.rows[0].serviceStart, undefined);
+});
+
+test("a failed readiness calculation records the reply under the request that waited for it", { timeout: 5000 }, async t => {
+  const scene = waitingViewerScene(t, { held: true, fixedClock: true });
+  const trace = readinessTrace();
+  const first = scene.ask("viewer", trace.request("waiting"));
+  await scene.settle();
+  const pending = await scene.ask("viewer", trace.request("poll"));
+  assert.equal(pending.playbackReadiness.reason, "forecast-running");
+  scene.gate.fail();
+  const failed = await first;
+  assert.equal(failed.seekId, SEEK_A);
+  assert.notEqual(failed.playbackReadiness?.ready, true);
+  assert.ok(Number.isFinite(failed.playbackReadiness?.delayStatedAtProxyMs), "the fallback reply still has a delay mark");
+
+  assert.deepEqual(trace.rows.map(({ phase, request, seekId }) => [phase, request, seekId]),
+    [["running", "poll", SEEK_A], ["failed", "waiting", SEEK_A]]);
+  assert.ok(trace.rows[0].result);
+  assert.equal(trace.rows[1].result, trace.rows[0].result);
+  assert.equal(trace.rows[1].delayOrigin, failed.playbackReadiness.delayStatedAtProxyMs);
+});
+
+test("a poll that joined a run is linked to the earlier readiness result it reuses", { timeout: 5000 }, async t => {
+  const scene = waitingViewerScene(t, { fixedClock: true });
+  const trace = readinessTrace();
+  const first = await scene.ask("viewer", trace.request("original"));
+  assert.ok(first.playbackReadiness.delaySeconds > 0);
+  scene.advance(1_000);
+  scene.gate.held = true;
+  const recheck = scene.ask("viewer", trace.request("recheck"));
+  await scene.settle();
+  assert.equal(scene.gate.pending.length, 1, "the recheck is waiting for its statistics");
+  const poll = await scene.outcome(scene.ask("viewer", trace.request("poll")));
+  assert.equal(poll.value?.playbackReadiness.reason, "forecast-running");
+  scene.gate.release();
+  const answer = await recheck;
+  assert.ok(answer.playbackReadiness.stored, "the recheck reused the original result");
+  assert.equal(scene.forecasts.length, 1);
+
+  assert.deepEqual(trace.rows.map(({ phase, request }) => [phase, request]),
+    [["computed", "original"], ["running", "poll"], ["retained", "recheck"]]);
+  const [computed, running, retained] = trace.rows;
+  assert.ok(computed.result);
+  assert.ok(running.result);
+  assert.notEqual(running.result, computed.result);
+  assert.equal(retained.result, computed.result);
+  assert.equal(retained.predecessor, running.result);
+  assert.equal(retained.delayOrigin, answer.playbackReadiness.delayStatedAtProxyMs);
 });

@@ -131,7 +131,7 @@ export class ViewerPlaybackState {
    * @param {Record<string, unknown>} marks - `forecastMarks` of the request's input.
    * @param {number} nowMs - `performance.now()`.
    * @param {unknown} [room] - The request's `input.sourceStorageBytes`: compared with the stock the result stored.
-   * @returns {{ answer: object, ageMs: number, remainingSeconds: number, served: number }
+   * @returns {{ answer: object, ageMs: number, remainingSeconds: number, served: number, resultRun: object }
    *   | { ended: "seek" | "marks" | "wait", mark?: string, served: number, lifeMs: number, said: boolean }
    *   | null} Null when nothing is kept.
    */
@@ -148,7 +148,7 @@ export class ViewerPlaybackState {
     }
     kept.served += 1;
     return { answer: servedFrom(kept, verdict.remainingSeconds, verdict.ageMs), ageMs: verdict.ageMs,
-      remainingSeconds: verdict.remainingSeconds, served: kept.served };
+      remainingSeconds: verdict.remainingSeconds, served: kept.served, resultRun: kept.resultRun };
   }
 
   /**
@@ -169,7 +169,7 @@ export class ViewerPlaybackState {
     if (!ended) return null;
     const record = this.#stateFor(viewer).forecasts.get(output);
     if (keepable(predicted)) {
-      record.kept = { seekId: run.seekId, beganAt: run.beganAt, finishedAt: performance.now(), marks,
+      record.kept = { resultRun: run, seekId: run.seekId, beganAt: run.beganAt, finishedAt: performance.now(), marks,
         predicted, stockBytes: Number.isFinite(stockBytes) ? stockBytes : null, served: 0 };
     } else {
       delete record.kept;

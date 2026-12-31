@@ -8,6 +8,7 @@
 
 import { subtractInclusive } from "../../utils/byte-ranges.js";
 import { escapeLogLine, logger } from "../../utils/logger.js";
+import { observedSubtitlePackets, observedSubtitleRanges, subtitleObservationWriter } from "../../utils/opening-owner.js";
 import { createHash } from "node:crypto";
 import { firstWhere } from "./container/first-where.js";
 import { SubtitleFileContainer } from "./container/SubtitleFileContainer.js";
@@ -71,7 +72,11 @@ export class SubtitleOrchestrator {
     const statement = "subtitle-cues";
     const revision = params.onReadStart?.(statement);
     const requestId = params.requestId;
+    const observation = params.observation ?? params;
+    const observe = subtitleObservationWriter(observation, params.subtitleTrackIndex, params);
+    const stale = () => params.isCurrent?.() === false || observation.isDemandCurrent?.() === false;
     let result;
+    let packetCount;
     try {
       // Taken before the first read: what this read finds of a source forgotten meanwhile is dropped.
       const reading = this.#trackCues.readingOf(params.sourceKey);
@@ -90,6 +95,9 @@ export class SubtitleOrchestrator {
         ? packetResult.value.inputFor({ trackId: track.trackNumber, ...params.packetInterval }) : packetResult;
       if (input.kind !== "result") result = { ...input, requestId };
       else {
+        packetCount = input.packetCount;
+        observe?.({ phase: "list", packets: packetCount, ...observedSubtitleRanges(input.ranges),
+          ...observedSubtitlePackets(input.packets) });
         let state = held.get(track.trackNumber);
         if (!state) held.set(track.trackNumber, state = { track, packets: new Map(), addresses: [] });
         const read = strictReader(params.readRange, params.fileSize);
@@ -111,7 +119,11 @@ export class SubtitleOrchestrator {
             endSeconds: packet.duration > 0 ? packet.pts + packet.duration : null, text };
           pending.push({ identity, cue, address: packet.ranges[0][0] });
         }
-        if (pending.length > 0) this.#noteCueRead(state, params, { startedAt, packets: pending.length, bytes: readBytes });
+        if (pending.length > 0) {
+          const completedAt = performance.now();
+          this.#noteCueRead(state, params, { startedAt, completedAt, packets: pending.length, bytes: readBytes });
+          observe?.({ phase: "read", packets: pending.length, serviceStart: startedAt, serviceEnd: completedAt });
+        }
         // A cue read from the file is a fact about the file, not about where
         // the viewer stood when the read began. A position report moves that
         // stand every 1.5 s, so a read that crossed one used to throw away the
@@ -127,7 +139,13 @@ export class SubtitleOrchestrator {
           }
           state.addresses.sort((first, second) => first - second);
           this.#trackCues.packets(reading, { sourceKey: params.sourceKey, fileIndex: params.fileIndex, name: params.label },
-            track, [...state.packets.values()].sort((first, second) => first.startSeconds - second.startSeconds));
+            track, [...state.packets.values()].sort((first, second) => first.startSeconds - second.startSeconds),
+            observe ? observe : undefined);
+        } else {
+          observe?.({ phase: "unchanged" });
+        }
+        if (obsolete || this.#packetCues.get(file) !== held || observation.isDemandCurrent?.() === false) {
+          observe?.({ phase: "stale" });
         }
         if (obsolete || this.#packetCues.get(file) !== held) {
           return { kind: "terminal", reason: "request-obsolete", requestId };
@@ -145,6 +163,12 @@ export class SubtitleOrchestrator {
           ...(isStated(error) ? { message } : {}) };
       }
     }
+    if (observe && result.kind === "needs-ranges") {
+      observe({ phase: "missing", packets: packetCount, ...observedSubtitleRanges(result.ranges) });
+      if (stale()) observe({ phase: "stale" });
+    }
+    if (observe && result.kind === "terminal") observe({ phase: "failed" });
+    if (observe && result.kind === "needs-source") observe({ phase: "index-pending" });
     await params.onReadResult?.(statement, result, revision);
     return result;
   }
@@ -153,8 +177,7 @@ export class SubtitleOrchestrator {
    * A cue read that read a packet has ended: it is said, and kept with the track's cues as the measurement that prices
    * the next read of the same track. A read during which the clock did not advance measures no rate.
    */
-  #noteCueRead(state, { sourceKey, fileIndex }, { startedAt, packets, bytes }) {
-    const completedAt = performance.now();
+  #noteCueRead(state, { sourceKey, fileIndex }, { startedAt, completedAt, packets, bytes }) {
     const trackIndex = state.track.declaredIndex;
     const elapsedMs = completedAt - startedAt;
     logger.info(`subtitle cues read ${fileIndex}:${trackIndex}: packets=${packets} bytes=${bytes} in ${Number(elapsedMs.toFixed(1))}ms`);

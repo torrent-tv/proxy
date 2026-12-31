@@ -388,7 +388,124 @@ function acceptWorkAttempt(attempts, row) {
   return true;
 }
 
+const OBSERVATION_EVENTS = new Set(["readiness-observation", "subtitle-observation", "frame-observation", "display-observation"]);
+const OBSERVATION_SCOPE = ["page", "action", "revision", "consumer", "seekId", "request"];
+const optional = (record, fields, check) => fields.every(key => record[key] === undefined || check(record[key]));
+
+function validObservationScope(record) {
+  return ownAction(record) && ordinal(record.revision) &&
+    optional(record, ["consumer"], opaque) && seekName(record.seekId) &&
+    optional(record, ["request"], identity);
+}
+
+function validProxyObservation(record) {
+  const { event, phase, serviceStart, serviceEnd, at, request } = record;
+  if (record.producer !== "proxy" || !identity(request)) return false;
+  const noService = serviceStart === undefined && serviceEnd === undefined;
+  const service = number(serviceStart) && number(serviceEnd) && serviceStart <= serviceEnd && serviceEnd <= at;
+  const fields = [...BASE, ...OBSERVATION_SCOPE, "phase", "serviceStart", "serviceEnd"];
+  if (event === "readiness-observation") {
+    const { delayOrigin, delaySeconds, result, subtitle } = record;
+    if (!oneOf(phase, ["computed", "running", "retained", "stale", "skipped", "failed"]) ||
+        !only(record, [...fields, "result", "delayOrigin", "delaySeconds", "ready", "subtitle",
+          "position", "continuity", "reason", "predecessor", "bufferedSeconds", "reserveSeconds", "neededSeconds"]) ||
+        !optional(record, ["ready"], value => typeof value === "boolean") ||
+        !optional(record, ["position", "continuity", "bufferedSeconds", "reserveSeconds", "neededSeconds"], number) ||
+        !optional(record, ["reason", "predecessor"], opaque) ||
+        (record.predecessor !== undefined && (phase !== "retained" || record.predecessor === result)) ||
+        (phase === "skipped" ? result !== undefined : !opaque(result))) return false;
+    if (subtitle !== undefined && (!object(subtitle) || !only(subtitle, ["state", "track", "selection"]) ||
+      !oneOf(subtitle.state, ["off", "unknown", "pending", "ready"]) ||
+      (subtitle.state === "off" ? subtitle.track !== undefined : !ordinal(subtitle.track)) ||
+      !optional(subtitle, ["selection"], opaque))) return false;
+    if (phase === "computed" ? !service : !noService) return false;
+    return oneOf(phase, ["computed", "retained", "failed"])
+      ? (delayOrigin === undefined ? delaySeconds === undefined : number(delayOrigin) && delayOrigin <= at &&
+        (delaySeconds === undefined || number(delaySeconds)))
+      : delayOrigin === undefined && delaySeconds === undefined;
+  }
+  if (event !== "subtitle-observation" ||
+    !oneOf(phase, ["list", "read", "missing", "published", "unchanged", "rejected", "stale", "failed", "index-pending"]) ||
+    !only(record, [...fields, "track", "selection", "packets", "ranges", "cues", "rangeCount", "truncated", "packetIds", "cueRevision"]) ||
+    !ordinal(record.track) || !opaque(record.selection) || !optional(record, ["packets", "cues", "rangeCount", "cueRevision"], ordinal) ||
+    !optional(record, ["truncated"], value => value === true) ||
+    !optional(record, ["ranges"], validOpeningIntervals)) return false;
+  if (phase === "published" && (!(record.cues > 0) || !(record.cueRevision > 0))) return false;
+  if (phase === "list" && (!ordinal(record.packets) || !Array.isArray(record.ranges))) return false;
+  if (phase === "missing" && !record.ranges?.length) return false;
+  if (record.packetIds !== undefined && (!Array.isArray(record.packetIds) ||
+      record.packetIds.length > OPENING_MAX_INTERVALS_PER_RECORD || ![...record.packetIds].every(ordinal) ||
+      new Set(record.packetIds).size !== record.packetIds.length || record.packetIds.length > record.packets)) return false;
+  return phase === "read" ? service && record.packets > 0 : noService;
+}
+
+const displayLabel = value => typeof value === "string" &&
+  /^(?:\d{1,9}\.\d{1,3} seconds|\d{1,9} seconds?|\d{1,9} minutes?(?: \d{1,9} seconds?)?|\d{1,9} hours?(?: \d{1,9} minutes?)?) until playback$|^\d{1,9} s$/.test(value);
+
+function validBrowserObservation(record) {
+  const { event, phase } = record;
+  if (record.producer !== "browser" || record.page !== record.incarnation) return false;
+  const fields = [...BASE, ...OBSERVATION_SCOPE, "phase"];
+  const flags = value => typeof value === "boolean";
+  switch (event) {
+    case "frame-observation":
+      return (phase !== "confirmed" || number(record.frameAt) && number(record.confirmedAt) &&
+          record.frameAt <= record.confirmedAt && number(record.mediaTime) && ordinal(record.presentedFrames)) &&
+        oneOf(phase, ["intent", "report-skipped", "report-scheduled", "report-woken", "report-dispatched",
+        "report-acknowledged", "hold", "permission", "play", "playing", "callback", "candidate", "confirmed", "disposition",
+        "loader-stop", "loader-restart", "seek-command", "media-event"]) &&
+        only(record, [...fields, "startedAt", "targetSeconds", "prepared", "reportRequired", "ranges", "audioRanges",
+          "audioRequirement", "selectedAudioTrack", "frameAt", "confirmedAt", "mediaTime", "presentedFrames",
+          "audioDecodedBytes", "audioBaseline", "audioDelta", "paused", "seeking", "state", "reason", "outcome",
+          "dueAt", "owner", "holds", "dependency", "rangeCount", "audioRangeCount", "videoCovered", "audioCovered"]) &&
+        optional(record, ["startedAt", "frameAt", "confirmedAt"], value => number(value) && value <= record.at) &&
+        optional(record, ["targetSeconds", "mediaTime", "dueAt"], number) &&
+        optional(record, ["presentedFrames", "audioDecodedBytes", "audioBaseline", "audioDelta", "rangeCount", "audioRangeCount"], ordinal) &&
+        optional(record, ["prepared", "reportRequired", "paused", "seeking", "videoCovered", "audioCovered"], flags) &&
+        optional(record, ["audioRequirement", "state", "reason", "outcome", "owner"], opaque) &&
+        optional(record, ["selectedAudioTrack", "dependency"], reference) &&
+        optional(record, ["ranges", "audioRanges"], validObservationRanges) &&
+        optional(record, ["holds"], value => Array.isArray(value) && value.length <= OPENING_MAX_INTERVALS_PER_RECORD &&
+          [...value].every(opaque));
+    case "readiness-observation":
+      return oneOf(phase, ["requested", "received", "evaluated", "scheduled", "woken", "released", "ended"]) &&
+        only(record, [...fields, "gate", "ready", "reason", "delaySeconds", "stored", "requestedAt", "receivedAt",
+          "evaluatedAt", "proxyMs", "transitMs", "statedAgeMinMs", "statedAgeMaxMs", "dueAt", "outcome",
+          ...(phase === "evaluated" ? ["verdict"] : [])]) &&
+        optional(record, ["verdict"], opaque) &&
+        optional(record, ["gate", "reason", "outcome"], opaque) && optional(record, ["ready", "stored"], flags) &&
+        optional(record, ["requestedAt", "receivedAt", "evaluatedAt"], value => number(value) && value <= record.at) &&
+        optional(record, ["delaySeconds", "proxyMs", "transitMs", "statedAgeMinMs", "statedAgeMaxMs", "dueAt"], number);
+    case "subtitle-observation":
+      return oneOf(phase, ["installed", "selection", "veto"]) &&
+        only(record, [...fields, "track", "selection", "fileIndex", "cueCount", "reason", "outcome"]) &&
+        optional(record, ["track", "fileIndex", "cueCount"], ordinal) &&
+        optional(record, ["selection", "reason", "outcome"], opaque);
+    case "display-observation":
+      return (phase !== "rendered" || record.visible === true && displayLabel(record.label) && record.rawSeconds > 0 &&
+          ordinal(record.forecastRevision) && reference(record.overlaySequence) && number(record.deadline) &&
+          typeof record.paintObserved === "boolean") &&
+        oneOf(phase, ["rendered", "cleared", "unshown", "miss"]) &&
+        only(record, [...fields, "forecastRevision", "deadline", "rawSeconds", "label", "visible", "paintObserved",
+          "frameAt", "reason", "overlaySequence"]) &&
+        optional(record, ["forecastRevision"], ordinal) && optional(record, ["overlaySequence"], reference) &&
+        optional(record, ["deadline", "rawSeconds", "frameAt"], number) &&
+        optional(record, ["label"], displayLabel) &&
+        optional(record, ["visible", "paintObserved"], flags) && optional(record, ["reason"], opaque);
+    default:
+      return false;
+  }
+}
+
+function validObservationRanges(value) {
+  return Array.isArray(value) && value.length <= OPENING_MAX_INTERVALS_PER_RECORD &&
+    [...value].every(pair => Array.isArray(pair) && pair.length === 2 && number(pair[0]) &&
+      number(pair[1]) && pair[0] < pair[1]);
+}
+
 function validateVariant(record) {
+  if (OBSERVATION_EVENTS.has(record.event)) return validObservationScope(record) &&
+    (record.producer === "browser" ? validBrowserObservation(record) : validProxyObservation(record));
   if (isDeliveryEvent(record.event)) return validateDeliveryRecord(record);
   if (OPENING_EVENTS.has(record.event)) return validateOpening(record);
   if (record.producer === "relay" && !oneOf(record.event, ["stream", "loss", "discontinuity"])) return false;
@@ -464,7 +581,8 @@ export function validateActualTrace(record) {
     return { reason: "invalid-envelope" };
   }
   if (record.observedAt !== undefined && (!number(record.observedAt) || record.observedAt < record.at ||
-      !(["action", "input"].includes(record.event) && record.phase === "end" && record.endedAt === record.at ||
+      !(record.producer === "browser" && OBSERVATION_EVENTS.has(record.event) ||
+        ["action", "input"].includes(record.event) && record.phase === "end" && record.endedAt === record.at ||
         record.event === "job" && ["start", "begin"].includes(record.phase)))) {
     return { reason: "invalid-capture-time" };
   }
@@ -676,6 +794,7 @@ export function reconstructActualTrace(records) {
       actions.set(id, action);
     }
   }
+  const observations = [];
   const workByOwner = new Map();
   const quantities = [];
   for (const [owner, stream] of streams) {
@@ -686,6 +805,7 @@ export function reconstructActualTrace(records) {
     const terminals = new Set();
     for (const row of ordered) {
       if (row.producer !== ordered[0].producer) continue;
+      if (OBSERVATION_EVENTS.has(row.event) && !disputedSlots.has(key(owner, row.sequence))) observations.push(row);
       if (row.event === "job" && row.phase === "end") terminals.add(row.job);
       if ((!workEvents.has(row.event) && row.event !== "quantity") || row.event === "work-service") continue;
       const id = row.job && key(row.incarnation, row.job);
@@ -831,7 +951,7 @@ export function reconstructActualTrace(records) {
     const input = record.input ?? (record.relation === "input" ? record.value : undefined);
     if (input !== undefined && !actions.has(key(record.page, input))) reasons.add("missing-identity");
     const request = record.request ?? (record.relation === "request" ? record.value : undefined);
-    if (request !== undefined) requestKeys.add(JSON.stringify([record.page, record.action, record.revision, record.seekId, request]));
+    if (request !== undefined && !disputedSlots.has(key(record.incarnation, record.sequence))) requestKeys.add(JSON.stringify([record.page, record.action, record.revision, record.seekId ?? null, request]));
     for (const relation of ["parent","child"]) {
       const related = record[relation] ?? (record.relation === relation ? record.value : undefined);
       if (related !== undefined && !jobs.has(key(record.incarnation, related))) reasons.add("missing-identity");
@@ -887,7 +1007,33 @@ export function reconstructActualTrace(records) {
     if (previous && (record.receiptAt < previous.receiptAt || record.captureEnd < previous.captureEnd)) reasons.add("stale");
     latestClock.set(owner, record);
   }
+  const resultOrigins = new Set();
+  const resolvedRuns = new Set();
+  for (const row of observations) {
+    if (row.event !== "readiness-observation" || row.producer !== "proxy") continue;
+    if (row.phase === "computed" || row.phase === "failed" && row.ready === false &&
+        row.delayOrigin !== undefined && row.delaySeconds > 0) resultOrigins.add(key(row.incarnation, row.result));
+    const completed = row.phase === "retained" ? row.predecessor :
+      ["computed", "failed", "stale"].includes(row.phase) ? row.result : undefined;
+    if (completed) resolvedRuns.add(key(row.incarnation, completed));
+  }
+  for (const row of observations) {
+    const { page, action, revision, seekId, request } = row;
+    if (!actions.get(key(page, action))?.events.some(event => (event.revision ?? 0) === revision &&
+          !disputedSlots.has(key(event.incarnation, event.sequence))) ||
+        request !== undefined && !requestKeys.has(JSON.stringify([page, action, revision, seekId, request]))) {
+      reasons.add("missing-identity");
+    }
+    if (row.event === "readiness-observation" && row.producer === "proxy") {
+      const result = key(row.incarnation, row.result);
+      if (row.phase === "retained" && !resultOrigins.has(result) ||
+          row.phase === "running" && !resolvedRuns.has(result)) reasons.add("missing-readiness-result");
+    }
+    if (row.event === "subtitle-observation" && row.producer === "browser" && row.phase === "installed") {
+      reasons.add("unresolved-subtitle-publication");
+    }
+  }
   if (!streams.size) reasons.add("missing-stream");
-  return { complete: reasons.size === 0, reasons: [...reasons], jobs: [...jobs.values()], actions: [...actions.values()], identities, work, quantities };
+  return { complete: reasons.size === 0, reasons: [...reasons], jobs: [...jobs.values()], actions: [...actions.values()], identities, work, quantities, observations };
 
 }

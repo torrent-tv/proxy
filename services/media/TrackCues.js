@@ -120,11 +120,12 @@ export function createTrackCues({ onChanged, logger }) {
    * @param {"walk" | "packets"} from
    * @param {{ clusters: number, indexed?: number }} [walk] - What the walk has read of the track.
    */
-  function take(reading, file, track, rawCues, from, walk) {
+  function take(reading, file, track, rawCues, from, walk, published) {
     const { sourceKey, fileIndex } = file;
     if (sources.get(sourceKey) !== reading) {
       logger.info(`[material] dropped file=${escaped(sourceKey.slice(0, 8))}:${fileIndex} track=${track.declaredIndex} ` +
         `from=${from} reason=source-forgotten`);
+      published?.({ phase: "rejected" });
       return;
     }
     const key = `${fileIndex}:${track.declaredIndex}`;
@@ -153,9 +154,21 @@ export function createTrackCues({ onChanged, logger }) {
         noteDisagreement(entry, file, track);
       }
     }
-    if (!hasNewLines && !hasMoreClusters) return;
-    onChanged({ sourceKey, fileIndex }, track.declaredIndex, { cues: entry.lines, clusters: entry.clusters,
+    if (!hasNewLines && !hasMoreClusters) {
+      published?.({ phase: "unchanged" });
+      return;
+    }
+    const accepted = onChanged({ sourceKey, fileIndex }, track.declaredIndex, { cues: entry.lines, clusters: entry.clusters,
       indexed: entry.indexed, detectedLanguage: entry.detectedLanguage, from });
+    if (published) {
+      // The material owner knows which writes it accepted. Some injected owners
+      // accept the hand-over as a whole and return no separate store verdict.
+      const observation = accepted ?? (hasNewLines && entry.lines.size
+        ? { phase: "published", cues: entry.lines.size, cueRevision: (entry.cueRevision ?? 0) + 1 }
+        : { phase: "unchanged" });
+      if (observation.cueRevision !== undefined) entry.cueRevision = observation.cueRevision;
+      published(observation);
+    }
   }
 
   return {
@@ -172,8 +185,8 @@ export function createTrackCues({ onChanged, logger }) {
     },
 
     /** All lines the packet read holds of a track. */
-    packets(reading, file, track, rawCues) {
-      take(reading, file, track, rawCues, "packets");
+    packets(reading, file, track, rawCues, published) {
+      take(reading, file, track, rawCues, "packets", undefined, typeof published === "function" ? published : undefined);
     },
 
     /** The source is gone: its lines and their numbers are dropped, and so is what a pass still running hands over. */

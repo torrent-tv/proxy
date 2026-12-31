@@ -8,11 +8,13 @@
  */
 
 import { escapeLogLine } from "../../utils/logger.js";
+import { observedSubtitleRanges, subtitleObservationWriter } from "../../utils/opening-owner.js";
 
 export class PreparationReads {
   #paramsFor;
   #containers;
   #subtitles;
+  #subtitleObservation;
   #fileLengthOf;
   #viewersOf;
   #segmentSeconds;
@@ -41,10 +43,11 @@ export class PreparationReads {
    * @param {{ info: (line: string) => void }} ports.logger
    */
   constructor({ paramsFor, containers, subtitles, fileLengthOf, viewersOf, segmentSeconds, preparationInterval,
-    segmentInputs, nativeMaps, maps, record, planEncodersSoon, logger }) {
+    segmentInputs, nativeMaps, maps, record, planEncodersSoon, logger, subtitleObservation }) {
     this.#paramsFor = paramsFor;
     this.#containers = containers;
     this.#subtitles = subtitles;
+    this.#subtitleObservation = subtitleObservation;
     this.#fileLengthOf = fileLengthOf;
     this.#viewersOf = viewersOf;
     this.#segmentSeconds = segmentSeconds;
@@ -96,9 +99,13 @@ export class PreparationReads {
    * @returns {Promise<object>} The answer the source preparation takes.
    */
   async inspect(work, preparation) {
+    const observation = work.role === "subtitle-embedded" ? this.#subtitleObservation?.(work) : null;
     const params = await this.#paramsFor(work);
     if (!params) return { kind: "needs-source" };
     params.isCurrent = () => preparation.accepts(work);
+    if (work.role === "subtitle-embedded" && work.statement === "subtitle-cues") {
+      params.observation = observation;
+    }
     const originalContainer = work.statement === "packets" ? await this.#containers.containerFor(params) : null;
     const navigation = work.statement === "packets" && work.role !== "subtitle-embedded"
       ? await this.#containers.inspect(params, "source-navigation") : { kind: "result", value: false };
@@ -193,6 +200,15 @@ export class PreparationReads {
       preparation.result(work, result);
       if (["subtitle-file", "subtitle-cues"].includes(statement)) this.#planEncodersSoon();
     };
+    if (work.role === "subtitle-embedded" && work.statement === "packets") {
+      const result = await this.#containers.inspect(params, "packets");
+      if (result.kind === "needs-ranges") {
+        const observe = subtitleObservationWriter(observation, work.trackIndex, work);
+        observe?.({ phase: "index-pending", ...observedSubtitleRanges(result.ranges) });
+        if (!preparation.accepts(work) || observation?.isDemandCurrent?.() === false) observe?.({ phase: "stale" });
+      }
+      return result;
+    }
     return work.statement === "subtitle-file"
       ? this.#subtitles.inspectFile(params) : work.statement === "subtitle-cues"
         ? this.#subtitles.inspectPackets(params) : this.#containers.inspect(params, originalRanges ? "source-ranges" : work.statement);

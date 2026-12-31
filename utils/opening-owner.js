@@ -1,3 +1,5 @@
+import { OPENING_MAX_INTERVALS_PER_RECORD } from "../contract/actual-trace.js";
+
 /** Observation-only primitives for file/read owners; the contract stream validates the records. */
 const MAX_LIVE_OPERATIONS = 128;
 const MAX_LIVE_EDGES = 64;
@@ -11,6 +13,36 @@ export function writeOpening(port, event, fields) {
   } catch {
     // A diagnostic port cannot fail the read or publication it observes.
   }
+}
+
+/** The verified request scope also joins the request's transport clock. */
+export function actionObservation(observation, event) {
+  const port = observation?.openingTrace;
+  const context = observation?.openingContext;
+  if (!port || !context) return null;
+  const { page, action, revision, consumer, request } = context;
+  const seekId = observation.seekId ?? null;
+  return fields => writeOpening(port, event, { page, action, revision, consumer, request, seekId, ...fields });
+}
+
+/** Subtitle byte ranges use exclusive ends in the trace and inclusive ends in the reader. */
+export function observedSubtitleRanges(ranges) {
+  const count = ranges.length;
+  return { ranges: ranges.slice(0, OPENING_MAX_INTERVALS_PER_RECORD).map(([first, last]) => [first, last + 1]),
+    rangeCount: count, ...(count > OPENING_MAX_INTERVALS_PER_RECORD ? { truncated: true } : {}) };
+}
+
+export function subtitleObservationWriter(observation, track, fallback) {
+  const write = actionObservation(observation, "subtitle-observation");
+  if (!write) return null;
+  const selection = openingAlias(observation.openingTrace, observation.selection ?? fallback);
+  return fields => write({ track, selection, ...fields });
+}
+
+export function observedSubtitlePackets(packets) {
+  const length = Math.min(packets.length, OPENING_MAX_INTERVALS_PER_RECORD);
+  if (!packets.ordinalAt) return {};
+  return { packetIds: Array.from({ length }, (_, index) => packets.ordinalAt(index)) };
 }
 
 export function openingPort(sourceKey, explicit, bySource) {

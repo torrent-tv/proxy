@@ -196,8 +196,8 @@ export function waitingViewerScene(t, { speed = 0.5, lookaheadSeconds = 120, mis
     /** Time passes, on the wall clock and on the monotonic one. */
     advance(ms) { clock.offsetMs += ms; },
     /** One progress request, through the manager. */
-    ask(consumerId = "viewer") {
-      return manager.viewerRequests.getSessionProgress(session.id, consumerId);
+    ask(consumerId = "viewer", observation = null) {
+      return manager.viewerRequests.getSessionProgress(session.id, consumerId, null, observation);
     },
     /** One progress request, through the route; resolves to what the route sent, its status and the length of its body in bytes. */
     async route(consumerId = "viewer") {

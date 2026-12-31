@@ -17,6 +17,8 @@ export class PacketExcerpt {
 
   get length() { return this.#last - this.#first + 1; }
 
+  ordinalAt(index) { return index >= 0 && index < this.length ? this.#first + index : undefined; }
+
   at(index) { return index >= 0 && index < this.length ? this.#table.at(this.#first + index) : undefined; }
 
   *[Symbol.iterator]() { for (let index = this.#first; index <= this.#last; index++) yield this.#table.at(index); }

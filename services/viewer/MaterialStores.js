@@ -217,12 +217,13 @@ export function createMaterialStores({ createWriter, log, now, onNamed, maxRecor
         onNamed(entry.file);
       }
       const { writer } = track;
-      let written, left = 0, isTrackChanged = false;
+      let written, left = 0, refused = 0, isTrackChanged = false;
       writer.together(() => {
         written = writeRecords(writer, "cues", "cue", cues, (n, cue, isNew) => {
           const outcome = writeLine(track, n, cue, isNew);
           // `cut` says that the track has more than its store can take.
           if (outcome === "no-room" && isNew) left += 1;
+          if (outcome !== "written") refused += 1;
           return outcome === "written";
         });
         const isCutNow = left > 0 && !track.isCut;
@@ -233,10 +234,14 @@ export function createMaterialStores({ createWriter, log, now, onNamed, maxRecor
         log(`[material] cut file=${labelOf(file)} track=${trackIndex} records=${writer.store.getRowCount("cues")} ` +
           `bytes=${Buffer.byteLength(JSON.stringify(writer.store.getTable("cues")))} left=${left}`);
       });
-      if (!isTrackChanged && written.added + written.changed + written.withdrawn === 0) return;
+      const count = written.added + written.changed + written.withdrawn;
+      if (!isTrackChanged && count === 0) return { phase: refused ? "rejected" : "unchanged" };
       log(`[material] cues file=${labelOf(file)} track=${trackIndex} new=${written.added} changed=${written.changed} ` +
         `withdrawn=${written.withdrawn} records=${writer.store.getRowCount("cues")} clusters=${clusters}/${indexed ?? "-"} ` +
         `from=${from}`);
+      if (count === 0) return { phase: refused ? "rejected" : "unchanged" };
+      track.cueRevision = (track.cueRevision ?? 0) + 1;
+      return { phase: "published", cues: count, cueRevision: track.cueRevision };
     },
 
     /** The source is gone: its stores end, and a connection still in one of its files waits for the next. */

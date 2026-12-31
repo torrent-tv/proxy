@@ -105,6 +105,24 @@ export class SourceWaitTrace {
     return [...actions.values()];
   }
 
+  subtitleObservation({ sourceKey, fileIndex, ownerId, trackIndex }) {
+    const entry = this.current(sourceKey);
+    let match;
+    for (const [key, demand] of entry?.demands ?? []) {
+      const viewer = demand.scope?.viewer;
+      const selection = viewer?.subtitle;
+      if (!demand.opening || viewer?.id !== ownerId || !viewer.isPresent() || selection?.sourceKey !== sourceKey ||
+          selection.fileIndex !== fileIndex || selection.trackIndex !== trackIndex ||
+          (viewer.seek?.id ?? null) !== demand.actual.seekId) continue;
+      match = { key, demand, viewer, selection };
+    }
+    if (!match) return null;
+    const { key, demand, viewer, selection } = match;
+    return { openingTrace: this.openingTrace, openingContext: demand.opening, seekId: demand.actual.seekId, selection,
+      isDemandCurrent: () => this.current(sourceKey) === entry && entry.demands.has(key) &&
+        viewer.isPresent() && viewer.subtitle === selection && (viewer.seek?.id ?? null) === demand.actual.seekId };
+  }
+
   current(sourceKey) {
     const entry = this.sources.get(sourceKey);
     if (entry && this.now() - entry.seen > SOURCE_CONTEXT_TTL_MS) {

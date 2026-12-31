@@ -19,7 +19,7 @@ const trackNumberOf = trackIndex => trackIndex + 40;
  * @param {string} [facts.sourceKey]
  * @returns {object}
  */
-export function filmWithSubtitles({ advance, tracks, sourceKey = "torrent:abc" }) {
+export function filmWithSubtitles({ advance, tracks, sourceKey = "torrent:abc", trackCues }) {
   const index = new PacketIndex();
   const declared = Object.keys(tracks).map(Number).map(trackIndex => ({ type: "subtitle", declaredIndex: trackIndex,
     trackNumber: trackNumberOf(trackIndex), codecId: "S_TEXT/UTF8", isTextBased: () => true }));
@@ -31,7 +31,7 @@ export function filmWithSubtitles({ advance, tracks, sourceKey = "torrent:abc" }
   }
   const container = { readTracks: async () => declared, readPacketIndex: async () => index,
     cueTextOf: bytes => bytes.toString("utf8") };
-  const { subtitles } = walkOver({ containerFor: async () => container, forget() {} });
+  const { subtitles } = walkOver({ containerFor: async () => container, forget() {} }, trackCues ? { trackCues } : {});
   // As `PreparationReads` keeps them: how many, where they lie, and their runs.
   const packetsOf = (trackIndex, from, to) => {
     const input = index.inputFor({ trackId: trackNumberOf(trackIndex), from, to });
@@ -40,15 +40,18 @@ export function filmWithSubtitles({ advance, tracks, sourceKey = "torrent:abc" }
   };
   return {
     subtitles,
+    container,
     packetsOf,
     /**
      * Reads the cues of a stretch, each packet taking `msPerPacket`.
      * @returns {Promise<object>} The read's own result.
      */
-    readCues(trackIndex, { from, to, msPerPacket, missingFrom = Number.POSITIVE_INFINITY, fileIndex = 0 }) {
+    readCues(trackIndex, { from, to, msPerPacket, missingFrom = Number.POSITIVE_INFINITY, fileIndex = 0, observation = {}, beforePacket = () => {} }) {
       return subtitles.inspectPackets({ sourceKey, fileIndex, subtitleTrackIndex: trackIndex, fileSize: 100_000_000,
         packetInterval: { from, to, trackIds: [trackNumberOf(trackIndex)] },
+        ...observation,
         readRange: async (first, last) => {
+          beforePacket(first);
           advance(msPerPacket);
           return first >= missingFrom ? null : Buffer.alloc(last - first + 1, "a");
         } });

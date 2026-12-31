@@ -628,6 +628,7 @@ export async function startProxyServer({
   // the one piece per output that was being written when the process died.
   startPlayback({ outputParts, downloadMaps, preparation: () => sourcePreparation, onStateChanged, logger });
   const preparationReads = new PreparationReads({
+    subtitleObservation: work => waitTrace.subtitleObservation(work),
     paramsFor: request => mediaParams.paramsFor(request),
     containers: containerOrchestrator,
     subtitles: subtitleWalk.subtitles,

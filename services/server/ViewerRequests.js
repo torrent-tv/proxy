@@ -8,7 +8,7 @@
  */
 
 import { copyRemainingMs } from "../../utils/copy-remaining.js";
-import { openingAlias, openingRead } from "../../utils/opening-owner.js";
+import { actionObservation, openingAlias, openingRead } from "../../utils/opening-owner.js";
 import { megabytesPerSecond } from "../../utils/units.js";
 import { escapeLogLine, logger } from "../../utils/logger.js";
 import { deliveryOutcome, deliveryOutput, deliveryRef } from "../../utils/delivery-observation.js";
@@ -315,6 +315,19 @@ function observeOpeningBlocker(observation, session, tracks, state, change) {
     operation?.mark("milestone", { mark: "no-change", reason: change === "replacement" ? "stale-result" : "no-change" });
     operation?.finish("no-change", "no-change");
   }
+}
+
+function readinessReading(verdict, selection) {
+  const subtitle = verdict.subtitles;
+  return {
+    ...(typeof verdict.ready === "boolean" ? { ready: verdict.ready } : {}),
+    ...(Number.isFinite(verdict.delayStatedAtProxyMs) ? {
+      delayOrigin: verdict.delayStatedAtProxyMs,
+      ...(Number.isFinite(verdict.delaySeconds) ? { delaySeconds: verdict.delaySeconds } : {})
+    } : {}),
+    ...(subtitle ? { subtitle: { state: subtitle.ready ? "ready" : subtitle.unknown ? "unknown" : "pending",
+      track: subtitle.trackIndex, ...(selection ? { selection } : {}) } } : { subtitle: { state: "off" } })
+  };
 }
 
 function segmentAddressOf(output, fileName) {
@@ -1054,6 +1067,10 @@ export class ViewerRequests {
         seekId, openingObservation)
       : viewerNotWaiting(this.#subtitleStateOf(session, viewer).term);
     if (!stillOwnsProgress()) return null;
+    if (!waits) {
+      actionObservation(openingObservation, "readiness-observation")?.({ phase: "skipped",
+        reason: "viewer-not-waiting", ...readinessReading(playbackReadiness) });
+    }
     // A wait whose start stock does not fit the room is refused, not answered: the page moves the viewer to
     // another proxy. The proxy does not let the viewer go: the page may find no other proxy and keep waiting
     // here, which needs the viewer's output, its stock reserve and its run state (torrent-tv/meta#539).
@@ -1308,6 +1325,8 @@ export class ViewerRequests {
   async #forecastFor(session, named, consumerId, progress, outputMbps, viewer, stillOwnsProgress, seekId, openingObservation) {
     const state = this.#host.viewerPlaybackState;
     const begun = state.beginForecast(viewer, session, seekId);
+    const observe = actionObservation(openingObservation, "readiness-observation");
+    const resultOf = run => openingAlias(openingObservation.openingTrace, run);
     if (begun.replaced) this.#sayRunDropped(session, consumerId, begun.replaced, "the action changed");
     if (begun.running) {
       if (begun.running.told === 1) {
@@ -1317,11 +1336,18 @@ export class ViewerRequests {
       }
       this.#host.observeWait?.(session.file.sourceKey, "process", { process: "P14", phase: "event",
         sessionId: session.id, consumerId, at: performance.now(), outcome: "forecast-running" });
-      return forecastRunning(this.#subtitleStateOf(session, viewer).term);
+      const reply = forecastRunning(this.#subtitleStateOf(session, viewer).term);
+      observe?.({ phase: "running", result: resultOf(begun.running), reason: "forecast-running", ...readinessReading(reply) });
+      return reply;
     }
     try {
-      return await this.#playbackReadinessFor(session, named, consumerId, progress, outputMbps, viewer,
-        stillOwnsProgress, begun.run, openingObservation);
+      const reply = await this.#playbackReadinessFor(session, named, consumerId, progress, outputMbps, viewer,
+        stillOwnsProgress, begun.run, openingObservation, observe, resultOf);
+      if (!reply) observe?.({ phase: "stale", result: resultOf(begun.run) });
+      return reply;
+    } catch (error) {
+      observe?.({ phase: "failed", result: resultOf(begun.run) });
+      throw error;
     } finally {
       this.#sayRunEnded(session, consumerId, state.endForecast(viewer, session, begun.run));
     }
@@ -1357,7 +1383,7 @@ export class ViewerRequests {
     }
   }
 
-  async #playbackReadinessFor(session, named, consumerId, progress, outputMbps, viewer, stillOwnsProgress, run, openingObservation) {
+  async #playbackReadinessFor(session, named, consumerId, progress, outputMbps, viewer, stillOwnsProgress, run, openingObservation, observe, resultOf) {
     if (!stillOwnsProgress()) return null;
     const waitStartedAt = performance.now();
     const waitFields = { process: "P14", sessionId: session.id, consumerId };
@@ -1418,6 +1444,7 @@ export class ViewerRequests {
     const sourceMeasurements = new Map();
     const sourceForecasts = new Map();
     let primarySourceStats = null;
+    let sourceReadFailed = false;
     const tracks = [];
     // How each track's readings divide by scope, said in the readiness line.
     const readingsByScope = new Map();
@@ -1458,6 +1485,7 @@ export class ViewerRequests {
           stats = await this.#host.getSourceStats?.(output.file.sourceKey, fileIndex,
             { forecast: !sourceForecasts.has(output.file.sourceKey) }) ?? null;
         } catch {
+          sourceReadFailed = true;
           stats = null;
         }
         if (!stillOwnsProgress() || !actionIsCurrent() || this.#host.outputs.get(output.id) !== output) return null;
@@ -1890,6 +1918,21 @@ export class ViewerRequests {
     delete forecast.storageBytes;
     delete forecast.tail;
     waitOutcome = served ? "forecast-kept" : "forecast-ready";
+    if (observe && !served && sourceReadFailed && forecast.ready !== true) {
+      observe({ phase: "failed", result: resultOf(run), reason: "source-read-failed", ...readinessReading(forecast) });
+    } else observe?.({
+      phase: served ? "retained" : "computed",
+      result: resultOf(served ? kept.resultRun : run),
+      ...(served && run.told > 0 ? { predecessor: resultOf(run) } : {}),
+      ...(served ? {} : { serviceStart: waitStartedAt, serviceEnd: performance.now() }),
+      ...readinessReading(forecast, subtitle ? openingAlias(openingObservation.openingTrace, subtitle) : undefined),
+      ...(Number.isFinite(positionSeconds) && positionSeconds >= 0 ? { position: positionSeconds } : {}),
+      ...(Number.isFinite(input.lookaheadSeconds) ? { continuity: input.lookaheadSeconds } : {}),
+      ...(Number.isFinite(forecast.bufferedSeconds) ? { bufferedSeconds: forecast.bufferedSeconds } : {}),
+      ...(Number.isFinite(forecast.reserveSeconds) ? { reserveSeconds: forecast.reserveSeconds } : {}),
+      ...(Number.isFinite(forecast.neededSeconds) ? { neededSeconds: forecast.neededSeconds } : {}),
+      ...(forecast.reason ? { reason: forecast.reason } : {})
+    });
     // THE SUPPORT OF THE COMPLETION (torrent-tv/meta#263) is made beside the answer and is in none. Started last, so
     // nothing of this request changes `input` or `predicted` after the support has taken them.
     if (!served) {

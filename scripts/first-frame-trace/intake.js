@@ -86,7 +86,10 @@ function validateOwner(owner) {
     { field: "owners" });
 }
 
+export const OBSERVATION_EVENTS = new Set(["readiness-observation", "subtitle-observation", "frame-observation", "display-observation"]);
+
 export function contractAdapter(value) {
+  if (value === "0.18.1") return "readiness-observations";
   // Published contract-v0.16.0..0.18.0 share the same actual-trace and delivery-trace source.
   // contract-v0.10.0..0.15.0 differ only by the SessionRetry producer registry entries.
   const match = /^0\.(\d{1,2})\.(\d{1,2})$/.exec(value ?? "");
@@ -214,6 +217,8 @@ function validateTyped(record, source, adapter) {
   const safeSource = { ...source, owner: isOpeningId(incarnation) ? incarnation : null,
     sequence: positive(sequence) ? sequence : null };
   ensure(record.version === 2, { source, field: "version" });
+  // The newer validator is a superset, not the earlier manifest dictionary.
+  ensure(adapter === "readiness-observations" || !OBSERVATION_EVENTS.has(record.event), { source: safeSource, field: "event" });
   ensure(OWNERS[source.role].has(producer), { source, field: "producer" });
   const bytes = Buffer.byteLength(JSON.stringify(record));
   if (bytes > MAX_ACTUAL_TRACE_BYTES) throw new InputError("limit-exceeded", { source: safeSource });

@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.123.3
+
+### Patch Changes
+
+- Check published readiness, subtitle, advancing-frame and display observations on the exact released trace contract without duplicating retained computation or admitting later evidence into earlier cuts.
+
 ## 2.123.2
 
 ### Patch Changes

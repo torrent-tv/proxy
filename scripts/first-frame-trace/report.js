@@ -1,4 +1,4 @@
-import { actionLifecycle, cutMarkers, publication, slot } from "./action.js";
+import { actionLifecycle, currentOccurrenceScope, cutMarkers, publication, slot } from "./action.js";
 import { coverageFor } from "./coverage.js";
 import { admittedEvidence, evidenceIndex, focusedEvidence, markerEvidence } from "./evidence.js";
 import { diagnostic, InputError } from "./intake.js";
@@ -140,7 +140,28 @@ export function checkTrace(input, selectors) {
       // answer) are evidence of an admitted owner, not a local service job.
       const admittedSources = admitted.filter(({ record }) => record.producer !== "browser").map(({ source }) => source)
         .sort((a, b) => exactText(a.owner, b.owner) || a.sequence - b.sequence);
-      const facts = { operations: current.operations, physical: cutGraph.physical, estimate: null, admittedSources,
+      // Project the last still-active render from this browser prefix. A
+      // later evidence change does not recalculate its stated raw seconds;
+      // only clearing/replacement or the display's own deadline ends it.
+      const displays = admitted.filter(({ record }) => record.producer === "browser" && record.event === "display-observation" &&
+        record.page === action.page && record.action === action.action && record.revision === prefix.scope.revision &&
+        record.sequence <= marker.sequence && currentOccurrenceScope(record, prefix.scope));
+      let display = null;
+      for (const entry of displays) {
+        const record = entry.record;
+        if (record.phase === "rendered" || record.phase === "unshown") display = entry;
+        else if (!display || ["overlaySequence", "forecastRevision", "deadline"].every(field => record[field] === display.record[field])) {
+          display = entry;
+        }
+      }
+      const unexpired = display?.record.phase === "rendered" && marker.at < display.record.deadline;
+      const estimate = unexpired ? {
+        value: display.record.rawSeconds, unit: "seconds", reason: null, evidence: [display.source],
+        label: display.record.label, forecastRevision: display.record.forecastRevision,
+        overlaySequence: display.record.overlaySequence, deadline: display.record.deadline, paintObserved: false
+      } : display ? { value: null, unit: "seconds", reason: display.record.phase === "rendered" ? "expired" : display.record.reason ?? display.record.phase,
+        evidence: [display.source] } : null;
+      const facts = { operations: current.operations, physical: cutGraph.physical, estimate, admittedSources,
         coverage: coverageFor(current.operations, cutGraph.physical, marker.kind === "terminal" ? [cutPath] : null, currentInventory), diagnostics };
       const cut = { kind: marker.kind, at: marker.at, sequence: marker.sequence, scope: prefix.scope, facts };
       charge(cut);

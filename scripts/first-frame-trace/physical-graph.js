@@ -195,7 +195,7 @@ export function buildGraph(entries, models, entryModels, genericJobs, openingJob
   const nodes = [];
   for (const entry of entries) {
     const { record, source } = entry;
-    if (!nodeKind(record)) continue;
+    if (!nodeKind(record) && entryModels.get(entryKey(entry))?.kind !== 'observation') continue;
     const id = nodeId(entry);
     nodeEntries.set(id, entry);
     const job = entryModels.get(entryKey(entry));

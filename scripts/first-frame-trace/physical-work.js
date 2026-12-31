@@ -336,7 +336,8 @@ export function projectResources(entries, models, genericJobs, shared, epochs, d
   const envelopes = new Set(entries.filter(({ record }) => record.event === 'work-link' && record.relation === 'envelope')
     .map(({ record }) => genericJobs.get(tuple(record.relatedJobOwner, record.relatedJob))?.id).filter(Boolean));
   for (const model of models.values()) {
-    if (envelopes.has(model.id) || model.kind === 'opening' && model.lifecycle.some(({ record }) => record.role === 'envelope')) continue;
+    // These local elapsed observation brackets are no claim to a shared resource.
+    if (model.kind === 'observation' || envelopes.has(model.id) || model.kind === 'opening' && model.lifecycle.some(({ record }) => record.role === 'envelope')) continue;
     add(model.owner, model.resource, model.intervals.filter(span => span.state === 'executing' || model.kind === 'delivery'), 'spans');
   }
   const claims = group(entries.filter(({ record }) => record.event === 'work-claim'), entry =>

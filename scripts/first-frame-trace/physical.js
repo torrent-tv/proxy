@@ -1,3 +1,4 @@
+import { hasObservationRequest, observationRequestKey, observationRequests } from './evidence.js';
 import { buildGraph } from './physical-graph.js';
 export { MAX_TRAVERSAL } from './physical-graph.js';
 import { projectResources, projectWork } from './physical-work.js';
@@ -190,6 +191,63 @@ function deliveryLifecycle(model, epochs, diagnostics) {
   model.end = rows.findLast(({ record }) => ['end', 'ack', 'discard'].includes(record.phase) || record.endedAt !== undefined) ?? null;
 }
 
+// The two producer-owned #601 brackets report elapsed local service, not
+// work quantities, CPU occupancy or a prediction of another computation.
+// A retained or running result is a reference to a run, never another job.
+function observedServices(entries, epochs, diagnostics) {
+  const requests = observationRequests(entries);
+  const observations = entries.filter(({ record }) => record.producer === 'proxy' &&
+    ['readiness-observation', 'subtitle-observation'].includes(record.event));
+  const ownersByRequest = group(observations, ({ record }) => observationRequestKey(record));
+  const origins = group(observations.filter(({ record }) => record.event === 'readiness-observation' &&
+    ['computed', 'failed', 'stale'].includes(record.phase)), ({ record }) => tuple(record.incarnation, record.result));
+  const responses = group(observations.filter(({ record }) => record.event === 'readiness-observation'),
+    ({ record }) => observationRequestKey(record));
+  const samples = group(observations.filter(({ record }) => record.event === 'readiness-observation' && record.phase === 'computed' ||
+    record.event === 'subtitle-observation' && record.phase === 'read'), ({ record }) => record.event === 'readiness-observation' ?
+    tuple(record.event, record.incarnation, record.result) :
+    tuple(record.event, record.incarnation, observationRequestKey(record), record.consumer, record.selection, record.track,
+      record.serviceStart, record.serviceEnd));
+  const result = [];
+  for (const [id, rows] of samples) {
+    const [entry] = rows;
+    const { record } = entry;
+    const readiness = record.event === 'readiness-observation';
+    const row = readiness ? 'P14' : 'SubCues';
+    const request = observationRequestKey(record);
+    if (!hasObservationRequest(requests, record)) {
+      diagnostics.push(diagnostic('missing-identity', entry, { row, field: 'request' }));
+      continue;
+    }
+    if (new Set(ownersByRequest.get(request).map(({ record }) => record.incarnation)).size !== 1 ||
+      readiness && (origins.get(tuple(record.incarnation, record.result)).length !== 1 || responses.get(request).length !== 1) ||
+      rows.length !== 1) {
+      diagnostics.push(diagnostic('conflicting-duplicate', entry, { row, field: readiness ? 'result' : 'serviceStart' }));
+      continue;
+    }
+    const epoch = epochs.of(entry);
+    const boundary = epochs.boundary(record.incarnation, epoch);
+    if (boundary && record.serviceStart < boundary.at) {
+      diagnostics.push(diagnostic('clock-epoch', entry, { row, field: 'serviceStart', affects: ['measurement', 'integration'] }));
+      continue;
+    }
+    const model = makeModel('observation', record.incarnation, readiness ? record.result : id,
+      readiness ? 'readiness-observed' : 'subtitle-read-observed', id);
+    model.state = 'completed';
+    model.start = entry;
+    model.end = entry;
+    model.scopeWitnesses = [{ ...actionIdentity(record), request: record.request }];
+    model.dependants = model.scopeWitnesses;
+    const evidence = [entry.source];
+    model.intervals = [interval(record.serviceStart, record.serviceEnd, 'executing', [model.id], evidence, { epoch })];
+    model.service = { value: record.serviceEnd - record.serviceStart, unit: 'ms', provenance: 'measured',
+      sampleStart: record.serviceStart, sampleEnd: record.serviceEnd, owner: record.incarnation,
+      resource: model.resource, model: 'effective', evidence };
+    result.push({ model, entry });
+  }
+  return result;
+}
+
 export function buildPhysical(input, opts = {}) {
   const entries = input.filter(({ record }) => record.version === 2).sort(ownerSequence);
   const diagnostics = [];
@@ -287,6 +345,11 @@ export function buildPhysical(input, opts = {}) {
     }
     model.evidence = locators(model.entries.map(entry => entry.source));
   }
+  for (const { model, entry } of observedServices(entries, epochs, diagnostics)) {
+    models.set(model.id, model);
+    attach(model, entry);
+    model.evidence = [entry.source];
+  }
   const shared = projectWork(entries, models, genericJobs, entryModels, epochs, diagnostics);
   const resources = projectResources(entries, models, genericJobs, shared, epochs, diagnostics);
   const graph = buildGraph(entries, models, entryModels, genericJobs, openingJobs, opts, epochs, diagnostics);
@@ -304,8 +367,8 @@ export function buildPhysical(input, opts = {}) {
     const model = values.length === 1 ? values[0] : null;
     if (!model) return { work: null, service: null, reason: values.length ? 'ambiguous-physical-identity' : 'not-measured',
       bounds: { start: emptyBounds(), end: emptyBounds() } };
-    const startAt = model.kind === 'delivery' ? model.intervals[0]?.start : undefined;
-    const endAt = model.kind === 'delivery' ? model.intervals.findLast(span => span.end !== null)?.end : undefined;
+    const startAt = ['delivery', 'observation'].includes(model.kind) ? model.intervals[0]?.start : undefined;
+    const endAt = ['delivery', 'observation'].includes(model.kind) ? model.intervals.findLast(span => span.end !== null)?.end : undefined;
     const start = model.start ? graph.bounds(model.start, startAt) : emptyBounds();
     const end = model.end ? graph.bounds(model.end, endAt) : emptyBounds();
     return { work: model.work, service: model.service, bounds: { start, end }, reason: model.reason };

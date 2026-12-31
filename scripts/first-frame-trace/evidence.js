@@ -16,6 +16,84 @@ const currentScope = (record, scope) => record.scope?.page === scope.page && rec
   coordinates.filter(field => scope[field] !== undefined).every(field => (record.scope[field] ?? null) === (scope[field] ?? null)) &&
   (scope.attempt === undefined || record.attempt === undefined || record.attempt === scope.attempt);
 
+// #601 requests retain this exact captured scope on both wire producers.
+// Consumer is optional in the published schema, but two named consumers
+// must agree. Neither the action's latest seek nor either clock supplies it.
+const observationScope = ["page", "action", "revision", "seekId"];
+export const observationRequestKey = (record, request = record.request) =>
+  tuple(...observationScope.map(field => (record.scope ?? record)[field] ?? null), request);
+const observationConsumer = record => (record.scope ?? record).consumer;
+export const sameObservationScope = (left, right) =>
+  match(left.scope ?? left, right.scope ?? right, observationScope) &&
+  (observationConsumer(left) === undefined || observationConsumer(right) === undefined ||
+    observationConsumer(left) === observationConsumer(right));
+
+export function observationRequests(entries) {
+  const identities = new Map();
+  for (const { record } of entries) {
+    if (record.event !== "identity" || record.producer !== "browser" || record.incarnation !== record.page) continue;
+    const request = record.request ?? (record.relation === "request" ? record.value : undefined);
+    if (request === undefined) continue;
+    const key = observationRequestKey(record, request);
+    const declarations = identities.get(key) ?? [];
+    declarations.push(record);
+    identities.set(key, declarations);
+  }
+  return identities;
+}
+
+export function hasObservationRequest(identities, record) {
+  const declarations = identities.get(observationRequestKey(record)) ?? [];
+  return declarations.length > 0 && declarations.every(identity => sameObservationScope(identity, record)) &&
+    new Set(declarations.map(observationConsumer).filter(value => value !== undefined)).size <= 1;
+}
+
+const proxyReadiness = record => record.producer === "proxy" && record.event === "readiness-observation";
+const proxyObservation = record => proxyReadiness(record) || record.producer === "proxy" && record.event === "subtitle-observation";
+
+// A #601 receipt can witness the one proxy disposition of its immutable
+// request. No inferred request from timing, verdict or matching delay value.
+function readinessBoundaries(browser, index, scope) {
+  const identities = observationRequests(browser);
+  const requested = group(browser.filter(({ record }) => record.event === "readiness-observation" && record.phase === "requested"),
+    ({ record }) => observationRequestKey(record));
+  const received = group(browser.filter(({ record }) => record.event === "readiness-observation" && record.phase === "received"),
+    ({ record }) => observationRequestKey(record));
+  const remote = new Map();
+  for (const [owner, records] of index.owners) {
+    if (owner === scope.page) continue;
+    const observations = records.filter(({ record }) => proxyReadiness(record));
+    for (const { record } of canonical(observations)) {
+      const key = observationRequestKey(record);
+      if (!received.has(key)) continue;
+      const candidates = remote.get(key) ?? [];
+      candidates.push(record);
+      remote.set(key, candidates);
+    }
+  }
+  const result = [];
+  for (const [key, receipts] of received) {
+    const sends = requested.get(key) ?? [];
+    const answers = remote.get(key) ?? [];
+    if (receipts.length !== 1 || sends.length !== 1 || answers.length !== 1) continue;
+    const receipt = receipts[0].record;
+    const send = sends[0].record;
+    const answer = answers[0];
+    if (!sameObservationScope(receipt, scope) || !sameObservationScope(receipt, send) || !sameObservationScope(receipt, answer) ||
+      !hasObservationRequest(identities, receipt) || !hasObservationRequest(identities, answer) ||
+      !identities.get(key)?.some(identity => identity.sequence < send.sequence) || send.sequence >= receipt.sequence || send.requestedAt === undefined || send.requestedAt !== receipt.requestedAt ||
+      receipt.receivedAt === undefined || receipt.receivedAt < send.requestedAt || receipt.receivedAt > publication(receipt) ||
+      (answer.phase === "stale" || answer.phase === "failed" &&
+        !(answer.ready === false && answer.delayOrigin !== undefined && answer.delaySeconds > 0)) ||
+      receipt.outcome !== undefined && receipt.outcome !== "accepted") continue;
+    // Where a response includes a stored flag, it must agree with the
+    // disposition. Absence of the flag is not an implicit false result.
+    if (receipt.stored !== undefined && receipt.stored !== (answer.phase === "retained")) continue;
+    result.push(answer);
+  }
+  return result;
+}
+
 function group(entries, identity) {
   const values = new Map();
   for (const entry of entries) {
@@ -235,6 +313,7 @@ export function admittedEvidence(index, selected, marker, captures) {
     ...(marker.entry?.record.attempt === undefined ? {} : { attempt: marker.entry.record.attempt }) };
 
   const admitted = new Map();
+  const observationWatermarks = new Map();
   const starts = visibleWindowStarts(captures, index, browser);
   const addPrefix = boundary => {
     if (!boundary || boundary.incarnation === selected.page) return [];
@@ -242,6 +321,11 @@ export function admittedEvidence(index, selected, marker, captures) {
     const prefix = provedPrefix(index, boundary, starts);
     const old = admitted.get(boundary.incarnation) ?? [];
     if (prefix.length > old.length) admitted.set(boundary.incarnation, prefix);
+    if (prefix.length && boundary.request !== undefined) {
+      const key = tuple(boundary.incarnation, observationRequestKey(boundary));
+      const previous = observationWatermarks.get(key);
+      if (!previous || previous.sequence < boundary.sequence) observationWatermarks.set(key, boundary);
+    }
     return prefix;
   };
   for (const { prepared, browserSend } of clockBoundaries(browser, index, scope)) {
@@ -250,8 +334,19 @@ export function admittedEvidence(index, selected, marker, captures) {
   }
   for (const { record } of browser) if (currentScope(record, scope)) addPrefix(exactResponse(record, index, starts));
   for (const response of signalReceipts(browser, index, scope)) addPrefix(response);
+  for (const response of readinessBoundaries(browser, index, scope)) addPrefix(response);
+  const identities = observationRequests(browser);
+  const remote = [...admitted.values()].flat().filter(({ record }) => {
+    if (!proxyObservation(record)) return true;
+    // A prefix admitted by a different concurrent request is not a receipt
+    // for the new observation's request. Keep its remote facts out until
+    // the exact request's own response/clock watermark is witnessed.
+    const boundary = observationWatermarks.get(tuple(record.incarnation, observationRequestKey(record)));
+    return boundary && record.sequence <= boundary.sequence && sameObservationScope(record, boundary) &&
+      hasObservationRequest(identities, record);
+  });
   // No global capture or suffix conflict diagnostic is admitted into this view.
-  return { entries: browser.concat([...admitted.values()].flat()), diagnostics: diagnostics.filter(finding => finding.code !== "duplicate-record") };
+  return { entries: browser.concat(remote), diagnostics: diagnostics.filter(finding => finding.code !== "duplicate-record") };
 }
 
 const proofKinds = new Set(["opening-cut", "delivery-cut"]);

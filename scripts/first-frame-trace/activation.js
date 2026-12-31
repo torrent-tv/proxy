@@ -256,6 +256,13 @@ export function activation(row, selected, facts) {
   const excluded = (witness, reason) => ({ applicability: "excluded", due: false, witness, reason });
   const witnessed = (witness, reason) => witness && required(witness, true, reason);
   if (row.mapping.status === "retired") return { applicability: "retired", reason: "retired-requirement" };
+  if (facts.releasedObservations) {
+    const rule = facts.observationAnalysis.rules.get(key);
+    if (rule) return rule;
+    if (["Visibility", "Render"].includes(key) && facts.overlay) return required(facts.overlay, true, "scoped-wait-overlay");
+    if (row.producerIssue === 601) return { applicability: "undecided", due: false,
+      reason: row.mapping.status === "unavailable" ? "released-boundary-unavailable" : "branch-decision-unobserved" };
+  }
   if (key === "A0" && facts.first) return required(facts.first);
   if (key === "A0.0") {
     const witness = facts.parsed ?? facts.source ?? facts.noFile ?? facts.inputBegin ?? facts.first;

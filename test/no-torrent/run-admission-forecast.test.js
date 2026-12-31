@@ -20,6 +20,9 @@ import { admission, AUDIO_KEY, liveRun, OUTPUT_KEY, pollForecast, SESSION_ID } f
 import { MB, TRACK, copied, first, near, run, scene, splitting } from "./support/run-admission-scene.js";
 import { realMemory, sharedClaimOf } from "./support/memory-facts.js";
 import { EncodeInputs } from "../../services/encode/EncodeInputs.js";
+import { qualityStateOf } from "../../services/encode/quality/OutputQualityState.js";
+import { outputOn } from "./helpers/output.js";
+import { outputSpec } from "./helpers/output-spec.js";
 
 // A film of one piece, one second of work, an open of 5 s, the piece's bytes at 2 s.
 test("a cold output opens once: input at 2 s, one 5 s opening, 1 s of work end at 8 s, not 11 s", async t => {
@@ -245,6 +248,12 @@ test("the tail charges one opening per run: 16 MB at a 4 MB bound is 4 runs, 4 x
 
 test("with no stretch bound the tail has one run per piece: 8 x 5 s + 4 s", () => {
   near(predictPlaybackReadiness(tailScene({ stretchBytes: null })).delaySeconds, 44);
+});
+
+// An infinite bound is what the input states where nothing is copied (torrent-tv/meta#574).
+test("the tail of a file whole on disk is one run: 5 s + 4 s", () => {
+  const input = copied({ path: "original-file", copyBytesPerSecond: null, copySplitAt: null, stretchBytes: Number.POSITIVE_INFINITY });
+  near(predictPlaybackReadiness(tailScene({ input })).delaySeconds, 9);
 });
 
 test("a packet tail that begins inside a live run is charged no opening", () => {
@@ -539,6 +548,17 @@ test("background is only other outputs' runs: of [video, other, video, audio, ot
     running: [OUTPUT_KEY, "other", OUTPUT_KEY, AUDIO_KEY, "other"], prices: { other: 0.25 } });
   assert.deepEqual(penaltyCalls, [0, 1, 2, 3, 4, 5, 6], "running set 5 + tracks 2 - 1 others at most");
   assert.deepEqual(readinessOf(lines).background, { outputs: ["other", "other"], costSecondsPerSecond: 0.5 });
+});
+
+// An encoder of another output that was only ever read beside others has no price of its own (torrent-tv/meta#574).
+test("a background output with no price of its own is counted at what its reading beside others gives: 4x is 0.25", async t => {
+  const lines = [];
+  await pollForecast(t, { lines, segments: 1, open: 0, measured: false, projected: 2, running: [OUTPUT_KEY, "other"], prices: { other: null },
+    beforePolls: ({ manager }) => {
+      const other = outputOn(manager, { id: "eeeeeeeeffffffff", key: "other", spec: outputSpec({ cutGrid: "keyframe" }) });
+      qualityStateOf(other).lastSharedSpeed = 4;
+    } });
+  assert.deepEqual(readinessOf(lines).background, { outputs: ["other"], costSecondsPerSecond: 0.25 });
 });
 
 test("a rate measured in the running set the forecast schedules is used as it was measured: 1x, where the cost says 2x", async t => {

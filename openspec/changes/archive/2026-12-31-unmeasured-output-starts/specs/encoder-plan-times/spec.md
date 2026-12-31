@@ -1,0 +1,115 @@
+# encoder-plan-times Specification
+
+## ADDED Requirements
+
+### Requirement: An output whose speed is not known gets one encoder where a viewer waits
+
+Where neither the output nor a run on it has a known speed, the plan SHALL keep exactly one encoder on the output while
+a piece that a viewer waits for is not made: the piece whose stated time comes first. A running encoder whose road
+holds that piece SHALL be kept and none started beside it. Where no running encoder's road holds it, one SHALL be put
+at it and no other SHALL go on. No encoder SHALL be placed where no time is stated for a piece that is not made, or
+where the machine holds no encoder more. A start the pause rule would pause at once SHALL be held. No number SHALL
+stand for the unknown speed. From the moment a run has a speed of its own, or one is stated, the plan SHALL decide by
+that speed.
+
+#### Scenario: Nothing makes the piece a viewer waits for
+- **GIVEN** an output with no known speed, #0..#41 and #60..#70 made, no encoder running and three allowed
+- **WHEN** the plan is made for a viewer at the film's start
+- **THEN** one encoder is started, for #42..#59
+
+#### Scenario: An encoder is already making it
+- **GIVEN** an encoder on #10..#13 that has measured no speed, and #10 waited for
+- **WHEN** the plan is made
+- **THEN** it is kept, and none is started beside it
+
+#### Scenario: The viewer moves
+- **GIVEN** an encoder on #0..#3 that has measured no speed
+- **WHEN** the viewer moves to #50
+- **THEN** one encoder stands at #50 and none at #0
+
+#### Scenario: Nobody waits
+- **GIVEN** an output with no known speed and no time stated for any piece that is not made
+- **WHEN** the plan is made
+- **THEN** no encoder is placed
+
+#### Scenario: The run has measured its speed
+- **GIVEN** an encoder at #1, pieces of 10 s, and #20 due in 60 s
+- **WHEN** the plan is made with the run at 1x, and with the run at 100x
+- **THEN** at 1x one encoder stands at #20; at 100x the encoder at #1 goes on
+
+### Requirement: A film starts on a host that measured no speed
+
+The encoder placed without a known speed SHALL lead to a measured one, whether the film is whole on the proxy's disk
+or read from a copy, so that the start forecast of a viewer who waits is answered.
+
+#### Scenario: A film opened first
+- **GIVEN** a host whose copy speed is null and that has measured no encoding, and a film of 300 pieces of 10 s with a
+  copied or a re-encoded picture, whole on disk or read from a copy
+- **WHEN** a viewer opens it and its encoders have made what the page buffers, 125 s
+- **THEN** the forecast answers `ready: true`
+
+#### Scenario: A film opened again after a restart
+- **GIVEN** a copied picture whose first 200 pieces an earlier process made, and a new process that could not measure
+  its copy speed
+- **WHEN** a viewer opens it from its start with 125 s buffered
+- **THEN** one encoder is started at #200, and the forecast answers `ready: true` once its pieces are made
+
+#### Scenario: A soundtrack
+- **GIVEN** a host whose copy speed is null, and a copied or a re-encoded soundtrack
+- **WHEN** a viewer waits for it
+- **THEN** one encoder is started at its first missing piece and its pieces are made
+
+### Requirement: A film whole on disk is answered from its first run
+
+The first run of a film whole on the proxy's disk goes to the film's end. Once that run has closed two pieces, the start
+forecast of a viewer who waits SHALL be answered from what the run itself measured, also where the host could not
+measure the start of an encoder and where another encoder is at work beside it; it SHALL NOT wait for the run to end.
+Beside another encoder the forecast SHALL NOT promise the film sooner than a run beside another encoder makes it.
+
+#### Scenario: The start of an encoder was not measured
+- **GIVEN** a host that measured neither a speed nor the start of an encoder, and a film of 300 pieces of 10 s with a
+  copied or a re-encoded picture, whole on disk
+- **WHEN** its first run has closed two pieces, at 1 s a piece and at 14 s a piece
+- **THEN** at 1 s the forecast answers `ready: true`; at 14 s it states a wait of at least what the rest of the film needs
+
+#### Scenario: Another encoder at work beside it
+- **GIVEN** the same film, and beside its encoder that of its own soundtrack or of another viewer's film, with each of
+  two encoders 1.5 times slower than one alone
+- **WHEN** the run has closed two pieces, at 9 s a piece for an encoder alone
+- **THEN** the forecast answers `ready: false` with a wait counted at no less than 13.5 s a piece
+
+### Requirement: A film whole on disk is read without a second copy
+
+An encoder SHALL read a file that is whole on the proxy's disk without FFmpeg's `cache:`, and the disk budget SHALL count
+no cache for it. What an encoder reads from a copy SHALL still go through `cache:` where that works on the host, and be
+counted by the bytes the encoder was given. The shares of a disk SHALL NOT add up to more than its free space and what
+the proxy holds on it.
+
+#### Scenario: The film is on disk
+- **GIVEN** a film whole on disk on a host where FFmpeg's cache works
+- **WHEN** an encoder reads it
+- **THEN** its input's address has no `cache:` and 0 bytes are counted for a cache
+
+#### Scenario: The sound is copied from another file
+- **GIVEN** a picture whole on disk and its sound in another file that is not
+- **WHEN** one encoder reads both
+- **THEN** only the sound is read through `cache:`, and only its bytes are counted
+
+#### Scenario: The disk is divided
+- **GIVEN** a film of 20 GB on disk that an encoder reads, 30 GB free and 10 GB of segments
+- **WHEN** the budget is divided
+- **THEN** the shares add up to 60 GB at most
+
+### Requirement: A film fed packet by packet is answered from its first run
+
+A run whose input the proxy writes to it packet by packet SHALL give the output its open as a run that reads an original
+file does. Once the first run of such a film has closed two pieces and is at work, the start forecast of a viewer who
+waits SHALL be answered, also where the host could measure neither a speed nor the start of an encoder and where another
+encoder is at work beside it.
+
+#### Scenario: A film fed packet by packet
+- **GIVEN** a host that measured neither a speed nor the start of an encoder, and a film of 300 pieces of 10 s with a
+  copied or a re-encoded picture, fed to its encoder packet by packet
+- **WHEN** its first run has closed two pieces, alone, beside its soundtrack's encoder or beside another film's
+- **THEN** at 1 s a piece the forecast answers `ready: true`; slower than playback it states a wait of at least what the
+  rest of the film needs, less one piece

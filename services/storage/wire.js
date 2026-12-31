@@ -167,7 +167,8 @@ export function wireMachineBudget({
 
   // FFMPEG'S CACHE OF WHAT A RUN READ from an original file (`cache:`,
   // `encode/source-command.js`): a temporary file where FFmpeg puts its own,
-  // as large as what the run has read and at most what it was admitted. Held
+  // as large as what the run has read and at most what it was admitted of the
+  // files it reads from a copy; a file whole on the disk has none. Held
   // while the run lives and given back by nobody else, so it is required in
   // full and the rest of its disk is divided after it.
   let inputCachesOn = null;

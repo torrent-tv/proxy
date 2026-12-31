@@ -223,8 +223,8 @@ export function planEncoders({
   // second encoder where one served, and the arrivals it was compared on were
   // computed at the slower rate all along.
   //
-  // `Infinity` where nothing has been measured, which is what "no speed" means
-  // and what makes every arrangement equally hopeless rather than equally free.
+  // `Infinity` where nothing has been measured. Nothing is compared then: the
+  // plan is made without arrivals (`planWithoutSpeed`).
   const rateAmong = (howManyEncoders) => rate / contentionPenaltyFor(Math.max(0, howManyEncoders - 1));
   const pieceAt = (at, inForce) => inForce > 0 ? film.between(at, at + 1) / inForce : Number.POSITIVE_INFINITY;
   // What a encoder costs to take away from where it stands and put somewhere else:
@@ -406,6 +406,10 @@ export function planEncoders({
     roads.set(at, road);
     return road;
   };
+
+  if (!(rate > 0)) {
+    return planWithoutSpeed({ film, live, first, last, maxRuns, untilNeeded, stretchAt, roadOfStart, holdStart });
+  }
 
   // ------------------------------------------------------------------ WHERE
   //
@@ -795,7 +799,61 @@ export function planEncoders({
   return [...stops, ...moves, ...startsOrHeld, ...keeps];
 }
 
-
+/**
+ * The plan of an output whose speed nothing has measured: one encoder, at the
+ * piece a viewer waits for whose stated time comes first.
+ *
+ * NO ARRIVAL IS KNOWN HERE, so no two arrangements can be compared: scored, they
+ * are all alike, and the plan placed no encoder and stopped a running one. Only
+ * a run measures the speed, so nothing was made until the proxy was started
+ * again (torrent-tv/meta#574). What is known without a speed is who waits for
+ * what and which piece lies on whose road, and this reads nothing else. A second
+ * encoder is bought by an arrival, so there is none; and no number stands for
+ * the speed. The first reading of the run ends this and the plan compares.
+ *
+ * @param {object} params
+ * @param {ReturnType<typeof filmTableOf>} params.film
+ * @param {LiveRun[]} params.live
+ * @param {number} params.first - The first piece wanted.
+ * @param {number} params.last - The last piece wanted.
+ * @param {number} params.maxRuns
+ * @param {(index: number) => number} params.untilNeeded
+ * @param {(at: number) => number} params.stretchAt - Where the unmade, unclaimed stretch from a piece ends.
+ * @param {(at: number) => number} params.roadOfStart
+ * @param {(at: number) => string | null} params.holdStart
+ * @returns {PlanAction[]}
+ */
+function planWithoutSpeed({ film, live, first, last, maxRuns, untilNeeded, stretchAt, roadOfStart, holdStart }) {
+  let awaited = null;
+  for (let index = Math.max(0, first); index <= last; index += 1) {
+    if (!film.isMade(index) && untilNeeded(index) < (awaited === null ? Number.POSITIVE_INFINITY : untilNeeded(awaited))) {
+      awaited = index;
+    }
+  }
+  const stopAll = (runs, because) => runs.map((run) => ({ type: "stop", run, because }));
+  if (awaited === null) {
+    return stopAll(live, "no viewer waits for a piece that is not made, and no speed is known to plan the rest by");
+  }
+  if (!(maxRuns > 0)) {
+    return stopAll(live, `the machine holds ${maxRuns} encoder(s) on this output`);
+  }
+  // Of several on whose road it lies, the one with the least film before it.
+  const maker = live.filter((run) => Number(run.head) <= awaited && awaited <= roadEndOf(run))
+    .reduce((nearest, run) => nearest === null || Number(run.head) > Number(nearest.head) ? run : nearest, null);
+  if (maker !== null) {
+    return [...stopAll(live.filter((run) => run !== maker), `no speed is known, and one encoder already goes to #${awaited}`),
+      { type: "keep", run: maker, from: Number(maker.head), to: maker.to }];
+  }
+  const place = { from: awaited, to: stretchAt(awaited), road: roadOfStart(awaited) };
+  const because = `#${awaited} is waited for and nobody makes it; no speed is known, so one encoder is placed`;
+  if (live.length > 0) {
+    const [moved, ...others] = live;
+    return [...stopAll(others, `no speed is known, and one encoder is put at #${awaited}`),
+      { type: "move", run: moved, ...place, because }];
+  }
+  const held = holdStart(awaited);
+  return [held ? { type: "hold", ...place, because: held } : { type: "start", ...place, because }];
+}
 
 /**
  * THE OBJECTIVE, as a value that can be compared.
@@ -839,9 +897,8 @@ export function planEncoders({
  * @param {WantedSpan[]} wanted
  * @param {(index: number) => number} untilNeeded
  * @param {number} rate - Seconds of film per second, measured: on startup (or
- *   restored from an earlier start), before any viewer exists, and then by every
- *   run that works. Zero where the startup reading failed: every arrival is then
- *   beyond reckoning.
+ *   restored from an earlier start) and then by every run that works. Known here:
+ *   without one nothing is scored (`planWithoutSpeed`).
  * @param {number} refetchSecPerFilmSecond
  * @param {number} never - What a number nobody reaches counts as (`neverSec` in
  *   `planEncoders`): one figure for every arrangement the plan compares.
@@ -950,7 +1007,7 @@ function latenessOf(encoders, film, wanted, untilNeeded, rate, refetchSecPerFilm
     if (film.isMade(index)) {
       // It exists. Nobody waits for it and nothing is owed — but whoever passes
       // over it makes it a second time, and the swarm fetches its bytes again.
-      if (rate > 0 && encoders.some((encoder) => encoder.at <= index && index <= encoder.through)) {
+      if (encoders.some((encoder) => encoder.at <= index && index <= encoder.through)) {
         remade += film.between(index, index + 1);
       }
       continue;
@@ -986,9 +1043,7 @@ function latenessOf(encoders, film, wanted, untilNeeded, rate, refetchSecPerFilm
       }
     }
     // A piece nobody is working towards arrives never, and nothing arrives later
-    // than never. It is a definition rather than a guard: it also makes the score
-    // total on a host whose startup measured nothing at all, where every arrival
-    // is beyond reckoning and every arrangement is therefore equally hopeless.
+    // than never.
     const when = Number.isFinite(soonest) ? soonest : never;
     const rank = rankAt(index);
     doneAt.set(rank, Math.max(doneAt.get(rank) ?? 0, when));
@@ -1308,8 +1363,6 @@ function withinOf(span) {
  * @param {Set<object>} surviving - Runs that will still be alive, as encoders
  *   already placed at their own heads.
  * @param {number} rate - Seconds of film made per second by one encoder, measured.
- *   Zero when nothing has measured it, and then no arrival time can be computed
- *   and every claimed number is left alone.
  * @param {number} [refetchSecPerFilmSecond]
  * @param {(at: number) => number} [roadOfStart] - How far a start placed at
  *   `at` earlier in the pass reaches (the plan's `roadOfStart`).

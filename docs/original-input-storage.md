@@ -35,8 +35,8 @@ are one code; the start forecast schedules its runs on that ledger
 (torrent-tv/meta#257).
 
 Three sizes have different meanings. `input.bytes` is the complete admitted
-input and still bounds FFmpeg's on-disk `cache:` file. Reservations cover only
-additional memory. Copy-rate readings use only actually copied bytes and their
+input. FFmpeg's on-disk `cache:` file is bounded by `input.bytesNotOnDisk`, the
+part of it in files read from a copy. Reservations cover only additional memory. Copy-rate readings use only actually copied bytes and their
 copy time; shared bytes and offset reads from completed files do not inflate
 the rate. The target used by the download map retains its full-input meaning.
 
@@ -46,7 +46,11 @@ and streams requested offsets in bounded portions. The disk budget counts the
 whole file once as required while any lease exists, and eviction skips it.
 Closing a run leaves its HTTP reads alive; the last response closes the file
 descriptor, releases the worker lease and reapplies the last disk allowance.
-Full FFmpeg cache accounting is unchanged. An unavailable file releases its
+FFmpeg reads such a file without `cache:` (`input.wholeOnDisk`,
+`services/encode/source-command.js`): its run goes to the end of the film, so the
+cache would become a second copy of it, and the budget counts none. Where a run
+reads one file from the disk and another from a copy, only the second goes
+through the cache (torrent-tv/meta#574). An unavailable file releases its
 lease and uses ordinary source admission instead.
 
 The final `encode input storage of run` line reports full input bytes, copied

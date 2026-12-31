@@ -151,7 +151,12 @@ FFmpeg's `cache:` protocol so that a return to bytes already read is not a new
 request: an OpenDML AVI's open goes from its super index to each standard
 index and back, 390 requests on a two-hour film against 3 through the cache.
 The cache's temporary file holds what the run read, at most what it was
-admitted, and is counted on its disk by the budget. Each response
+admitted, and is counted on its disk by the budget. A file whole on the proxy's
+disk is read without `cache:`: the cache would be a second copy of the film, and
+a repeated request is answered from the file itself (torrent-tv/meta#574). The
+first piece of an AVI of 1.19 GB with 195 indexes came so after 75-120 ms and
+391-392 requests, against 46-75 ms and 197-198 through the cache (developer's
+Mac, 2026-12-31). Each response
 runs to the end of the retained range the read starts in: FFmpeg 6.1 takes a
 shorter answer for the end of the input. Missing positions return
 503 immediately; reading never waits for the torrent. FFmpeg demuxes the original
@@ -187,7 +192,12 @@ stretch at the largest segment, within the plan's bound for the run, such that:
    which is the time from a run's spawn to the name of its first closed piece
    less that piece's encoding at the run's speed and less the time FFmpeg's
    reads waited for the stretch to be copied. Until both are measured a run
-   gets one segment;
+   gets one segment, or two while no speed of the output is known and the second
+   is downloaded: a run measures its speed between two closed segments, and the
+   open is derived from it, so with one segment a run neither would ever be
+   measured (torrent-tv/meta#574). This bound is the copy's. A file whole on the
+   proxy's disk is read there and not copied, so an input of such files alone
+   reaches the plan's bound for the run;
 3. it fits the memory the budget allows. Only one segment is required of the
    budget; a longer stretch is wanted like any other claim. A stretch over the
    allowance or the policy capacity runs as its longest prefix that fits, and

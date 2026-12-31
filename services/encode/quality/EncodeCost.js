@@ -431,29 +431,33 @@ export class EncodeCost {
   /**
    * How fast this machine produces ONE output, in seconds of film per second.
    *
-   * THERE IS ALWAYS AN ANSWER, and that is the point of this method. Every
-   * decision in the encoding layer is made from arrivals — when would this
+   * The decisions of the encoding layer are made from arrivals — when would this
    * encoder reach that piece — and an arrival cannot be computed without a
-   * speed. A speed that is missing is therefore not a smaller answer, it is no
-   * answer at all: the plan then cannot tell a viewer who will be served from
-   * one who will be left waiting, and the moment it happens is the cold start,
-   * which is when the question matters most.
+   * speed. ZERO MEANS THAT NOBODY MEASURED IT, never that it is slow, and it
+   * lasts until a run on this output has measured a speed with no other encoder
+   * at work: the startup readings below are taken once and can fail, and a
+   * reading taken beside another encoder is not a speed alone (`learnFrom`).
+   * Meanwhile the plan goes by the run's own reading where it has one, and
+   * otherwise puts one encoder where a viewer waits (`planWithoutSpeed`), whose
+   * input holds the two pieces a reading needs (`EncodeInputs`); the start
+   * forecast reads the run's readings themselves and `costAtMostOf`
+   * (torrent-tv/meta#574).
    *
    * Three sources, most specific first, and every one of them measured:
    *
-   * 1. what a run on THIS output has been seen doing. It is this machine, this
-   *    material and these settings, so nothing beats it;
+   * 1. what a run on THIS output has been seen doing alone. It is this machine,
+   *    this material and these settings, so nothing beats it;
    * 2. the startup benchmark, for an output whose picture is re-encoded: the
    *    preset readings and the decode model, applied to this output's own pixel
-   *    rate. It exists before any viewer;
-   * 3. the startup copy measurement, for an output whose picture is copied.
-   *    Copying neither decodes nor encodes, so neither of the above describes
-   *    it, and until it was measured this branch had no figure at all.
+   *    rate. It exists before any viewer, unless its measurement failed;
+   * 3. the startup copy measurement, for an output whose picture is copied and
+   *    for a soundtrack. Copying a picture neither decodes nor encodes, so
+   *    neither of the above describes it. `benchmarkCopySpeed` answers null
+   *    where it failed, and is not run again before the proxy is started again.
    *
    * @param {string} address - The output, as the encoding layer names it.
-   * @returns {number} Seconds of film per second. Zero only where the host
-   *   measured nothing at all, which is a broken startup rather than a state to
-   *   plan around.
+   * @returns {number} Seconds of film per second; zero where none of the three
+   *   is known.
    */
   speedForOutput(address) {
     const outputs = this.#outputs.outputsOn(address);
@@ -546,6 +550,27 @@ export class EncodeCost {
       return null;
     }
     return this.#loadOfSession(session);
+  }
+
+  /**
+   * The price of one output for the start forecast: its price
+   * (`loadOfOutput`), and where nothing has priced it the most it can be, from
+   * a picture's reading beside other encoders. That reading holds the others'
+   * work as well, and is used with none of it taken off: alone the encode is
+   * no slower, so the forecast promises no more than was seen
+   * (torrent-tv/meta#574). Only the forecast asks this. In an offer or an
+   * admission the others are charged beside it, and it would refuse heights
+   * the host can hold.
+   *
+   * @param {string} address - The output, as the encoding layer names it.
+   * @returns {number | null} Seconds of work per second of film; null where no run has measured it either.
+   */
+  costAtMostOf(address) {
+    const priced = this.loadOfOutput(address)?.costSec ?? null;
+    if (priced !== null) return priced;
+    const shared = this.#outputs.outputsOn(address).map(session => Number(qualityStateOf(session).lastSharedSpeed))
+      .filter(speed => Number.isFinite(speed) && speed > 0);
+    return shared.length > 0 ? 1 / Math.min(...shared) : null;
   }
 
   /**
@@ -1040,6 +1065,9 @@ export class EncodeCost {
     const running = this.#runningEncoders();
     if (running > 1) {
       if (kind !== "audio") {
+        // No price of its own, so no offer is judged by it. The start forecast
+        // still reads it as the least this encode does (`costAtMostOf`).
+        state.lastSharedSpeed = quietSpeed;
         return;
       }
       const others = this.pricedConcurrentCost(session);

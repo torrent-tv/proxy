@@ -16,6 +16,7 @@ export function qualityStateOf(output) {
       offeredSpeedAtCheapestMode: null,
       lastPredictionRatio: null,
       lastAloneSpeed: undefined,
+      lastSharedSpeed: undefined,
       saidNoVariants: undefined,
       offeredHeightsVersion: undefined,
       offeredHeightsCache: undefined

@@ -339,3 +339,23 @@ test("a soundtrack read alone keeps that speed as its speed alone", async () => 
   await watchItRun(cost, sound, 40);
   assert.equal(qualityStateOf(sound).lastAloneSpeed, 40);
 });
+
+test("an output priced by no reading is priced for the forecast at the most its readings beside others allow", async () => {
+  // Two views of one output, read beside another encoder at 8x and 4x: the dearer of the two, with nothing taken off.
+  const sessions = [];
+  let running = 2;
+  const { cost } = costOn({ runningEncoders: () => running, outputsOn: () => sessions });
+  assert.equal(cost.costAtMostOf("output"), null, "nothing was read");
+  for (const speed of [8, 4]) {
+    const session = sessionProducing({ transcodeVideo: false });
+    sessions.push(session);
+    await watchItRun(cost, session, speed);
+  }
+  assert.equal(cost.loadOfOutput("output")?.costSec ?? null, null, "no offer or admission is judged by it");
+  assert.equal(cost.costAtMostOf("output"), 0.25);
+  running = 1;
+  const alone = sessionProducing({ transcodeVideo: false });
+  sessions.push(alone);
+  await watchItRun(cost, alone, 10);
+  assert.equal(cost.costAtMostOf("output"), cost.loadOfOutput("output").costSec, "its own price once it has one");
+});

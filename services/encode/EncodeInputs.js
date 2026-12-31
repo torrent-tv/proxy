@@ -77,6 +77,14 @@ export class EncodeInputs {
    * @type {(output: object) => { seconds: number, measured: boolean } | null}
    */
   #openOf;
+  /**
+   * Whether the speed this output is made at is known: measured at startup or
+   * by a run (`EncodeCost.speedForOutput`). While it is not, a stretch holds the
+   * two pieces from which a run measures it.
+   *
+   * @type {(output: object) => boolean}
+   */
+  #speedKnownOf;
   #resolve;
   #read;
   #openWholeFile;
@@ -110,12 +118,13 @@ export class EncodeInputs {
   #matroskaIdOf;
 
   constructor({ resolve, readRanges, openWholeFile = null, heldRanges = null, reviseBudget, changed, failed, capacity = () => null, grantable = () => null, urgent = () => true,
-    rankAt = () => null, demandChanged = () => {}, openOf = () => null, logger, now = Date.now, stretchCopied = () => {},
+    rankAt = () => null, demandChanged = () => {}, openOf = () => null, speedKnownOf = () => true, logger, now = Date.now, stretchCopied = () => {},
     observeWait = null, matroskaIdOf }) {
     this.#matroskaIdOf = matroskaIdOf;
     this.#stretchCopied = stretchCopied;
     this.#observeWait = observeWait;
     this.#openOf = openOf;
+    this.#speedKnownOf = speedKnownOf;
     this.#resolve = resolve;
     this.#read = readRanges;
     this.#openWholeFile = openWholeFile;
@@ -282,8 +291,8 @@ export class EncodeInputs {
    *   pendingMemory: Array<{ from: number, to: number, minimumBytes: number | null }> }}
    *   `copyBytesPerSecond` is the copy service's capacity, `copyResource` the
    *   service the copies are made on; `claimOf` what a run over a stretch would
-   *   claim of memory; `hold` the name of a prepared stretch's memory in the
-   *   ledger (`memoryOf`) and `minimumBytes` the least a request refused for
+   *   claim of memory; `stretchBytes` is infinite where nothing is copied;
+   *   `hold` the name of a prepared stretch's memory in the ledger (`memoryOf`) and `minimumBytes` the least a request refused for
    *   memory could run on.
    */
   admissionOf(output) {
@@ -303,7 +312,8 @@ export class EncodeInputs {
     return { path: terms?.path ?? null, copySplitAt: stretch => this.copySplitAt(output, stretch),
       claimOf: (stretch, sourceBytes) => claimOf(terms, stretch, sourceBytes),
       copyBytesPerSecond: rate === null ? null : rate * 1000, copyResource: COPY_SERVICE,
-      stretchBytes: this.targetInputBytes(output), prepared, pendingMemory };
+      stretchBytes: terms?.path === "original-file" ? Number.POSITIVE_INFINITY : this.targetInputBytes(output),
+      prepared, pendingMemory };
   }
 
   /**
@@ -562,7 +572,8 @@ export class EncodeInputs {
    * recent open. Beyond it the open's share of each piece falls below the
    * copy's, which is the same for every piece; a longer stretch buys less and
    * delays the run's start more. Null until a copy rate is measured and an
-   * open is known, and the run then gets one piece. An output that has not
+   * open is known, and the run then gets one piece, or two while the output's
+   * speed is not known (`#admitStretch`). An output that has not
    * opened yet is sized by the host's startup reading, which is said: at a
    * cold start the second run was one piece too for want of it, and cost
    * another open (6.34 s, torrent-tv/meta#166 run 12).
@@ -825,9 +836,11 @@ export class EncodeInputs {
    * Choose and copy one finite stretch of an original input, starting at the
    * request's `from` and ending at the largest `e <= to` such that every byte
    * of `from … e` is present now, the stretch copies no longer than an open,
-   * and it fits the memory the budget allows. One piece is the least it runs
-   * with; only that least is required of the budget, and only that least being
-   * larger than the policy's whole capacity is terminal.
+   * and it fits the memory the budget allows. Files whole on this proxy's disk
+   * are read there and not copied: they are bounded by neither, and an input of
+   * them alone reaches `to`. One piece is the least it runs with; only that
+   * least is required of the budget, and only that least being larger than the
+   * policy's whole capacity is terminal.
    *
    * @returns {Promise<object | undefined>} Undefined when the request was withdrawn.
    */
@@ -835,6 +848,9 @@ export class EncodeInputs {
     const { output, from } = request;
     const sharing = files.size > 0 || firstSources.every(source => Array.isArray(source.input.commonRanges));
     const inMemory = sources => sources.filter(source => !files.has(source.fileIndex));
+    // What a stretch copies, which is what the open is compared with.
+    const copiedBytes = sources => originalInputBytes(inMemory(sources));
+    const copiesNothing = inMemory(firstSources).length === 0;
     const memoryBytes = sources => sharing ? this.#shared.bytesNeeded(inMemory(sources)) : originalInputBytes(sources);
     // Record existing decisions only: diagnostics must not resolve another
     // interval or ask storage for an additional availability reading.
@@ -860,7 +876,8 @@ export class EncodeInputs {
     };
     const fits = async (end, maxBytes, memory = false) => {
       const stretch = await at(end);
-      const withinLimit = Boolean(stretch) && (memory ? memoryBytes(stretch.sources) <= maxBytes && stretch.bytes <= (target ?? minimum) : stretch.bytes <= maxBytes);
+      const withinLimit = Boolean(stretch) && (memory ? memoryBytes(stretch.sources) <= maxBytes && copiedBytes(stretch.sources) <= (target ?? minimum)
+        : copiedBytes(stretch.sources) <= maxBytes);
       const result = !stretch ? "unresolved" : !withinLimit ? "size"
         : await this.#present(stretch.sources, held, request.timing, files) ? "fits" : "missing-bytes";
       probes.push({ end, limitBytes: maxBytes, bytes: stretch?.bytes ?? null, result,
@@ -907,9 +924,22 @@ export class EncodeInputs {
       return good;
     };
     const sizing = this.#sizingFor(output);
-    const target = sizing?.bytes ?? null;
-    if (sizing && !sizing.openMeasured) request.timing.openApproximate = true;
-    let end = target === null || this.#heldRanges === null ? floor : await longest(target);
+    // THE BOUND IS THE COPY'S, so an input that copies nothing has none. Its
+    // copy rate is never measured either: taken for "not known yet", a film
+    // whole on disk was made one piece a run, each paying an open
+    // (torrent-tv/meta#574).
+    const target = copiesNothing ? Number.POSITIVE_INFINITY : sizing?.bytes ?? null;
+    if (!copiesNothing && sizing && !sizing.openMeasured) request.timing.openApproximate = true;
+    let end = floor;
+    if (copiesNothing) end = request.to > floor && await fits(request.to, target) ? request.to : await longest(target);
+    else if (target !== null && this.#heldRanges !== null) end = await longest(target);
+    // TWO PIECES WHILE THE OUTPUT'S SPEED IS NOT KNOWN: a run measures it between
+    // two closed pieces (`EncodeRun.#measureSpeed`), and the open, which sizes a
+    // stretch, is derived from it. Sized at one piece for want of either, no run
+    // would ever measure them. Only where the second piece is here: the first
+    // is not kept waiting for it.
+    if (end === from && request.to > from && this.#heldRanges !== null && !this.#speedKnownOf(output) &&
+      await fits(from + 1, Number.POSITIVE_INFINITY)) end = from + 1;
     const targetEnd = end;
     if (this.#requests.get(request.key) !== request) return undefined;
     const minimumMemory = () => memoryBytes(stretches.get(floor).sources);
@@ -984,7 +1014,7 @@ export class EncodeInputs {
     if (result.kind === "result") {
       this.#logger?.info(`encode input selection of ${addressOf(output)}: ${JSON.stringify({
         from, requestedTo: request.to, serves, floor, targetEnd, chosenEnd: end,
-        targetBytes: target, minimumBytes: minimum, inputBytes: result.bytes,
+        targetBytes: copiesNothing ? "nothing is copied" : target, minimumBytes: minimum, inputBytes: result.bytes,
         ...(sharing ? { minimumMemoryBytes: reservations.at(-1)?.minimumMemoryBytes ?? null, reservedMemoryBytes: reservations.at(-1)?.bytes ?? null } : {}),
         copyBytesPerMs: sizing?.copyBytesPerMs ?? null, openSeconds: sizing?.openSeconds ?? null,
         openMeasured: sizing?.openMeasured ?? null, reservations, probes

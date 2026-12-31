@@ -309,7 +309,9 @@ which path its runs take: `packets` (nothing is copied), `original-copy` or
   `copy-service-unavailable`, term `header-bytes`. A stretch is the piece
   and the pieces after it whose bytes are held at its admission, within the
   stretch bound (`EncodeInputs.targetInputBytes`) and the memory room left at
-  that admission; with no bound known a run holds one piece.
+  that admission; with no bound known a run holds one piece. On `original-file`
+  nothing is copied and there is no bound (`EncodeInputs.admissionOf` states it
+  as infinite).
 - The suffix charges one such run for each stretch its source bytes need, one
   after another on the track; a packet run has no end and is one run, and so is a
   prepared packets input, which covers every piece from its first. A piece of it
@@ -327,6 +329,16 @@ input's request was refused for memory and states no least it could run on),
 says what its run charged: `run new admitted at 2.00s, header copy 1.00s, open
 5.00s, stretch copy 4.00s`, and the later `encode-run … opened in` and `encode
 input … stretch copied` lines give the measured terms to compare with.
+
+A picture's open is noted when its run first reads a speed between two closed
+pieces, not when the run ends: the first run of a film whole on disk ends with
+the film (torrent-tv/meta#574). A run fed packet by packet notes its open the
+same way: it takes only inputs that are ready, so its time to the first piece
+holds no wait for one. `runStartSecondsOf` answers, in this order: the
+output's measured open; the host's startup reading of spawn to first piece less
+that piece's encoding, where both are known; the time a run took to its first
+piece, the most its open can have been, where the open could not be told from
+that piece's encoding (`run-open.js`); else unknown.
 
 An audio-only output's run opens in the startup of its codec and operation on
 this host (`runStartSecondsOf` in `services/server/wire-outputs.js`, read from
@@ -397,8 +409,11 @@ The processor serves an interval in one of two ways, never both:
    running progresses at `C / (p × (Σc + B))` film seconds per second, with
    `C` the share of the machine encoders get (`ProcessorBudget.leftKnown()`),
    `p` the measured penalty for the other running jobs (`penaltyFor`), `c`
-   each track's price on a quiet machine (`EncodeCost.loadOfOutput`) and `B`
-   the background's price. The background is the running set's runs of
+   each track's price on a quiet machine (`EncodeCost.costAtMostOf`) and `B`
+   the background's price. A picture nobody has priced, read only beside other
+   encoders, is charged that whole reading, with the others' work in it: the
+   most it can cost, so no interval promises more than was seen
+   (torrent-tv/meta#574). The background is the running set's runs of
    outputs that are no forecast track's, as a multiset; a run of a track's
    output is never background. The machine's use is then `C`, never more.
    Where the host's load is not known, `C` is unknown and an intrinsic
@@ -406,7 +421,8 @@ The processor serves an interval in one of two ways, never both:
    effective interval needs no `C`. A
    soundtrack's price learned beside the picture has the penalty of its
    reading taken off, and a reading taken beside another encoder is not kept
-   as a speed alone, so the penalty is not charged twice.
+   as a speed alone, so the penalty is not charged twice, except for that
+   unpriced picture, whose wait is then stated too long and never too short.
 
 Copies on one copy service share its capacity equally. One copy service is
 measured, the reads of the torrent thread (`EncodeInputs.COPY_SERVICE`), and

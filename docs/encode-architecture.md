@@ -736,6 +736,36 @@ doubling ahead of the viewer, one behind — at both one and three runs: the
 encoder is placed once, left alone, and moved exactly once, at the viewer's own
 seek.
 
+## An output whose speed nobody has measured
+
+Everything above compares arrivals, and an arrival needs a speed. The startup
+readings can fail: `benchmarkCopySpeed` answers null, and is not run again before
+the proxy is started again. `EncodeCost.speedForOutput` then answers 0 for a
+copied picture and for every soundtrack until a run has measured its own speed
+with no other encoder at work; for a re-encoded picture it answers 0 where no
+encoding was measured. Scored at 0
+all arrangements are alike, so the plan placed no encoder and stopped a running
+one, and nothing could measure the speed (torrent-tv/meta#574).
+
+With no speed `planEncoders` compares nothing (`planWithoutSpeed`). It finds the
+piece that is not made and whose stated time comes first:
+
+1. there is none, or the machine holds no encoder: no encoder is kept or placed;
+2. it lies on a running encoder's road: that one is kept and any other stopped;
+3. otherwise one encoder is put at it: moved there, or started unless the pause
+   rule holds the start.
+
+No number stands for the speed. A run measures it between two closed pieces, so
+the input of such a run holds two pieces where two are left to make and both are
+here (`EncodeInputs`, `download-architecture.md`). Where one piece is left, its
+run makes it and measures nothing; the next missing piece gets the next run.
+
+From its second closed piece the run has a speed of its own and the plan goes by
+that, also where it was read beside another encoder. Such a reading is not filed
+as a price: it holds the other encoder's work too, and the quality offer would
+charge that twice. The start forecast alone reads it, as the least the output
+does (`EncodeCost.costAtMostOf`; `playback-start-forecast.md`).
+
 ## Where a second encoder joins a stretch
 
 Derived, not halved. A stretch of unmade film runs from `from` to `to`; whoever

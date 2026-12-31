@@ -188,7 +188,7 @@ export class EncodeOrchestrator {
   }
 
   /**
-   * One output's original-input open, and what sizes its stretch: the one
+   * One output's open, and what sizes the stretch of an original input: the one
    * owner of start readings is this class's `RunCosts` (torrent-tv/meta#184).
    *
    * @param {string} address
@@ -204,6 +204,24 @@ export class EncodeOrchestrator {
    */
   openOf(address) {
     return this.#costs.openOf(address);
+  }
+
+  /**
+   * The most an output's open can have taken, where the open itself is not measured.
+   *
+   * @param {string} address
+   * @param {number} seconds
+   */
+  noteOpenAtMost(address, seconds) {
+    this.#costs.noteOpenAtMost(address, seconds);
+  }
+
+  /**
+   * @param {string} address
+   * @returns {number | null}
+   */
+  openAtMostOf(address) {
+    return this.#costs.openAtMostOf(address);
   }
 
   /** @param {string} address */
@@ -320,8 +338,8 @@ export class EncodeOrchestrator {
     this.contentionPenalties = contentionPenalties instanceof Map ? contentionPenalties : null;
     // WHAT THIS HOST ENCODES AT BEFORE ANY RUN HAS REPORTED. The startup
     // benchmark measures it — a real pipeline over real clips, before a viewer
-    // exists — so the plan is never asked to compare arrivals with no speed to
-    // compute them from. Every run that then works refines it.
+    // exists. That can fail; zero then says so, and the plan places one encoder
+    // where a viewer waits. Every run that then works refines it.
     this.startingSpeedFor = startingSpeedFor;
     this.makeRun = makeRun;
     // How far a run started at a number on an output would be given input:

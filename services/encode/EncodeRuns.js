@@ -377,15 +377,16 @@ export class EncodeRuns {
 
   /**
    * What FFmpeg's caches may hold for the live runs that read an original
-   * file: at most what each was admitted, since a cache keeps what its run
-   * read of it (`source-command.js`).
+   * file: at most what each was admitted of the files it reads from a copy,
+   * since a cache keeps what its run read of them. A file whole on the disk is
+   * read without a cache (`source-command.js`).
    *
    * @returns {number}
    */
   inputCacheBytes() {
     let bytes = 0;
     for (const run of this.#runsByInputToken.values()) {
-      if (run.isAlive && run.originalInput?.readThroughCache) bytes += Math.max(0, Number(run.originalInput.bytes) || 0);
+      if (run.isAlive && run.originalInput?.readThroughCache) bytes += run.originalInput.bytesNotOnDisk;
     }
     return bytes;
   }
@@ -1280,8 +1281,8 @@ export class EncodeRuns {
     this.#lastInputToken += 1;
     const inputToken = this.#lastInputToken;
     if (admittedInput) admittedInput.runTag = `${startIndex}r${inputToken}`;
-    // Whether this run's FFmpeg keeps what it reads in its cache's file, which
-    // is what the budget counts on that file's disk.
+    // Whether this run's FFmpeg keeps what it reads from a copy in its cache's
+    // file, which is what the budget counts on that file's disk.
     if (admittedInput?.original) admittedInput.readThroughCache = this.#host.readsThroughCache?.() === true;
     const buildCommand = admittedInput.original ? buildOriginalCommand : buildAdmittedCommand;
     const built = buildCommand({
@@ -1522,6 +1523,10 @@ export class EncodeRuns {
         const scopeOutputs = running && run.scopeAtLastReading && sameMultiset(run.scopeAtLastReading, running) ? running : null;
         run.scopeAtLastReading = running;
         this.#speedReadings.note(session, { ...reading, scopeOutputs });
+        // NOTED NOW, NOT WHEN THE RUN ENDS: a run on a film whole on the disk
+        // ends with the film, and the start forecast of the viewer who waits
+        // needs the open before (torrent-tv/meta#574).
+        if (reading.fromClosedPiece === true) this.#noteOpen(session, run);
         this.#host.noteRunSpeedMeasured?.(session, run);
       },
       onWorkReading: (reading, start, end) => run.work?.reading(reading, start, end),
@@ -1550,15 +1555,15 @@ export class EncodeRuns {
         this.#runsByInputToken.delete(inputToken);
         for (const evidence of run.copyBoundaries?.values() ?? []) evidence?.discard();
         run.copyBoundaries?.clear();
+        const reads = admittedInput.original ? admittedInput.reads?.() : null;
+        if (reads) {
+          const since = (at) => at ? `${at - run.startedAt}ms` : "never";
+          this.#host.logger.info(`encode input of run #${run.from}..#${run.to} on ${session.outputKey}: ` +
+            `${reads.count} read(s), ${reads.bytes} bytes, first at ${since(reads.firstAt)}, last at ${since(reads.lastAt)}, ` +
+            `ended at ${Date.now() - run.startedAt}ms` + describeTaken(reads.answers, run.startedAt, ended.firstNamedWallMs));
+        }
+        this.#noteOpen(session, run, true);
         if (admittedInput.original) {
-          const reads = admittedInput.reads?.();
-          if (reads) {
-            const since = (at) => at ? `${at - run.startedAt}ms` : "never";
-            this.#host.logger.info(`encode input of run #${run.from}..#${run.to} on ${session.outputKey}: ` +
-              `${reads.count} read(s), ${reads.bytes} bytes, first at ${since(reads.firstAt)}, last at ${since(reads.lastAt)}, ` +
-              `ended at ${Date.now() - run.startedAt}ms` + describeTaken(reads.answers, run.startedAt, ended.firstNamedWallMs));
-          }
-          this.#noteOpen(session, run, ended);
           void Promise.resolve(admittedInput.release()).then(() => {
             this.#host.logger.info(`encode input storage of run #${run.from}..#${run.to} on ${session.outputKey}: ` +
               `input ${admittedInput.bytes} bytes, copied ${admittedInput.copiedBytes ?? 0}, ` +
@@ -1730,24 +1735,30 @@ export class EncodeRuns {
   }
 
   /**
-   * How long this run took to open its original input, for sizing the next
-   * stretch: from its spawn to the name of its first closed piece, less what
-   * encoding that piece costs at a speed that does not contain the open
-   * (`openSpeedOf`): the run's own newest reading where it came from a closed
-   * piece, else the output's newest such reading, else the host's startup
+   * How long this run took to open its input, for the start forecast
+   * and for sizing the next stretch, noted once a run: at its first speed
+   * between two closed pieces, or at its end where it had none. From its spawn
+   * to the name of its first closed piece, less what encoding that piece costs
+   * at a speed that does not contain the open (`openSpeedOf`): the run's own
+   * newest reading where it came from a closed piece, else the output's newest such reading, else the host's startup
    * speed for the output. A run's first piece gives no picture reading, and an
    * audio-only first piece's reading is not used: it was measured with the
    * audio open already taken off, so it would only give that open back
    * (torrent-tv/meta#481, #247). The output's learned speed is not used.
-   * Nothing is noted where no speed exists or the rest is negative, and the
-   * open estimated before stands.
+   * Where no speed exists or the rest is negative the open estimated before
+   * stands, and the whole time to that piece is kept as the most the open can
+   * have been (`RunCosts.noteOpenAtMost`); the end of the run tries again.
+   * A run fed packet by packet is counted the same: it takes only inputs that
+   * are ready (`next-packet-input.js`), so its time holds no wait for one.
    *
    * @param {object} session
    * @param {import("./EncodeRun.js").EncodeRun} run
-   * @param {import("./EncodeRun.js").RunEnded} ended
+   * @param {boolean} [ended] - Whether the run is over: only then is an open not measured said.
    * @returns {void}
    */
-  #noteOpen(session, run, ended) {
+  #noteOpen(session, run, ended = false) {
+    if (run.openNoted) return;
+    const { firstNamedMs, firstNamedWallMs } = run.firstNamed;
     const grid = session.timeline?.published ?? session.timeline?.boundaries;
     const pieceSeconds = Number(grid?.[run.from + 1]) - Number(grid?.[run.from]);
     const chosen = openSpeedOf({
@@ -1757,23 +1768,30 @@ export class EncodeRuns {
     const speed = chosen?.speed ?? 0;
     // FFmpeg's reads may have waited for the stretch being copied; that wait
     // is the copy's, and the stretch is sized from the open (`run-open.js`).
-    const open = runOpenOf({
-      firstNamedMs: ended.firstNamedMs, firstNamedWallMs: ended.firstNamedWallMs, startedAt: run.startedAt,
-      waitedBefore: run.originalInput?.waitedBefore, pieceSeconds, speed
-    });
+    const named = { firstNamedMs, firstNamedWallMs, startedAt: run.startedAt,
+      waitedBefore: run.originalInput?.waitedBefore, pieceSeconds };
+    const open = runOpenOf({ ...named, speed });
     if (!open) {
-      if (Number.isFinite(ended.firstNamedMs) && pieceSeconds > 0) {
+      // The piece's encoding took no less than nothing, so the open took no more than all of it.
+      const most = runOpenOf({ ...named, speed: Number.POSITIVE_INFINITY });
+      if (most) this.#host.encodeOrchestrator.noteOpenAtMost?.(session.outputKey ?? "", most.openSeconds);
+      if (ended && most && !run.originalInput) {
+        // Nothing is sized from the open of a run fed packet by packet: what the forecast has of it is this bound.
+        this.#host.logger.info(`encode input of run #${run.from}..#${run.to} on ${session.outputKey}: fed packet by packet, ` +
+          `opened in at most ${most.openSeconds.toFixed(2)}s, its time to the first closed piece`);
+      } else if (ended && Number.isFinite(firstNamedMs) && pieceSeconds > 0) {
         this.#host.logger.info(`encode input of run #${run.from}..#${run.to} on ${session.outputKey}: open not measured ` +
-          `(first piece named at ${ended.firstNamedMs}ms, ${pieceSeconds.toFixed(3)}s of film, ` +
+          `(first piece named at ${firstNamedMs}ms, ${pieceSeconds.toFixed(3)}s of film, ` +
           `${speed > 0 ? `at a measured ${speed.toFixed(2)}x the piece takes longer than that` : "no speed measured between two closed pieces and none at startup"})`);
       }
       return;
     }
     const { openSeconds, waitedMs } = open;
+    run.openNoted = true;
     run.work?.derivedOpen(openSeconds, chosen.source);
     this.#host.encodeOrchestrator.noteOpen?.(session.outputKey ?? "", openSeconds);
     this.#host.logger.info(`encode input of run #${run.from}..#${run.to} on ${session.outputKey}: opened in ` +
-      `${openSeconds.toFixed(2)}s (first piece named at ${ended.firstNamedMs}ms, ${pieceSeconds.toFixed(3)}s of film at ${speed.toFixed(2)}x, ` +
+      `${openSeconds.toFixed(2)}s (first piece named at ${firstNamedMs}ms, ${pieceSeconds.toFixed(3)}s of film at ${speed.toFixed(2)}x, ` +
       `speed ${OPEN_SPEED_SOURCES[chosen.source]}` +
       `${waitedMs > 0 ? `, ${waitedMs}ms of it waiting for the stretch to be copied, not counted` : ""})`);
   }

@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.121.4
+
+### Patch Changes
+
+- The proxy no longer accepts a diagnostic record of a session retry, which the player never sends.
+
 ## 2.121.3
 
 ### Patch Changes

@@ -1,5 +1,11 @@
 # @torrent-tv/contract
 
+## 0.16.0
+
+### Minor Changes
+
+- A playback diagnostic record of a session retry, which the player never sends, is now refused.
+
 ## 0.15.0
 
 ### Minor Changes

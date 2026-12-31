@@ -6,7 +6,7 @@ import { gunzipSync } from "node:zlib";
 import { reconstructDeliveryCut, validateActualTrace } from "../../contract/envelope.js";
 
 const inventoryRows = ("B1 B2 B3 B4.alloc B5 B6.v B6.a.p B6.a.i B7.v B7.a B8.v B8.a B9 B10.v B10.a B11 B12.v " +
-  "B12.a C2 R6 P13.v P13.a P12.v P12.a AudioList AudioChange Quality SessionRetry PlaylistRetry Demand HTTP FileRead " +
+  "B12.a C2 R6 P13.v P13.a P12.v P12.a AudioList AudioChange Quality PlaylistRetry Demand HTTP FileRead " +
   "Rewrite Drain HlsCancel MediaList MasterList AudioClock").split(" ").sort();
 const browserDigest = "4147f758d583f98f7d4498db227fe65e974d7851eb48822152d3d682cb25dc75";
 const proxyDigest = "7e69faf4c938f72656a604f061e7525985b2249cdc70e8ddf54ffcfebf48a87a";

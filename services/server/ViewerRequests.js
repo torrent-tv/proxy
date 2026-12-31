@@ -1582,9 +1582,9 @@ export class ViewerRequests {
         // The encoders those readings ran beside: the forecast uses them as
         // measured only while the same set runs (a projected seed has none),
         // and the output's own price on a quiet machine otherwise
-        // (`EncodeCost.loadOfOutput`, torrent-tv/meta#257).
+        // (`EncodeCost.costAtMostOf`, torrent-tv/meta#257, #574).
         readingScope: trackRate?.scope ?? null,
-        processor: { costSecondsPerSecond: this.#host.encodeCost?.loadOfOutput(output.outputKey)?.costSec ?? null },
+        processor: { costSecondsPerSecond: this.#host.encodeCost?.costAtMostOf(output.outputKey) ?? null },
         capture: encoderCapture,
         segments,
         tailSegments: forecastGeometry?.tailSegments ?? [],
@@ -2016,7 +2016,7 @@ export class ViewerRequests {
    * the contention penalty for each count of other jobs (`ProcessorBudget`),
    * the encoders running now of outputs that are no track's, as a multiset,
    * and their price (`EncodeOrchestrator.runningOutputs`,
-   * `EncodeCost.loadOfOutput`): every run of a track's output is that track's
+   * `EncodeCost.costAtMostOf`): every run of a track's output is that track's
    * work, which the forecast schedules (torrent-tv/meta#257 round 3); a
    * penalty for every count of other jobs up to the running set and one more
    * job per track; and the
@@ -2035,7 +2035,7 @@ export class ViewerRequests {
     if (processor && Array.isArray(running)) {
       const ids = new Set(tracks.map(track => track.id));
       const outputs = running.filter(output => !ids.has(output));
-      const costs = outputs.map(output => this.#host.encodeCost?.loadOfOutput(output)?.costSec);
+      const costs = outputs.map(output => this.#host.encodeCost?.costAtMostOf(output));
       processorFacts = { capacityShare: processor.leftKnown(), capacityKnown: processor.availability()?.known === true,
         penalties: Array.from({ length: running.length + tracks.length }, (_, others) => {
           const { penalty, measured } = processor.penaltyFor(others);

@@ -1880,7 +1880,7 @@ export async function benchmarkCopySpeed({ ffmpegBin, logger, clipsDir = CALIBRA
   const speed = await measureCopySlope(ffmpegBin, clip, startupProcesses);
   startupProcesses?.signal.throwIfAborted();
   if (!(speed > 0)) {
-    logger?.warn("hwaccel: copying could not be measured; a copied picture will be planned from its own run instead");
+    logger?.warn("hwaccel: copying could not be measured; until a run of a copied picture or of a soundtrack has measured its own speed, one encoder is placed where a viewer waits");
     return null;
   }
   logger?.info(

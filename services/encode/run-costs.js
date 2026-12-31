@@ -97,7 +97,7 @@ export class RunCosts {
   }
 
   /**
-   * How long an encoder took to open one output's original input, in seconds:
+   * How long an encoder took to open one output's input, in seconds:
    * from its spawn to the name of its first closed piece, less that piece's
    * encoding and any pause (torrent-tv/meta#184). Kept per output, beside the
    * host's time to first output above and apart from it: the two are related
@@ -134,9 +134,36 @@ export class RunCosts {
     return Number.isFinite(startup) && startup > 0 ? { seconds: startup, measured: false } : null;
   }
 
+  /**
+   * The most an output's open can have taken: a run's time to its first piece,
+   * where that piece's encoding is not known apart from it (`run-open.js`).
+   * Kept beside the opens and never among them: a stretch is not sized from it.
+   *
+   * @type {Map<string, number>}
+   */
+  #opensAtMost = new Map();
+
+  /**
+   * @param {string} address
+   * @param {number} seconds
+   */
+  noteOpenAtMost(address, seconds) {
+    if (!address || !Number.isFinite(seconds) || seconds < 0) return;
+    this.#opensAtMost.set(address, seconds);
+  }
+
+  /**
+   * @param {string} address
+   * @returns {number | null} The latest run's; null where none was noted.
+   */
+  openAtMostOf(address) {
+    return this.#opensAtMost.get(address) ?? null;
+  }
+
   /** @param {string} address */
   forgetOpens(address) {
     this.#opens.delete(address);
+    this.#opensAtMost.delete(address);
   }
 
   /**

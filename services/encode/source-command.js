@@ -280,8 +280,18 @@ export function buildOriginalCommand(params) {
   // FFmpeg read and is counted by the budget (`EncodeRuns.inputCacheBytes`).
   // Only where a read through it has worked on this machine
   // (`encode/input-cache.js`); elsewhere the input is read directly.
-  const readThroughCache = params.readThroughCache !== false;
-  const url = source => `${readThroughCache ? "cache:" : ""}${new URL(`/encode-input/${inputToken}/${source.fileIndex}`, baseUrl).href}`;
+  //
+  // A FILE WHOLE ON THE DISK IS READ DIRECTLY TOO. Its run goes to the film's
+  // end, so the cache's file would grow to a second copy of the film beside
+  // the first (torrent-tv/meta#574). Its requests are answered from that file:
+  // an AVI of 1.19 GB with 195 indexes made 391-392 requests and its first
+  // piece came 75-120 ms after the start, against 197-198 and 46-75 ms through
+  // the cache (8 runs, FFmpeg of `ffmpeg-static`, developer's Mac, 2026-12-31).
+  // Other files hardly need the cache: a Matroska file of 122 MB started at 80 s of 120
+  // made 4 requests without it and 3 with it, an AVI with one index 7 and 4
+  // (FFmpeg 6.0, developer's Mac, 2026-12-31).
+  const readThroughCache = source => params.readThroughCache !== false && admittedInput.wholeOnDisk?.(source.fileIndex) !== true;
+  const url = source => `${readThroughCache(source) ? "cache:" : ""}${new URL(`/encode-input/${inputToken}/${source.fileIndex}`, baseUrl).href}`;
   // The container named the bytes FFmpeg's stream search reads for this much
   // media time; the search is told the same, whatever its own default.
   // The container also named FFmpeg's reader of it: none is left to FFmpeg's choice.

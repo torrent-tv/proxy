@@ -37,6 +37,7 @@ import { managerWithOwnStore } from "./helpers/manager.js";
 import { outputOn } from "./helpers/output.js";
 import { outputSpec } from "./helpers/output-spec.js";
 import { matroskaIdOf } from "./support/codec-lookup.js";
+import { fakeEncodeInputs } from "./helpers/admitted-input.js";
 
 const turns = async (count = 8) => { for (let turn = 0; turn < count; turn++) await setImmediate(); };
 
@@ -120,7 +121,7 @@ const START_MS = 1_800_000_000_000;
  * @param {import("node:test").TestContext} t
  * @param {{ pieceSeconds: number, startupSpeed?: number }} params - The host's startup speed for the output; absent, none is measured.
  */
-async function rig(t, { pieceSeconds, startupSpeed }) {
+async function rig(t, { pieceSeconds, startupSpeed, packets = false }) {
   const lines = [];
   t.mock.method(logger, "info", (line) => { lines.push(line); });
   t.mock.method(logger, "warn", (line) => { lines.push(`WARN ${line}`); });
@@ -151,7 +152,7 @@ async function rig(t, { pieceSeconds, startupSpeed }) {
     reviseBudget: async () => inputs.allow(100_000),
     changed: () => {}, failed: (_output, error) => { throw error; } });
   // No program is there: a run that is built cannot start an encoder.
-  const { manager, root } = managerWithOwnStore({ planless: true, encodeInputs: inputs, ffmpegBin: "/nonexistent/ttv-481/no-encoder" });
+  const { manager, root } = managerWithOwnStore({ planless: true, encodeInputs: packets ? fakeEncodeInputs() : inputs, ffmpegBin: "/nonexistent/ttv-481/no-encoder" });
   const session = outputOn(manager, {
     id: "4810000000000005",
     key: OUTPUT_KEY,
@@ -184,6 +185,9 @@ async function rig(t, { pieceSeconds, startupSpeed }) {
   let token = 0;
   return {
     lines,
+    /** The most the output's open can have been, and forgetting what is known of its opens. */
+    openAtMost: () => manager.encodeOrchestrator.openAtMostOf(OUTPUT_KEY),
+    forgetOpens: () => manager.encodeOrchestrator.forgetOpens(OUTPUT_KEY),
     /** The opens the orchestrator was told, in order. */
     opens: () => noted.mock.calls.map((call) => call.arguments[1]),
     /** The speed readings the output's runs have told `EncodeRuns`, oldest first. */
@@ -196,8 +200,8 @@ async function rig(t, { pieceSeconds, startupSpeed }) {
      * first after its predecessor; it exits 100 ms after the last. The input
      * opens in the time before the first name less its piece's encoding.
      */
-    async run(from, to, afterMs) {
-      assert.equal(inputs.take(session, from, to, from), null, "preparation is never synchronous");
+    async run(from, to, afterMs, { reading = null } = {}) {
+      if (!packets) assert.equal(inputs.take(session, from, to, from), null, "preparation is never synchronous");
       await turns();
       const made = manager.encodeRuns.makeRunOrRefusal(OUTPUT_KEY, from, to, "a check asked for it");
       assert.ok(made.refused === undefined, `no run #${from}..#${to} was built`);
@@ -209,6 +213,8 @@ async function rig(t, { pieceSeconds, startupSpeed }) {
         writeFileSync(`${session.dirPath}/${name}`, "x");
         child.stdio[3].write(`${name}\n`);
       });
+      // A reading told as the run tells one, for a run this rig's input cannot carry to a second piece.
+      if (reading !== null) (made.run ?? made).onSpeedMeasured(reading);
       t.mock.timers.tick(100);
       child.exit(0);
       await turns();
@@ -291,4 +297,54 @@ test("without a speed the line says none was measured at startup either", async 
   const { run, openLine } = await rig(t, { pieceSeconds: 8, startupSpeed: 0 });
   await run(5, 5, [1400]);
   assert.match(openLine() ?? "no line", /: open not measured \(first piece named at 1400ms, 8\.000s of film, no speed measured between two closed pieces and none at startup\)$/);
+});
+
+// ----------------------------------------- the open noted at a reading, and the most it can have been (#574)
+
+test("an open the first reading could not give is noted at a later one, once, and nothing is said before", async (t) => {
+  // #5 closes 1.4 s in, #6 8 s after it: at 1x the piece's 8 s are more than 1.4 s. #7 0.1 s after that: 80x.
+  const { run, opens, openLines } = await rig(t, { pieceSeconds: 8, startupSpeed: 20 });
+  await run(5, 8, [1400, 8000, 100, 100]);
+  assert.equal(opens().length, 1, `the open was noted ${opens().length} time(s)`);
+  assert.ok(Math.abs(opens()[0] - 1.3) < 0.001, `noted an open of ${opens()[0]}s`);
+  assert.equal(openLines().length, 1, openLines().join("\n"));
+});
+
+test("the most an open can have been is the latest run's time to its first piece, until the opens are forgotten", async (t) => {
+  const { run, openAtMost, forgetOpens } = await rig(t, { pieceSeconds: 8 });
+  assert.equal(openAtMost(), null);
+  await run(5, 5, [1400]);
+  await run(9, 9, [2000]);
+  assert.equal(openAtMost(), 2);
+  forgetOpens();
+  assert.equal(openAtMost(), null);
+});
+
+// A run fed packet by packet takes an input only when it is ready (`next-packet-input.js`), so its time to the first
+// piece holds no wait for one: it is never less than its open (torrent-tv/meta#574). What it is noted as, the open or
+// the most it can have been, is not stated here; it is not less than the time less the piece.
+const openKnown = (opens, openAtMost) => opens().at(-1) ?? openAtMost();
+
+test("a run fed packet by packet knows its open from its first reading between closed pieces", async (t) => {
+  // 1.4 s to the first piece of 4 s of film, at 10x: 0.4 s of it is the piece.
+  const { run, opens, openAtMost } = await rig(t, { pieceSeconds: 4, startupSpeed: 20, packets: true });
+  await run(5, 5, [1400], { reading: { speed: 10, at: START_MS + 1400, fromClosedPiece: true } });
+  assert.ok(openKnown(opens, openAtMost) >= 0.999, `known of the open: ${openKnown(opens, openAtMost)}`);
+});
+
+test("a run fed packet by packet that read no speed knows its open at its end", async (t) => {
+  // 1.4 s to the first piece of 4 s of film, at the host's 20x: 0.2 s of it is the piece.
+  const { run, opens, openAtMost } = await rig(t, { pieceSeconds: 4, startupSpeed: 20, packets: true });
+  await run(5, 5, [1400]);
+  assert.ok(openKnown(opens, openAtMost) >= 1.199, `known of the open: ${openKnown(opens, openAtMost)}`);
+});
+
+test("a run fed packet by packet whose first piece takes longer than its time says the most its open was, once, at its end", async (t) => {
+  // 1.4 s to the first piece of 4 s of film, read at 0.5x: the piece alone would take 8 s.
+  const { run, opens, openAtMost, lines } = await rig(t, { pieceSeconds: 4, startupSpeed: 20, packets: true });
+  const made = await run(5, 5, [1400], { reading: { speed: 0.5, at: START_MS + 1400, fromClosedPiece: true } });
+  assert.equal(opens().length, 0, "no open can be derived");
+  assert.ok(Math.abs(openAtMost() - 1.4) < 0.001, `the most the open can have been: ${openAtMost()}`);
+  const said = lines.filter((line) => /fed packet by packet, opened in at most 1\.40s/.test(line));
+  assert.equal(said.length, 1, `of #${(made.run ?? made).from}: said ${said.length} time(s)`);
 });

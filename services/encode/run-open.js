@@ -20,7 +20,9 @@
  * and recorded opens of 0.00 s; the next inputs were sized from them to one
  * piece, and the runs stayed one piece each (r41, torrent-tv/meta#178). A rest
  * below zero says the speed does not describe that piece, and nothing is
- * recorded: the open estimated before stands.
+ * recorded as the open: the open estimated before stands. What is still known
+ * is the most it can have been, the whole time to that piece, and the start
+ * forecast falls back to it (`RunCosts.openAtMostOf`, torrent-tv/meta#574).
  */
 
 /**

@@ -425,6 +425,19 @@ export class EncodeRun {
     return this.#speedReading === null ? null : { ...this.#speedReading };
   }
 
+  /**
+   * Spawn to the moment the encoder named its first closed piece, with the
+   * time it was paused left out and on the wall clock; both null before one
+   * is named. The open of its input is derived from it.
+   *
+   * @returns {{ firstNamedMs: number | null, firstNamedWallMs: number | null }}
+   */
+  get firstNamed() {
+    if (!(this.#firstNamedAt > 0 && this.#startedAt > 0)) return { firstNamedMs: null, firstNamedWallMs: null };
+    const wall = this.#firstNamedAt - this.#startedAt;
+    return { firstNamedMs: wall - this.#stoppedBeforeFirstNamed, firstNamedWallMs: wall };
+  }
+
   /** @returns {number} When it was spawned, or 0 before that. */
   get startedAt() {
     return this.#startedAt;
@@ -1212,9 +1225,7 @@ export class EncodeRun {
           ? this.#firstOutputAt - this.#startedAt - this.#stoppedBeforeFirstOutput
           : null,
       firstOutputWallMs: this.#firstOutputAt > 0 && this.#startedAt > 0 ? this.#firstOutputAt - this.#startedAt : null,
-      firstNamedMs: this.#firstNamedAt > 0 && this.#startedAt > 0
-        ? this.#firstNamedAt - this.#startedAt - this.#stoppedBeforeFirstNamed : null,
-      firstNamedWallMs: this.#firstNamedAt > 0 && this.#startedAt > 0 ? this.#firstNamedAt - this.#startedAt : null,
+      ...this.firstNamed,
       stoppedMs: this.clock.stoppedMs(goneAt),
       normal: ending === ENCODE_EXIT.COMPLETE,
       lastError: this.lastError

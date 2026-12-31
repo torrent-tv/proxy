@@ -1210,6 +1210,7 @@ export function wireOutputs({
     // How long this output's input takes to open, from the one owner of start
     // readings (torrent-tv/meta#184).
     openOf: (output) => parts.encodeOrchestrator?.openOf?.(output.outputKey ?? "") ?? null,
+    speedKnownOf: (output) => parts.encodeCost.speedForOutput(output.outputKey ?? "") > 0,
     urgent: (output, index) => parts.encodeOrchestrator.wantedSegmentsOn(output.outputKey).some(window =>
       index >= window.from && index <= window.to && window.urgent === true),
     // The piece's rank in the output's own map, said with an input's state.
@@ -1282,11 +1283,12 @@ export function wireOutputs({
   /**
    * What starting a run costs this output before its first piece is encoded:
    * its own measured open where it has one (`RunCosts.openOf`), else the
-   * host's startup reading of spawn to first piece less that piece's encoding;
-   * for sound, the startup reading of its codec and operation: the packaged
-   * sample's, else the one measured on the opened file (`AudioReadings`,
-   * torrent-tv/meta#239). Null where a term is not known: an open nobody
-   * measured is unknown, not 0.
+   * host's startup reading of spawn to first piece less that piece's encoding,
+   * else the most the open can have taken, a run's time to its first piece
+   * (`RunCosts.openAtMostOf`); for sound, the startup reading of its codec and
+   * operation: the packaged sample's, else the one measured on the opened file
+   * (`AudioReadings`, torrent-tv/meta#239). Null where a term is not known: an
+   * open nobody measured is unknown, not 0.
    *
    * @param {object} output
    * @returns {number | null}
@@ -1297,7 +1299,7 @@ export function wireOutputs({
     if (open?.measured) return open.seconds;
     const firstByteWaitSec = startStopCost?.firstByteWaitSec;
     const speed = parts.encodeCost.projectedSpeedOf(output);
-    if (!Number.isFinite(firstByteWaitSec) || !(speed > 0)) return null;
+    if (!Number.isFinite(firstByteWaitSec) || !(speed > 0)) return parts.encodeOrchestrator?.openAtMostOf?.(output.outputKey ?? "") ?? null;
     return Math.max(0, firstByteWaitSec - parts.segmentDurationSec / speed);
   }
 

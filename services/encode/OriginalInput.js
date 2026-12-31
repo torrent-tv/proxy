@@ -180,6 +180,10 @@ export async function admitOriginalInput({ sources, reserve, readRanges, work, o
       get copiedBytes() { return storage ? storage.stats.copiedBytes : bytes; },
       get sharedBytes() { return storage ? storage.stats.sharedBytes : 0; },
       get diskBytes() { return diskBytes; },
+      // Whether a file is read where it lies whole on the disk, and the bytes
+      // of the input that are not: those alone are read through FFmpeg's cache.
+      wholeOnDisk: fileIndex => files.has(fileIndex),
+      bytesNotOnDisk: originalInputBytes(sources.filter(source => !files.has(source.fileIndex))),
       whole,
       // When the first stretch's copy began, in `now()` milliseconds; null where
       // no range was deferred. The copy settles once `whole` has.

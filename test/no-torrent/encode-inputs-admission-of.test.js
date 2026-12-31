@@ -35,7 +35,8 @@ const picture = { outputKey: "picture" };
  * byte/ms; a gated read waits until the test lets it go.
  */
 function rig({ common = null, secondCommon = [], fileLength = FILE_LENGTH, ranges = null, twoSources = false, allowance = () => 10_000, open = null,
-  wholeFile = false, capacity = () => null, grantable = null, revise = null } = {}) {
+  wholeFile = false, capacity = () => null, grantable = null, revise = null, speedKnown = true, held = null,
+  statedTo = Number.POSITIVE_INFINITY } = {}) {
   const clock = { at: 0 };
   const gate = { on: false, waiting: [] };
   const lines = [];
@@ -48,11 +49,15 @@ function rig({ common = null, secondCommon = [], fileLength = FILE_LENGTH, range
   const inputs = new EncodeInputs({ matroskaIdOf,
     resolve: async (_output, from, to) => {
       resolved += 1;
+      if (to > statedTo) return { kind: "needs-bytes" };
       return { kind: "result", sources: [sourceOf(0, rangesOf(from, to), from),
         ...(twoSources ? [sourceOf(1, [[1100, 1199]], from)] : [])] };
     },
-    heldRanges: async () => [[0, fileLength - 1]],
-    openWholeFile: wholeFile ? async () => ({ length: fileLength, release: async () => {}, stream: () => null }) : null,
+    heldRanges: async () => held ?? [[0, fileLength - 1]],
+    speedKnownOf: () => speedKnown,
+    // `wholeFile` as a function says which sources are whole on disk.
+    openWholeFile: wholeFile ? async source => wholeFile === true || wholeFile(source)
+      ? { length: fileLength, release: async () => {}, stream: () => null } : null : null,
     readRanges: (_source, ranges) => {
       const buffers = ranges.map(([start, end]) => Buffer.alloc(end - start + 1));
       if (!gate.on) {
@@ -749,3 +754,83 @@ for (const [what, packetRanges, ranges] of [
       inputs.forget(picture);
     });
 }
+
+// ------------------------------------------- how much film an input holds (torrent-tv/meta#574)
+
+/** What the input prepared for `from .. to` holds, as the forecast is told of it. */
+async function preparedFor(rigged, from, to, output = picture) {
+  assert.equal(rigged.inputs.take(output, from, to), null);
+  await pump();
+  const stated = rigged.inputs.admissionOf(output).prepared.map(stretch => [stretch.from, stretch.to]);
+  rigged.inputs.forget(output);
+  return stated;
+}
+
+test("an input of a file whole on disk reaches the last piece asked for, with no copy rate measured", async () => {
+  assert.deepEqual(await preparedFor(rig({ wholeFile: true }), 3, 60), [[3, 60]]);
+});
+
+test("a file whole on disk has no stretch bound", async () => {
+  const rigged = rig({ wholeFile: true });
+  const input = await admitted(rigged.inputs, picture, 0, 0);
+  assert.equal(rigged.inputs.admissionOf(picture).stretchBytes, Number.POSITIVE_INFINITY);
+  input.release();
+});
+
+test("an input of a file whole on disk ends where the container stops stating it", async () => {
+  assert.deepEqual(await preparedFor(rig({ wholeFile: true, statedTo: 5 }), 0, 60), [[0, 5]]);
+});
+
+test("a whole file's input is not said to be sized by the startup open", async () => {
+  const rigged = rig({ open: { seconds: 0.1, measured: false }, wholeFile: source => source.input.from >= 50 });
+  await withMeasuredRate(rigged);
+  const input = await admitted(rigged.inputs, picture, 50, 60);
+  assert.equal(rigged.inputs.admissionOf(picture).path, "original-file");
+  assert.equal(rigged.lines.filter(line => line.includes("startup open") && line.includes("#50")).length, 0, rigged.lines.join("\n"));
+  input.release();
+});
+
+// Of two files the second, 100 bytes, is whole on disk; the first is copied, 10 + 10n bytes for n pieces. A stretch
+// copies no longer than the open: 200 bytes at 1 byte/ms for 0.2 s, which is 19 pieces.
+const beside = (options = {}) => rig({ open: { seconds: 0.2, measured: true }, twoSources: true,
+  wholeFile: source => source.fileIndex === 1, ...options });
+
+test("only what is copied is held to the open: a file on disk beside it adds nothing and lifts no bound", async () => {
+  const rigged = beside();
+  const first = await admitted(rigged.inputs, picture, 0, 0);
+  await first.whole;
+  first.release();
+  assert.deepEqual(await preparedFor(rigged, 20, 80), [[20, 38]]);
+});
+
+test("short of memory, a file on disk beside the copy takes none of it", async () => {
+  let allowed = 10_000;
+  const rigged = beside({ allowance: () => allowed });
+  const first = await admitted(rigged.inputs, picture, 0, 0);
+  await first.whole;
+  first.release();
+  allowed = 150;
+  assert.deepEqual(await preparedFor(rigged, 20, 80), [[20, 33]], "150 bytes hold the header and 14 pieces");
+});
+
+test("while the speed is not known an input holds two pieces, one when one is left, and no more of three", async () => {
+  assert.deepEqual(await preparedFor(rig({ speedKnown: false }), 0, 9), [[0, 1]]);
+  assert.deepEqual(await preparedFor(rig({ speedKnown: false }), 0, 2), [[0, 1]]);
+  assert.deepEqual(await preparedFor(rig({ speedKnown: false }), 3, 3), [[3, 3]]);
+  assert.deepEqual(await preparedFor(rig(), 0, 9), [[0, 0]], "known: one, while no copy rate is measured");
+  const rigged = rig({ speedKnown: false });
+  const input = await admitted(rigged.inputs, picture, 3, 3);
+  assert.equal(input.bytes, 20, "the piece and the header: nothing past the last piece asked for is copied");
+  input.release();
+});
+
+test("while the speed is not known, a second piece not downloaded or not fitting in memory is not waited for", async () => {
+  assert.deepEqual(await preparedFor(rig({ speedKnown: false, held: [[0, 9], HEADER] }), 0, 9), [[0, 0]]);
+  assert.deepEqual(await preparedFor(rig({ speedKnown: false, allowance: () => 25 }), 0, 9), [[0, 0]], "one piece is 20 bytes, two are 30");
+});
+
+test("a speed not known does not shorten a stretch the open already makes longer", async () => {
+  const rigged = rig({ speedKnown: false, open: { seconds: 0.1, measured: true } });
+  await withMeasuredRate(rigged);
+  assert.deepEqual(await preparedFor(rigged, 20, 40), [[20, 28]]);
+});

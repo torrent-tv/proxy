@@ -2225,7 +2225,9 @@ function runFactsOf(track) {
     input: { path: INPUT_PATHS.has(input.path) ? input.path : null,
       copySplitAt: typeof input.copySplitAt === "function" ? input.copySplitAt : null,
       claimOf: typeof input.claimOf === "function" ? input.claimOf : null,
-      copyBytesPerSecond: positive(input.copyBytesPerSecond), stretchBytes: positive(input.stretchBytes),
+      copyBytesPerSecond: positive(input.copyBytesPerSecond),
+      // Infinite where nothing is copied: such a run goes to the end of what is to make.
+      stretchBytes: input.stretchBytes === Number.POSITIVE_INFINITY ? input.stretchBytes : positive(input.stretchBytes),
       copyResource: typeof input.copyResource === "string" ? input.copyResource : null,
       prepared: withHold(input.prepared),
       // The least a request refused for memory could run on: unknown is null.

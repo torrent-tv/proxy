@@ -52,7 +52,7 @@ The request and response fields the page relies on:
     packets; `FfprobeContainer` for other formats when a strict probe reader is given;
     `SubtitleFileContainer` for a plain subtitle document), `KeyframeTable`,
     `ebml-reader.js` (the byte-level grammar of EBML), `container-text.js`
-    (shared terminal-NUL normalization), `Queue.js` (first in, first out, for the
+    (shared terminal-NUL normalization, and the decoding of a chapter's text), `Queue.js` (first in, first out, for the
     pictures and stamps that wait), `OrderedMap.js` (integer keys kept in
     order, for the walk of a Matroska file's clusters), `SampleRuns.js` and
     `mp4-sample-table.js` (an MP4's samples by the runs that state them),

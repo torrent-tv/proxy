@@ -10,6 +10,7 @@ import { ChapterBytes, chapterResult, navigationSections } from "../../services/
 import { BytesUnavailable } from "../../services/media/container/unavailable.js";
 import { runEndFrom } from "../../utils/byte-ranges.js";
 import { logger } from "../../utils/logger.js";
+import { isStated } from "../../utils/own-words.js";
 import { box, u32 } from "./helpers/mp4-file.js";
 import { element } from "./helpers/matroska-file.js";
 import { settle, until } from "./helpers/wait.js";
@@ -203,7 +204,7 @@ test("moov at head does not require headers or bytes after moov", async () => {
   assert.equal((await container.readChapters(held)).state, "available");
 });
 
-function qtFile({ edits = null, co64 = false, title = "Opening", nameBytes = null, language = 0, format = "text", external = false, fragmentedTrack = null } = {}) {
+function qtFile({ edits = null, co64 = false, title = "Opening", nameBytes = null, language = 0, format = "text", external = false, fragmentedTrack = null, mediaBoxes = [] } = {}) {
   const name = nameBytes ?? Buffer.from(title), sample = Buffer.concat([u16(name.length), name]);
   const build = (offset) => {
     const tkhd = (id, enabled) => box("tkhd", Buffer.from([0, 0, 0, enabled ? 1 : 0]), Buffer.alloc(8), u32(id));
@@ -213,7 +214,7 @@ function qtFile({ edits = null, co64 = false, title = "Opening", nameBytes = nul
       table("stts", 2, [1, 1000]), table("stsc", 3, [1, 1, 1]), co64 ? box("co64", Buffer.alloc(4), u32(1), u64(offset)) : table("stco", 1, [offset]));
     const minf = box("minf", box("dinf", box("dref", Buffer.alloc(4), u32(1), box("url ", Buffer.from([0, 0, 0, external ? 0 : 1])))), stbl);
     const mdhd = box("mdhd", Buffer.alloc(12), u32(1000), u32(1000), u16(language));
-    const track = box("trak", tkhd(2, false), ...(edits ? [box("edts", box("elst", Buffer.alloc(4), u32(edits.length), ...edits.map(([duration, media]) => Buffer.concat([u32(duration), u32(media < 0 ? 0xffffffff : media), u16(1), u16(0)]))))] : []), box("mdia", mdhd, minf));
+    const track = box("trak", tkhd(2, false), ...(edits ? [box("edts", box("elst", Buffer.alloc(4), u32(edits.length), ...edits.map(([duration, media]) => Buffer.concat([u32(duration), u32(media < 0 ? 0xffffffff : media), u16(1), u16(0)]))))] : []), box("mdia", mdhd, ...mediaBoxes, minf));
     return mp4(movie(), owner, track, ...(fragmentedTrack === null ? [] : [box("mvex", box("trex", Buffer.alloc(4), u32(fragmentedTrack), Buffer.alloc(16)))]));
   };
   const prefix = build(0);
@@ -616,3 +617,64 @@ test("a held run reaches to one past its last byte, and no further than the posi
   const ranges = [[2, 4], [8, 9]];
   assert.deepEqual([0, 2, 4, 5, 7, 8, 10, 12].map((at) => runEndFrom(ranges, at)), [0, 5, 5, 5, 7, 10, 10, 12]);
 });
+
+// A title that is not valid in its encoding is damage of the file (torrent-tv/meta#574, AC 6, OpenSpec change
+// `chapter-title-encoding`).
+
+/** Each decoder of a title: bytes that are not valid in its encoding, and a valid title with what it reads as. */
+const TITLES = [
+  ["UTF-8 title of an MP4 chapter list", (title) => [mp4(movie(), box("udta", nero([0, title]))), Mp4Container],
+    [0x43, 0xc3, 0x28], [...Buffer.from("Café")], "Café"],
+  ["UTF-16BE title of an MP4 chapter list", (title) => [mp4(movie(), box("udta", nero([0, title]))), Mp4Container],
+    [0xfe, 0xff, 0xd8, 0x00], [0xfe, 0xff, 0x04, 0x1f], "П"],
+  ["UTF-16LE title of an MP4 chapter list", (title) => [mp4(movie(), box("udta", nero([0, title]))), Mp4Container],
+    [0xff, 0xfe, 0x41], [0xff, 0xfe, 0x1f, 0x04], "П"],
+  ["UTF-8 title of a QuickTime tx3g chapter track", (title) => [qtFile({ format: "tx3g", nameBytes: title }), Mp4Container],
+    [0x43, 0xc3, 0x28], [...Buffer.from("Café")], "Café"],
+  ["title of a Matroska chapter", (title) => [mkv(minimalElement(0x1043a770, edition(atom(1, 0, title)))), MatroskaContainer],
+    [0x43, 0xc3, 0x28], [...Buffer.from("Начало")], "Начало"]
+];
+
+for (const [what, file, invalid, valid, title] of TITLES) {
+  test(`a valid ${what} is read`, async () => {
+    const { held, container } = heldFile(...file(Buffer.from(valid)));
+    assert.equal((await container.readChapters(held)).sections[0].titles[0].text, title);
+  });
+
+  test(`a ${what} that is not valid in its encoding is refused with the reader's statement`, async () => {
+    const { held, container } = heldFile(...file(Buffer.from(invalid)));
+    await assert.rejects(container.readChapters(held), (error) => isStated(error));
+  });
+
+  test(`a ${what} that is not valid ends the chapter read with the reader's words and no unexpected fault`,
+    async (t) => {
+      t.mock.method(logger, "warn", () => {});
+      const { held, container } = heldFile(...file(Buffer.from(invalid)));
+      const orchestrator = new ContainerOrchestrator();
+      orchestrator.containerFor = async () => container;
+      const answer = await orchestrator.inspect({ sourceKey: "source", fileIndex: 0, readHeld: held.read,
+        heldRanges: async () => held.ranges }, "chapters");
+      assert.deepEqual([answer.kind, answer.reason, answer.isUnexpected, typeof answer.message],
+        ["terminal", "media-read-failed", undefined, "string"]);
+    });
+}
+
+test("a language of an MP4 chapter track that is not valid UTF-8 is refused with the reader's statement",
+  async () => {
+    const elng = box("elng", Buffer.alloc(4), Buffer.from([0x65, 0xc3, 0x28]));
+    const { held, container } = heldFile(qtFile({ mediaBoxes: [elng] }), Mp4Container);
+    await assert.rejects(container.readChapters(held), (error) => isStated(error));
+  });
+
+test("every byte of a Macintosh title is a character, so such a title is always read", async () => {
+  // 0x8e is "é" in Mac OS Roman, language 0, and "О" in Mac OS Cyrillic, language 32.
+  for (const [language, expected] of [[0, "é"], [32, "О"]]) {
+    for (let byte = 1; byte < 256; byte++) {
+      const { held, container } = heldFile(qtFile({ language, nameBytes: Buffer.from([0x41, byte]) }), Mp4Container);
+      const text = (await container.readChapters(held)).sections[0].titles[0].text;
+      assert.equal(text.length, 2, `language ${language}, byte ${byte}`);
+      if (byte === 0x8e) assert.equal(text, `A${expected}`);
+    }
+  }
+});
+

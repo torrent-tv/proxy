@@ -51,9 +51,18 @@ is claimed by this implementation. The
 focused no-torrent cases cover deterministic opening, production, delivery
 and browser traces, including the saved R10 prefix counterexample. An
 unavailable value and an unobserved decision stay separate from a known
-exclusion. The released typed contract has no #601 release/presentation or
-#265 render record; those rows remain explicitly blocked rather than scored
-from unrelated records. In the planning server pin
+exclusion. Older released typed contracts have no #601 release/presentation or
+#265 render record; those rows remain explicitly blocked in their original
+dictionaries rather than scored from unrelated records. The exact 0.18.1
+adapter admits the four published observation families according to
+[integration-601.md](integration-601.md). Independent inventory boundaries
+without an emitted typed fact remain unavailable. Local computed/read service
+is not multiplied by retained or running forecast results, and a kept positive
+wait cannot release a gate. The browser publication cut does not know
+subsequent results or confirmation. A numeric display remains the original
+stated estimate until its own clearance, replacement or expiration; a seek
+report closes the sent position rather than changing the intent. Current
+proxy subtitle selection aliases remain distinct even on the same track. In the planning server pin
 (`cdd357b69b0c`, `public/domain/actual-action-trace.js`, clock emission),
 the snapshot-age record uses the producer role `proxy` rather than the
 remote process incarnation. The paired opening witness does not carry an
@@ -68,7 +77,8 @@ guards retain the browser's B1 allocation predecessor, exact current
 parse occurrences, and owner-local predecessor order across an
 uninterrupted epoch without claiming browser-clock alignment. The typed producer still does
 not independently record the positive native debounce (S0), stalled recovery
-(C1.4) or the remaining #601 release boundaries on every path. Paired
+(C1.4) or every historical #601 boundary. The checker preserves those gaps;
+its offline mapping tests are not installed-field acceptance. Paired
 released-source and field acceptance is tracked in section 3.
 
 ## Verification ownership

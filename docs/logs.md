@@ -1495,3 +1495,30 @@ placing that clock on the browser timeline. A completed parse in an old
 attempt, consumer or seek scope cannot close the current parse. The
 browser's allocation dispatch names its preceding seek answer; deleting
 that answer does not remove the independently witnessed requirement.
+
+
+For exactly contract 0.18.1 (proxy 2.123.2, server 0.79.7), the checker
+also admits the published readiness, subtitle, frame and display observation
+families. Earlier supported contract manifests keep their original dictionary;
+unknown patch versions are refused. Computed readiness and completed subtitle
+read brackets preserve owner-local measured milliseconds. Retained and running
+readiness results do not repeat or price their originating run; a missing
+request, result origin, or completion remains diagnostic. A retained result
+must state a positive wait and cannot release a readiness gate. Browser request
+receipts admit only their own exact remote watermark, not a time-matched
+proxy suffix. Subtitle selection aliases are local to each owner. An explicit
+current proxy selection cannot be satisfied by an obsolete alias on the same
+track, and a browser cue installation does not certify proxy publication.
+A seek report acknowledgement must name the actual dispatched position and
+captured seek scope, without changing the action's original target.
+
+An advancing frame needs eligible, increasing frame and media-time samples
+and matching confirmation; audio is bypassed only when explicitly absent.
+The canonical first frame and later publication of its confirmation and action
+end are separate marks. A numeric display is reported from its own publication
+cut through subsequent cuts (including the first second) until it is cleared,
+replaced or expires. The originally stated raw seconds and display revision
+are retained without recalculation, prediction scoring or evidence of paint. Permission, holds, readiness dispositions, and display changes do not
+supply decoder or future service. Published observations do not make
+unemitted historical inventory boundaries available. Paired installed-field
+acceptance remains governed by the active #603 specification.

@@ -7,7 +7,7 @@
  */
 import { OPENING_ROW_IDS, ownsOpeningRow } from "../../contract/actual-trace.js";
 import { DELIVERY_ROW_IDS } from "../../contract/delivery-trace.js";
-import { contractAdapter } from "./intake.js";
+import { contractAdapter, OBSERVATION_EVENTS } from "./intake.js";
 
 const audit = [
   ["A0", "E", 596, 282, "Accept viewer action; set `t0`. Input or chosen file → t0 on browser clock. Single file keeps original mark, playlist choice restarts it. Seek starts at intent. Action event, no price.", "+..D"],
@@ -290,6 +290,106 @@ function mapping(key, producerIssue) {
     policy: "require the independently activated occurrence; accept no synthesized #601 completion" };
 }
 
+// The observation vocabulary is versioned independently of the historical
+// opening and delivery registries. Selectors are also the reverse map: each
+// admitted phase either witnesses these exact boundaries or is supporting only.
+const readinessProxy = "torrent-tv/proxy@b2a6e8689c0d:services/server/ViewerRequests.js";
+const readinessBrowser = "torrent-tv/server@8e5ef13f4f65:public/";
+const readinessRequest = `${readinessBrowser}domain/actual-action-trace.js`;
+const readinessGate = `${readinessBrowser}domain/readiness-observation.js`;
+const subtitleBrowser = `${readinessBrowser}components/loading/SubtitlePlayback.js`;
+const subtitleProxy = "torrent-tv/proxy@b2a6e8689c0d:services/media/SubtitleOrchestrator.js";
+const subtitleIndex = "torrent-tv/proxy@b2a6e8689c0d:services/server/PreparationReads.js";
+const loadingBrowser = `${readinessBrowser}components/loading/loading.js`;
+const pictureBrowser = `${readinessBrowser}domain/picture-holds.js`;
+const frameBrowser = `${readinessBrowser}domain/first-advancing-frame.js`;
+const displayBrowser = `${readinessBrowser}components/waiting/waiting.js`;
+const selector = (event, owner, phase, anchor, fields = {}) => ({
+  event: [event], owner: [owner], phase: phase.split(" "), anchor,
+  identity: ["page", "action", "revision", "consumer", "seekId", "incarnation"], ...fields
+});
+const readiness = (phase, anchor, fields = {}) => selector("readiness-observation", "browser", phase, anchor,
+  { identity: ["page", "action", "revision", "consumer", "seekId", "incarnation", "request", "gate"], ...fields });
+const proxyReadiness = phase => selector("readiness-observation", "proxy", phase, readinessProxy,
+  { identity: ["page", "action", "revision", "consumer", "seekId", "incarnation", "request", "result"] });
+const subtitle = (owner, phase, anchor) => selector("subtitle-observation", owner, phase, anchor,
+  { identity: ["page", "action", "revision", "consumer", "seekId", "incarnation", "request", "track", "selection"] });
+const frame = (phase, anchor, fields = {}) => selector("frame-observation", "browser", phase, anchor, fields);
+const display = selector("display-observation", "browser", "rendered cleared unshown miss", displayBrowser,
+  { identity: ["page", "action", "revision", "consumer", "seekId", "incarnation", "forecastRevision", "overlaySequence"] });
+const gateRequest = gate => readiness("requested received ended", readinessRequest,
+  { gate: [gate], implicitGate: true, requiredFields: ["request"] });
+const evaluated = gate => readiness("evaluated", readinessRequest, { gate: [gate], requiredFields: ["request", "verdict"] });
+const nextAsk = gate => readiness("scheduled woken", readinessGate, { gate: [gate] });
+const gateRelease = gate => readiness("released", readinessGate, { gate: [gate], outcome: ["released"] });
+const seekHold = states => frame("hold", pictureBrowser, { actionKind: ["seek"], state: states.split(" "), holdOwner: "seek" });
+const observationSelectors = new Map([
+  ["A14", [subtitle("browser", "selection", subtitleBrowser)]],
+  ["Age", [readiness("received", readinessRequest, { anyField: ["proxyMs", "transitMs", "statedAgeMinMs", "statedAgeMaxMs"] })]],
+  ["C1", [gateRelease("start")]],
+  ["C1.1", [gateRequest("start")]],
+  ["C1.2", [evaluated("start")]],
+  ["C1.6", [nextAsk("start")]],
+  ["C3", [subtitle("browser", "veto", subtitleBrowser)]],
+  ["S1.1", [frame("intent", loadingBrowser, { actionKind: ["seek"] })]],
+  ["S1.4", [seekHold("taken skipped")]],
+  ["S1.5", [frame("loader-stop", loadingBrowser, { actionKind: ["seek"] })]],
+  ["S1.6", [frame("loader-restart", loadingBrowser, { actionKind: ["seek"] })]],
+  ["B4.seek", [frame("report-scheduled report-woken report-dispatched report-acknowledged report-skipped", loadingBrowser,
+    { actionKind: ["seek"] })]],
+  ["S2.1", [gateRequest("seek")]],
+  ["S2.2", [evaluated("seek")]],
+  ["S2.6", [nextAsk("seek")]],
+  ["S2.7", [gateRelease("seek"), seekHold("released superseded")]],
+  ["C4", [frame("permission", loadingBrowser, { state: ["ready-signal"] })]],
+  ["C5", [frame("play", `${readinessBrowser}components/player/player.js`, { state: ["called", "fulfilled", "rejected"] }),
+    frame("playing", loadingBrowser)]],
+  ["C6", [frame("candidate", frameBrowser)]],
+  ["C6a", [frame("playing", loadingBrowser, { actionKind: ["seek"] })]],
+  ["C7", [frame("confirmed", loadingBrowser)]],
+  ["P14", [proxyReadiness("computed failed stale")]],
+  ["SubPackets", [subtitle("proxy", "list index-pending", subtitleProxy), subtitle("proxy", "index-pending", subtitleIndex)]],
+  ["SubCues", [subtitle("proxy", "missing read failed", subtitleProxy)]],
+  ["SubDelivery", [subtitle("proxy", "published unchanged rejected stale", subtitleProxy),
+    subtitle("browser", "installed", subtitleBrowser)]],
+  ["SubVeto", [subtitle("browser", "veto", subtitleBrowser)]],
+  ["Stored", [proxyReadiness("retained")]],
+  ["Busy", [proxyReadiness("running")]],
+  ["Observe", [gateRelease("start"), gateRelease("seek")]],
+  ["Safe", [evaluated("start"), evaluated("seek")]],
+  ["Permission", [frame("permission", loadingBrowser, { state: ["pending", "granted", "external"] })]],
+  ["Decode", [frame("callback", frameBrowser)]],
+  ["Present", [frame("candidate", frameBrowser)]],
+  ["Confirm", [frame("confirmed", loadingBrowser)]],
+  ["Compose", [frame("confirmed", loadingBrowser)]],
+  ["Render", [display]],
+  ["Outcome", [selector("action", "browser", "end", readinessRequest)]],
+  ["SeekHold", [seekHold("taken released superseded skipped")]],
+  ["SeekCommand", [frame("seek-command", loadingBrowser, { actionKind: ["seek"], state: ["started", "ended"] })]],
+  ["Visibility", [display]]
+]);
+
+function matchesObservation(record, selector, actionKind) {
+  if (!selector.event.includes(record.event) || !selector.owner.includes(record.producer) || !selector.phase.includes(record.phase)) return false;
+  if (selector.actionKind && actionKind !== undefined && !selector.actionKind.includes(actionKind)) return false;
+  if (selector.holdOwner === "seek" && !/^seek(?:-\d+)?$/.test(record.owner ?? "")) return false;
+  if (selector.state && !selector.state.includes(record.state) || selector.outcome && !selector.outcome.includes(record.outcome)) return false;
+  if (selector.requiredFields?.some(field => record[field] === undefined) ||
+    selector.anyField && !selector.anyField.some(field => record[field] !== undefined)) return false;
+  if (selector.gate) {
+    // Request/receipt transport facts have no gate; selection is made from
+    // the immutable action kind. Gate-specific facts carry their own gate.
+    const gate = record.gate ?? (selector.implicitGate && actionKind !== undefined ? actionKind === "seek" ? "seek" : "start" : undefined);
+    if (gate === undefined) return Boolean(selector.implicitGate && actionKind === undefined);
+    if (!selector.gate.includes(gate)) return false;
+    if (actionKind !== undefined && gate !== (actionKind === "seek" ? "seek" : "start")) return false;
+  }
+  return true;
+}
+
+const observationRows = (record, actionKind) => [...observationSelectors].filter(([, selectors]) =>
+  selectors.some(rule => matchesObservation(record, rule, actionKind))).map(([key]) => key);
+
 function occurrence(producerIssue) {
   if (producerIssue === 596) return { identity: ["page", "action", "revision"], due: "matching action disposition" };
   if (producerIssue === 597) return { identity: ["page", "action", "revision", "attempt", "generation", "owner", "op", "resource"],
@@ -320,6 +420,17 @@ export const rowsByKey = new Map(rows.map(row => [row.key, row]));
 // Intake validates the original published historical wire dictionary before
 // this projection. No version string revives a row in the current dictionary.
 export function inventoryForContract(contractVersion) {
+  if (contractAdapter(contractVersion) === "readiness-observations") {
+    return { ...inventory, rows: inventory.rows.map(row => {
+      const selectors = observationSelectors.get(row.key);
+      if (row.producerIssue !== 601 && !selectors) return row;
+      if (row.producerIssue !== 601) return { ...row, mapping: { ...row.mapping, selectors: [...row.mapping.selectors, ...selectors] } };
+      return { ...row, occurrence: { ...row.occurrence, identity: [...new Set(selectors?.flatMap(rule => rule.identity) ?? row.occurrence.identity)] },
+        mapping: selectors ? { status: "current", anchor: selectors[0].anchor, selectors,
+        policy: "exact published observation scope; evidence is not a prediction or physical service" } :
+        { status: "unavailable", anchor: null, selectors: [], policy: "no independent typed producer boundary in 0.18.1" } };
+    }) };
+  }
   if (contractAdapter(contractVersion) !== "session-retry") return inventory;
   return { ...inventory, rows: inventory.rows.map(row => row.key === "SessionRetry" ? {
     ...row, mapping: { ...row.mapping, status: "historical", anchor: "torrent-tv/proxy@contract-v0.15.0:contract/delivery-trace.js#DELIVERY_ROW_IDS",
@@ -351,9 +462,11 @@ function rowsForProcess(process, owner) {
  * Job-associated counters, samples, claims and dependency edges are joined
  * via the physical job index and must not clone work onto every possible row.
  */
-export function recordRows(record, contractVersion) {
+export function recordRows(record, contractVersion, actionKind = undefined) {
   const { event, producer, row, phase, kind, outcome } = record;
   if (typeof event !== "string") return null;
+  const observations = contractAdapter(contractVersion) === "readiness-observations";
+  if (OBSERVATION_EVENTS.has(event)) return observations ? observationRows(record, actionKind) : null;
   if (event === "opening-cut" || event === "delivery-cut") return [];
   if (event.startsWith("opening-")) return openingRows.has(row) ? [row] : null;
   if (event === "delivery-edge") return deliveryRows.has(row) ||
@@ -362,6 +475,7 @@ export function recordRows(record, contractVersion) {
     const keys = ["A0"];
     if (kind === "playlist") keys.push("FileChoice");
     if (phase === "end" && ["cancelled", "superseded"].includes(outcome)) keys.push("Abort");
+    if (observations && event === "action") keys.push(...observationRows(record, actionKind));
     return keys;
   }
   if (event === "clock") return ["Age"];
@@ -416,8 +530,9 @@ export function orphanRequirements(contractVersion) {
         exactSet(actual.event, expected.event) && exactSet(actual.owner, expected.owner) &&
         ["kind", "phase", "outcome", "relation", "same", "identity"].every(field => expected[field] === undefined || exactSet(actual[field], expected[field])) &&
         actual.requires === expected.requires)) :
-      row.producerIssue === 598 && selectors.some(selector => selector.process === row.key && selector.event.includes("job") &&
-        exactSet(selector.owner, workOwners(row.key)));
+      row.producerIssue === 598 ? selectors.some(selector => selector.process === row.key && selector.event.includes("job") &&
+        exactSet(selector.owner, workOwners(row.key))) :
+      row.producerIssue === 601 && (observationSelectors.get(row.key) ?? []).every(expected => selectors.some(actual => actual === expected));
     if (!valid || !covered) result.push(row.key);
   }
   return [...new Set(result)].sort();

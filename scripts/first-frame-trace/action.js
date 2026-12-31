@@ -117,7 +117,12 @@ export function cutMarkers(lifecycle) {
       continue;
     }
     const marker = record.event === "opening-cut" || record.event === "delivery-cut";
-    const change = ["opening-state", "delivery-range", "identity", "clock"].includes(record.event) ||
+    const observation = ["readiness-observation", "subtitle-observation", "frame-observation", "display-observation"].includes(record.event);
+    // The callback sequence may be long; each actual change is retained, subject
+    // to the existing cut and expansion limits. A render is a stated number,
+    // not a clock-aligned forecast or proof of a paint.
+    const render = record.event === "display-observation" && record.phase === "rendered";
+    const change = observation || ["opening-state", "delivery-range", "identity", "clock"].includes(record.event) ||
       record.event === "action" && record.phase === "revise" ||
       record.event === "opening-link" && ["attach", "detach", "satisfy", "retain"].includes(record.phase) ||
       record.event === "delivery-edge" && ["release", "ack", "discard"].includes(record.phase) ||
@@ -127,13 +132,15 @@ export function cutMarkers(lifecycle) {
       const { at: _at, observedAt: _observedAt, version: _version, sequence: _sequence, ...fact } = record;
 
       const subject = JSON.stringify([record.event, record.row, record.scope ?? choose(record, SCOPE),
-        record.op, record.resource, record.attempt, record.kind, record.relation]);
+        record.op, record.resource, record.attempt, record.kind, record.relation,
+        ...observation ? [record.event === "display-observation" ? null : record.phase, record.request, record.result, record.gate, record.selection, record.track,
+          record.owner, record.overlaySequence, record.forecastRevision] : []]);
       const value = JSON.stringify(fact);
       if (decisions.get(subject) === value) continue;
       decisions.set(subject, value);
     }
     if (marker && record.kind === "intent" && record.sequence === first.record.sequence) continue;
-    stamps.push({ kind: "evidence-change", at: publication(record), sequence: record.sequence, entry });
+    stamps.push({ kind: render ? "render" : "evidence-change", at: publication(record), sequence: record.sequence, entry });
   }
   const order = ["intent", "evidence-change", "render", "first-second", "terminal"];
   return stamps.sort((a, b) => a.at - b.at || a.sequence - b.sequence || order.indexOf(a.kind) - order.indexOf(b.kind));

@@ -1,10 +1,11 @@
 import { activation, buildDecisions } from "./activation.js";
 import { choose, currentOccurrenceScope, scoped, slot } from "./action.js";
-import { diagnostic } from "./intake.js";
+import { diagnostic, OBSERVATION_EVENTS } from "./intake.js";
+import { hasObservationRequest, observationRequestKey, observationRequests, sameObservationScope } from "./evidence.js";
 import { inventoryForContract, recordRows } from "./inventory.js";
 
 const coords = ["revision", "attempt", "generation", "consumer", "request", "seekId", "job", "op", "resource", "epoch",
-  "track", "output", "selection", "run", "segment", "item", "buffer"];
+  "track", "output", "selection", "run", "segment", "item", "buffer", "result", "gate", "overlaySequence", "forecastRevision"];
 const keyOf = (...values) => JSON.stringify(values);
 const emptyBounds = () => ({ start: { min: null, max: null }, end: { min: null, max: null } });
 const openKey = record => keyOf(record.incarnation, record.row, record.op, record.resource);
@@ -23,6 +24,7 @@ const states = { unknown: "unknown", "not-released": "eligible", queued: "queued
 const outcomes = { success: "completed", "no-change": "completed", failed: "failed", cancelled: "cancelled",
   superseded: "cancelled", timeout: "failed", refused: "failed", "no-frame": "failed", pending: "blocked" };
 const metadata = new Set(["opening-cut", "delivery-cut", "stream", "loss", "discontinuity"]);
+const isObservation = record => OBSERVATION_EVENTS.has(record.event);
 
 function status(record) {
   if (record.event === "opening-state") return states[record.state] ?? "unknown";
@@ -37,7 +39,7 @@ function status(record) {
 
 function occurrenceKey(key, identity) {
   return keyOf(key, Object.fromEntries(["page", "action", "revision", "attempt", "generation", "consumer", "seekId",
-    "owner", "job", "op", "request", "resource", "track", "item", "buffer"].flatMap(field =>
+    "owner", "job", "op", "request", "resource", "track", "item", "buffer", ...identity.observation ? ["selection", "result", "gate", "overlaySequence", "forecastRevision", "holdOwner"] : []].flatMap(field =>
     identity[field] === undefined || field === "request" && identity.op !== undefined ? [] : [[field, identity[field]]])));
 }
 
@@ -47,7 +49,11 @@ function identityFor(selected, record, witness = {}) {
 
   // A null seek ID on a delivery scope explicitly means no seek, rather
   // than an unknown coordinate that may inherit an old seek from a link.
-  if (record.scope?.seekId === null) values.seekId = null;
+  if (record.scope?.seekId === null || isObservation(record) && record.seekId === null) values.seekId = null;
+  if (isObservation(record)) {
+    values.observation = true;
+    if (record.event === "frame-observation" && record.phase === "hold") values.holdOwner = record.owner;
+  }
   return { page: selected.page, action: selected.action, ...values, owner: record.jobOwner ?? record.incarnation };
 }
 
@@ -105,14 +111,14 @@ function collect(entries, selected, lifecycle, focused, contractVersion) {
 
   const namedJobs = new Map();
   for (const { record } of entries) if (record.event === "job" && work.has(jobKey(record))) {
-    const keys = recordRows(record, contractVersion);
+    const keys = recordRows(record, contractVersion, selected.kind);
     if (keys?.length) namedJobs.set(jobKey(record), { keys, resource: record.resource });
   }
 
   for (const entry of entries) {
     const { record } = entry;
     if (metadata.has(record.event)) continue;
-    const keys = recordRows(record, contractVersion);
+    const keys = recordRows(record, contractVersion, selected.kind);
     const direct = scoped(record, selected) && record.event !== "dependency";
     if (record.event === "delivery-range" && direct) {
 
@@ -163,6 +169,476 @@ const terminal = new Set(["completed", "cached", "failed", "cancelled", "externa
 const explicitUnknown = new Set(["not-observed", "unsupported", "native-internals", "workload-unknown",
   "device-service-unobserved", "unavailable", "first-peer-pending", "no-usable-wire"]);
 
+const observationScopeKey = record => keyOf(record.page, record.action, record.revision, record.seekId, record.consumer);
+const observationActionKey = record => keyOf(record.page, record.action, record.revision);
+const releases = verdict => verdict === "release" || verdict === "ready";
+const exactFrame = (left, right) => left.mediaTime === right.mediaTime && left.presentedFrames === right.presentedFrames;
+const isSeekHold = record => /^seek(?:-\d+)?$/.test(record.owner ?? "");
+const inRange = (ranges, at) => ranges?.some(([start, end]) => start <= at && at < end);
+const hasCoverage = (record, audio = false) => {
+  const ranges = audio ? record.audioRanges : record.ranges;
+  const count = audio ? record.audioRangeCount : record.rangeCount;
+  // The producer checks the complete ranges before retaining a bounded prefix.
+  return (audio ? record.audioCovered : record.videoCovered) === true &&
+    (!ranges || count > ranges.length || inRange(ranges, record.mediaTime));
+};
+const frameEligible = record => record.paused === false && record.seeking === false && record.holds?.length === 0 &&
+  !record.reason && record.presentedFrames > 0 && Number.isFinite(record.mediaTime) && hasCoverage(record) &&
+  (record.audioRequirement === "absent" || record.audioRequirement === "required" && hasCoverage(record, true) &&
+    Number.isFinite(record.audioBaseline) && record.audioDecodedBytes > record.audioBaseline &&
+    (record.audioDelta === undefined || record.audioDelta === record.audioDecodedBytes - record.audioBaseline));
+const advances = (before, after) => before && before.at <= after.at &&
+  after.presentedFrames > before.presentedFrames && after.mediaTime > before.mediaTime;
+
+// Verify the published observer's two-sample rule in the same captured
+// attempt. Canonical and confirmation marks are distinct. A later callback,
+// no matter how close, cannot establish an absent candidate or consent.
+function frameProof(group, selected, lifecycle, result, mark) {
+  let previous = null;
+  let paused = null;
+  let callback = null;
+  let candidateFor = null;
+  let pending = null;
+  let count = null;
+  let baseline = null;
+  let confirmed = false;
+  let intent = null;
+  let playing = null;
+  let requiredReport = false;
+  let report = null;
+  let hold = null;
+  const candidates = new Map();
+  const reset = () => { previous = paused = callback = candidateFor = pending = null; };
+  for (const entry of group) {
+    const r = entry.record;
+    switch (r.phase) {
+      case "intent":
+        reset(); candidates.clear(); count = baseline = null; confirmed = false; playing = null; report = null; hold = null;
+        intent = r.startedAt === lifecycle.begins.get(r.revision)?.record.originAt ? entry : null;
+        if (!intent) mark(entry, { state: "unknown", reason: "unproved-frame-intent", invalid: true });
+        requiredReport = r.reportRequired === true;
+        break;
+      case "report-scheduled":
+        if (r.reportRequired === true) requiredReport = true;
+        break;
+      case "report-dispatched":
+        if (r.reportRequired === true) requiredReport = true;
+        // The native debounce may send the element's later position. The
+        // intent keeps its original target; only the dispatched position and
+        // its captured seek scope can identify the acknowledgement.
+        if (intent && Number.isFinite(r.targetSeconds)) report = { dispatch: entry, ack: null };
+        break;
+      case "report-acknowledged":
+        if (report && r.targetSeconds === report.dispatch.record.targetSeconds && sameObservationScope(report.dispatch.record, r)) {
+          report.ack = entry;
+          mark(entry, { evidence: [report.dispatch.source] });
+        } else mark(entry, { state: "unknown", reason: "missing-report-dispatch", invalid: true });
+        break;
+      case "hold":
+        if (isSeekHold(r)) {
+          if (r.state === "taken") hold = entry;
+          if (r.state === "released" || r.state === "superseded") {
+            if (!hold || hold.record.owner !== r.owner || (r.targetSeconds !== undefined && hold.record.targetSeconds !== undefined &&
+              r.targetSeconds !== hold.record.targetSeconds)) mark(entry, { state: "unknown", reason: "missing-hold-owner", invalid: true });
+            else { mark(entry, { evidence: [hold.source] }); hold = null; }
+          }
+        }
+        if (r.state === "taken" || r.state === "superseded") reset();
+        break;
+      case "disposition": reset(); break;
+      case "media-event":
+        if (["pause", "seeking", "suspended", "emptied", "ended", "error"].includes(r.state)) reset();
+        break;
+      case "permission":
+        if (r.state === "external") reset();
+        break;
+      case "playing": playing = entry; break;
+      case "callback": {
+        if (callback && !sameObservationScope(callback.record, r)) { reset(); count = baseline = null; }
+        if (Number.isFinite(r.audioDecodedBytes)) {
+          if (count !== null && r.audioDecodedBytes < count) { reset(); baseline = r.audioDecodedBytes; }
+          else if (baseline === null && Number.isFinite(r.audioBaseline)) baseline = r.audioBaseline;
+          count = r.audioDecodedBytes;
+        }
+        const audioBaselineValid = r.audioRequirement !== "required" || baseline !== null && r.audioBaseline === baseline;
+        const reportSatisfied = !requiredReport || report?.ack && sameObservationScope(report.ack.record, r);
+        const valid = intent && !confirmed && audioBaselineValid && frameEligible(r) && reportSatisfied && !hold;
+        callback = entry;
+        pending = candidateFor = null;
+        if (!valid) {
+          reset();
+          if (r.paused === true && r.seeking === false && r.holds?.length === 0 && hasCoverage(r) && selected.kind === "seek") paused = entry;
+          mark(entry, { state: "blocked", reason: r.reason ?? "frame-coverage-unproved" });
+          break;
+        }
+        const canonical = previous && sameObservationScope(previous.record, r) && advances(previous.record, r) ? previous :
+          paused && sameObservationScope(paused.record, r) && advances(paused.record, r) ? entry : null;
+        if (canonical) {
+          pending = { canonical, advancing: entry };
+          if (canonical === entry) candidateFor = entry;
+        } else if (!previous || previous.record.presentedFrames !== r.presentedFrames) {
+          previous = entry;
+          candidateFor = entry;
+        }
+        paused = null;
+        break;
+      }
+      case "candidate":
+        if (callback && candidateFor === callback && sameObservationScope(r, callback.record) && r.frameAt === callback.record.at && exactFrame(r, callback.record) && frameEligible(r)) {
+          candidates.set(callback, entry);
+          mark(entry, { evidence: [callback.source] });
+        } else mark(entry, { state: "unknown", reason: "unproved-frame-candidate", invalid: true });
+        candidateFor = null;
+        break;
+      case "confirmed": {
+        const canonical = pending?.canonical;
+        const advancing = pending?.advancing;
+        const candidate = candidates.get(canonical);
+        const end = lifecycle.ends.get(r.revision)?.record;
+        if (confirmed || !canonical || !advancing || !candidate || !sameObservationScope(r, canonical.record) || !sameObservationScope(r, advancing.record) || r.frameAt !== canonical.record.at || r.confirmedAt !== advancing.record.at ||
+            !exactFrame(r, canonical.record) || end && (end.outcome !== "success" || (end.endedAt ?? end.at) !== r.frameAt)) {
+          mark(entry, { state: "unknown", reason: "unproved-advancing-frame", invalid: true });
+        } else {
+          const evidence = [...new Set([canonical, candidate, advancing, entry])].map(value => value.source);
+          mark(entry, { state: "completed", evidence });
+          const start = selected.kind === "seek" ? intent?.record.startedAt : playing?.record.at;
+          const validStart = Number.isFinite(start) && start <= r.frameAt;
+          const bounds = validStart ? { start: { min: start, max: start }, end: { min: r.frameAt, max: r.frameAt } } : emptyBounds();
+          mark(candidate, { frameSpan: { state: validStart ? "completed" : "unknown", bounds,
+            evidence: [...evidence, ...(selected.kind === "seek" ? [intent?.source] : [playing?.source])].filter(Boolean) } });
+          if (selected.kind === "seek" && playing && playing.record.at <= r.frameAt) mark(playing, { tail: {
+            state: "completed", bounds: { start: { min: playing.record.at, max: playing.record.at }, end: { min: r.frameAt, max: r.frameAt } },
+            evidence } });
+          confirmed = true;
+          result.confirmed.add(entry);
+        }
+        reset(); break;
+      }
+    }
+  }
+  if (intent && requiredReport && !report?.ack) result.reportMissing.push({ witness: report?.dispatch ?? intent, scope: intent.record });
+  if (hold) result.holdPending.push(hold);
+}
+
+// Scoped observations have a separate authority from generic request/job
+// envelopes. Result origins are owner-local; association with a request is
+// proven by the captured browser declaration, not by delay or clock proximity.
+function observationAnalysis(entries, selected, lifecycle, marker, enabled) {
+  const result = { checks: new Map(), diagnostics: [], rules: new Map(), confirmed: new Set(), reportMissing: [], holdPending: [] };
+  if (!enabled) return result;
+  const observations = entries.filter(({ record }) => isObservation(record) && scoped(record, selected));
+  const ids = observationRequests(entries);
+  const current = entry => entry.record.revision === lifecycle.scope.revision && currentOccurrenceScope(entry.record, lifecycle.scope);
+  const terminalDue = Boolean((!marker || marker.kind === "terminal") && lifecycle.end);
+  const mark = (entry, fact) => result.checks.set(entry.record, { ...result.checks.get(entry.record), ...fact });
+  const issue = (code, entry, row, field, affects = ["logging", "integration"]) => result.diagnostics.push(diagnostic(code, {
+    row, identity: identityFor(selected, entry.record), source: entry.source, field, affects
+  }));
+  const require = (key, witness, due = terminalDue, reason = "published-independent-observation") => {
+    if (witness && current(witness)) result.rules.set(key, { applicability: "required", due, witness, reason });
+  };
+  const exclude = (key, witness, reason) => {
+    if (witness && current(witness)) result.rules.set(key, { applicability: "excluded", due: false, witness, reason });
+  };
+  const group = (list, key) => {
+    const groups = new Map();
+    for (const entry of list) {
+      const id = key(entry.record);
+      if (!groups.has(id)) groups.set(id, []);
+      groups.get(id).push(entry);
+    }
+    return groups;
+  };
+  const browser = observations.filter(({ record }) => record.producer === "browser");
+  const proxy = observations.filter(({ record }) => record.producer === "proxy");
+  const bReady = browser.filter(({ record }) => record.event === "readiness-observation");
+  const pReady = proxy.filter(({ record }) => record.event === "readiness-observation");
+  const bRequests = group(bReady.filter(({ record }) => record.request !== undefined), observationRequestKey);
+  const pRequests = group(pReady, observationRequestKey);
+  const accepted = new Map();
+  const requested = new Map();
+  const prefix = selected.kind === "seek" ? "S2" : "C1";
+  const gate = selected.kind === "seek" ? "seek" : "start";
+  for (const [key, list] of bRequests) {
+    const sends = list.filter(({ record }) => record.phase === "requested");
+    const receipts = list.filter(({ record }) => ["received", "ended"].includes(record.phase));
+    const send = sends.length === 1 ? sends[0] : null;
+    const receipt = receipts.length === 1 ? receipts[0] : null;
+    const valid = send && hasObservationRequest(ids, send.record) && ids.get(key)?.some(identity => identity.sequence < send.record.sequence);
+    if (valid) requested.set(key, send);
+    if (send) require(prefix + ".1", send, terminalDue);
+    if (receipt) {
+      require(prefix + ".1", receipt, true);
+      const r = receipt.record;
+      const matching = valid && sameObservationScope(send.record, r) && send.record.sequence < r.sequence &&
+        send.record.requestedAt !== undefined && r.requestedAt === send.record.requestedAt &&
+        (r.phase === "ended" || r.receivedAt >= r.requestedAt);
+      if (!matching) {
+        mark(receipt, { state: "unknown", reason: "missing-readiness-request", invalid: true });
+        issue("missing-identity", receipt, prefix + ".1", "request");
+      } else if (r.phase === "received" && (r.outcome === undefined || r.outcome === "accepted")) {
+        accepted.set(key, receipt);
+        if (!marker && !(pRequests.get(key) ?? []).some(value => sameObservationScope(value.record, r))) {
+          issue("missing-readiness-result", receipt, "P14", "request");
+          require("P14", receipt, true);
+        }
+      }
+    }
+    if (sends.length > 1 || receipts.length > 1) {
+      for (const entry of [...sends, ...receipts]) mark(entry, { state: "unknown", reason: "conflicting-request", invalid: true });
+      issue("conflicting-duplicate", sends[0] ?? receipts[0], prefix + ".1", "request");
+    }
+    if (terminalDue && send && !receipt) {
+      mark(send, { state: "unknown", reason: "missing-terminal", invalid: true });
+      issue("missing-terminal", send, prefix + ".1", "response");
+    }
+  }
+  const remoteMatch = r => {
+    const send = requested.get(observationRequestKey(r));
+    return send && sameObservationScope(send.record, r) && hasObservationRequest(ids, r);
+  };
+  const origins = new Map(), runs = new Map();
+  const resultKey = (r, id = r.result) => keyOf(r.incarnation, id);
+  for (const entry of pReady) {
+    const r = entry.record;
+    if (!remoteMatch(r)) { mark(entry, { state: "unknown", reason: "missing-readiness-request", invalid: true }); issue("missing-identity", entry, "P14", "request"); continue; }
+    if (pRequests.get(observationRequestKey(r)).length !== 1) {
+      mark(entry, { state: "unknown", reason: "conflicting-readiness-response", invalid: true });
+      issue("conflicting-duplicate", entry, "P14", "request"); continue;
+    }
+    // The released stored-forecast.js keeps only a waiting, positive-delay
+    // result. A ready claim or an exhausted delay is not a retained answer.
+    if (r.phase === "retained" && !(r.ready === false && r.delaySeconds > 0)) {
+      mark(entry, { state: "unknown", reason: "contradictory-retained-readiness", invalid: true });
+      issue("contradictory-readiness-result", entry, "Stored", "ready");
+      continue;
+    }
+    const key = resultKey(r);
+    if (r.phase === "computed" || r.phase === "failed" && r.ready === false && r.delayOrigin !== undefined && r.delaySeconds > 0) {
+      if (!origins.has(key)) origins.set(key, []);
+      origins.get(key).push(entry);
+    }
+    const ended = r.phase === "retained" ? r.predecessor : ["computed", "failed", "stale"].includes(r.phase) ? r.result : undefined;
+    if (ended !== undefined) {
+      const id = resultKey(r, ended);
+      if (!runs.has(id)) runs.set(id, []);
+      runs.get(id).push(entry);
+    }
+  }
+  for (const entry of pReady) {
+    const r = entry.record;
+    if (result.checks.get(r)?.invalid) continue;
+    const origin = origins.get(resultKey(r)) ?? [];
+    const resolution = runs.get(resultKey(r)) ?? [];
+    const priorOrigin = origin.length === 1 && origin[0].record.sequence < r.sequence && sameObservationScope(origin[0].record, r) &&
+      origin[0].record.ready === false && origin[0].record.delaySeconds > 0;
+    if (origin.length > 1 || r.phase === "retained" && !priorOrigin || r.phase === "running" && !resolution.some(ended => ended.record.sequence > r.sequence && sameObservationScope(ended.record, r)) && !marker) {
+      mark(entry, { state: "unknown", reason: "missing-readiness-result", invalid: true });
+      issue("missing-readiness-result", entry, r.phase === "retained" ? "Stored" : r.phase === "running" ? "Busy" : "P14", "result");
+    } else if (r.phase === "retained" && priorOrigin) mark(entry, { evidence: [origin[0].source] });
+    // Do not add a retained origin to numeric operation evidence: the result
+    // is shared, but only its own computed occurrence carries service.
+  }
+  const evaluations = new Map();
+  const gateEntries = bReady.filter(current);
+  for (const entry of gateEntries) {
+    const r = entry.record;
+    if (r.phase === "evaluated" && r.gate === gate) {
+      const answer = accepted.get(observationRequestKey(r));
+      if (!answer || answer.record.sequence >= r.sequence || !sameObservationScope(answer.record, r)) {
+        mark(entry, { state: "unknown", reason: "missing-readiness-response", invalid: true });
+        issue("missing-dependency", entry, prefix + ".2", "request");
+      } else {
+        const retained = (pRequests.get(observationRequestKey(r)) ?? []).find(value =>
+          value.record.phase === "retained" && sameObservationScope(value.record, r));
+        // Browser observations need not include a stored flag: the matching
+        // proxy disposition has its own authority. A kept result cannot
+        // satisfy a release, even if a browser verdict claims otherwise.
+        if (releases(r.verdict) && (retained || answer.record.stored === true)) {
+          mark(entry, { state: "unknown", reason: "retained-readiness-cannot-release", invalid: true,
+            evidence: [answer.source, ...retained ? [retained.source] : []] });
+          evaluations.delete(observationRequestKey(r));
+          issue("contradictory-readiness-result", entry, prefix + ".2", "verdict");
+        } else {
+          evaluations.set(observationRequestKey(r), entry);
+          mark(entry, { evidence: [answer.source] });
+          if (releases(r.verdict)) require(gate === "start" ? "C1" : "S2.7", entry, terminalDue);
+        }
+      }
+    }
+    if (r.phase === "released" && r.gate === gate) {
+      const evaluated = evaluations.get(observationRequestKey(r));
+      const veto = browser.findLast(({ record }) => record.event === "subtitle-observation" && record.phase === "veto" &&
+        record.request === r.request && record.sequence < r.sequence && sameObservationScope(record, r));
+      const valid = evaluated && releases(evaluated.record.verdict) && evaluated.record.sequence < r.sequence &&
+        sameObservationScope(evaluated.record, r) && (!veto || evaluated.record.sequence > veto.record.sequence);
+      require(prefix + ".2", entry, true);
+      if (!valid) {
+        mark(entry, { state: "unknown", reason: "unproved-gate-release", invalid: true });
+        issue("missing-dependency", entry, gate === "start" ? "C1" : "S2.7", "request");
+      } else mark(entry, { evidence: [evaluated.source] });
+    }
+  }
+  for (const entry of gateEntries) {
+    const r = entry.record;
+    if (r.phase === "scheduled" && r.gate === gate) {
+      const next = gateEntries.find(({ record }) => record.sequence > r.sequence && sameObservationScope(record, r) &&
+        (record.phase === "woken" && record.gate === gate || record.phase === "requested"));
+      if (next) mark(entry, { state: "completed", evidence: [next.source] });
+    }
+    if (r.phase === "evaluated" && r.gate === gate && r.verdict === "wait" &&
+      gateEntries.some(({ record }) => record.phase === "requested" && record.sequence > r.sequence && sameObservationScope(record, r))) {
+      require(prefix + ".6", entry, terminalDue, "waiting-gate-next-ask");
+    }
+  }
+  const frameGroups = group(browser.filter(({ record }) => record.event === "frame-observation"), observationActionKey);
+  for (const list of frameGroups.values()) frameProof(list, selected, lifecycle, result, mark);
+  if (terminalDue && lifecycle.outcome === "success") {
+    for (const key of ["C6", "C7", "Present", "Confirm", "Compose", "Outcome"]) require(key, lifecycle.end, true, "successful-terminal");
+    if (![...result.confirmed].some(current)) issue("missing-operation", lifecycle.end, "Confirm", "advancing-frame", ["logging", "integration", "outcome"]);
+  }
+  for (const missing of result.reportMissing.filter(({ witness }) => current(witness))) {
+    require("B4.seek", missing.witness, terminalDue, "required-seek-report");
+    if (terminalDue) {
+      mark(missing.witness, { state: "unknown", reason: "missing-terminal", invalid: true });
+      issue("missing-terminal", missing.witness, "B4.seek", "report-acknowledged");
+    }
+  }
+  for (const hold of result.holdPending.filter(current)) {
+    require("S2.7", hold, terminalDue, "owned-seek-hold");
+    if (terminalDue) issue("missing-terminal", hold, "SeekHold", "hold-release");
+  }
+  const currentFrames = browser.filter(entry => current(entry) && entry.record.event === "frame-observation");
+  if (selected.kind === "seek") {
+    require("S1.1", lifecycle.latest, terminalDue, "seek-intent");
+    const reports = currentFrames.filter(({ record }) => record.phase === "intent" || record.phase.startsWith("report-"));
+    const requiredReport = reports.findLast(({ record }) => record.reportRequired === true);
+    const optionalReport = reports.findLast(({ record }) => record.reportRequired === false);
+    if (requiredReport) require("B4.seek", requiredReport, terminalDue, "required-seek-report");
+    else if (optionalReport) exclude("B4.seek", optionalReport, "background-report-not-required");
+    else if (selected.setup.seek === "unbuffered" && selected.setup.route !== "webseed") {
+      const intent = currentFrames.find(({ record }) => record.phase === "intent" && record.prepared === false);
+      require("B4.seek", intent ?? lifecycle.latest, terminalDue, "unbuffered-seek-target");
+    }
+    const command = currentFrames.find(({ record }) => record.phase === "seek-command");
+    if (command) require("SeekCommand", command, terminalDue, "seek-command-issued");
+    const holdSkip = currentFrames.findLast(({ record }) => record.phase === "hold" && isSeekHold(record) && record.state === "skipped");
+    if (holdSkip) {
+      exclude("S1.4", holdSkip, holdSkip.record.reason ?? "seek-hold-skipped");
+      exclude("SeekHold", holdSkip, holdSkip.record.reason ?? "seek-hold-skipped");
+    }
+  }
+  for (const entry of currentFrames) {
+    const check = result.checks.get(entry.record);
+    if (!check?.invalid) continue;
+    const rows = recordRows(entry.record, "0.18.1", selected.kind) ?? [];
+    if (rows.length) issue("missing-dependency", entry, rows.includes("Confirm") ? "Confirm" : rows.includes("Present") ? "Present" : rows[0], check.reason);
+  }
+  const subtitles = browser.filter(({ record }) => record.event === "subtitle-observation" && current({ record }));
+  const choice = subtitles.findLast(({ record }) => record.phase === "selection");
+  const subtitleRows = ["C3", "SubPackets", "SubCues", "SubDelivery", "SubVeto"];
+  if (choice?.record.outcome === "none") for (const key of subtitleRows) {
+    exclude(key, choice, "explicit-subtitle-off");
+    result.rules.get(key).identity = { ...lifecycle.scope, owner: choice.record.incarnation, ...choose(choice.record, ["selection"]) };
+  }
+  // Only an explicitly captured browser choice excludes the branch. A
+  // required scenario without that choice still has a missing selection.
+  const requiredChoice = choice?.record.outcome === "chosen" || !choice && selected.setup.subtitles === "required";
+  if (requiredChoice) {
+    const witness = choice ?? lifecycle.latest;
+    if (!choice) require("A14", witness, terminalDue, "required-embedded-selection-unobserved");
+    // Select the latest adopted response in browser sequence order, never
+    // by comparing proxy clocks. The proxy's nested selection alias is an
+    // independent owner identity, not the browser selection or track alone.
+    const readings = pReady.filter(entry => {
+      const r = entry.record;
+      const answer = accepted.get(observationRequestKey(r));
+      return current(entry) && r.subtitle && answer && sameObservationScope(r, answer.record);
+    }).sort((a, b) => accepted.get(observationRequestKey(a.record)).record.sequence -
+      accepted.get(observationRequestKey(b.record)).record.sequence);
+    const reading = readings.at(-1);
+    const matchingReading = reading && reading.record.subtitle.state !== "off" && !result.checks.get(reading.record)?.invalid &&
+      (choice?.record.track === undefined || reading.record.subtitle.track === choice.record.track);
+    for (const key of ["SubPackets", "SubCues", "SubDelivery"]) {
+      require(key, matchingReading ? reading : witness, terminalDue, "required-embedded-selection");
+      const rule = result.rules.get(key);
+      if (!rule) continue;
+      rule.identity = { ...lifecycle.scope, ...choose(choice?.record ?? {}, ["track"]) };
+      if (matchingReading) Object.assign(rule.identity, { owner: reading.record.incarnation,
+        track: reading.record.subtitle.track, selection: reading.record.subtitle.selection ?? null });
+      else if (!choice || reading) rule.identity.selection = null;
+    }
+  }
+  const proxySubtitles = proxy.filter(({ record }) => record.event === "subtitle-observation");
+  for (const entry of proxySubtitles) {
+    if (!hasObservationRequest(ids, entry.record)) {
+      mark(entry, { state: "unknown", reason: "missing-subtitle-request", invalid: true });
+      issue("missing-identity", entry, "SubCues", "request");
+    }
+  }
+  for (const entry of proxySubtitles.filter(current)) {
+    const r = entry.record;
+    if (r.phase === "read" && terminalDue && !proxySubtitles.some(({ record }) => record.incarnation === r.incarnation &&
+      record.sequence > r.sequence && sameObservationScope(record, r) && record.request === r.request && record.track === r.track &&
+      record.selection === r.selection && ["published", "unchanged", "rejected", "stale"].includes(record.phase))) {
+      issue("missing-operation", entry, "SubDelivery", "publication");
+    }
+  }
+  for (const entry of subtitles) {
+    const r = entry.record;
+    if (r.phase === "installed") {
+      // Independent selection aliases and no common cue revision. Zero cue
+      // additions may be a changed/removal install, not an absent operation.
+      issue("unresolved-subtitle-publication", entry, "SubDelivery", "cueRevision", ["integration"]);
+    }
+    const priorChoice = subtitles.findLast(({ record }) => record.phase === "selection" && record.sequence < r.sequence && sameObservationScope(record, r));
+    const request = accepted.get(observationRequestKey(r));
+    if (r.phase === "veto" && (!request || !sameObservationScope(request.record, r) || !priorChoice ||
+      priorChoice.record.selection !== r.selection || priorChoice.record.track !== r.track)) {
+      mark(entry, { state: "unknown", reason: "missing-subtitle-response", invalid: true });
+      issue("missing-dependency", entry, "SubVeto", "request");
+    }
+  }
+  const displays = group(browser.filter(({ record }) => record.event === "display-observation"), r =>
+    keyOf(observationScopeKey(r), r.overlaySequence, r.forecastRevision));
+  for (const list of displays.values()) {
+    let rendered = null;
+    for (const entry of list) {
+      if (entry.record.phase === "rendered") rendered = entry;
+      if (entry.record.paintObserved === true) issue("unsupported-paint-observation", entry, "Visibility", "paintObserved", ["logging", "integration"]);
+      if (["cleared", "miss"].includes(entry.record.phase) && !rendered) {
+        mark(entry, { state: "unknown", reason: "missing-render", invalid: true });
+        issue("missing-operation", entry, "Render", "rendered");
+      }
+    }
+  }
+  return result;
+}
+
+function observedState(record, key, check) {
+  if (key === "C6") return check?.invalid ? "unknown" : check?.frameSpan?.state ?? (record.phase === "candidate" ? "executing" : "unknown");
+  if (key === "C6a") return check?.tail?.state ?? "eligible";
+  if (check?.state) return check.state;
+  if (record.event === "readiness-observation") {
+    const state = { requested: "executing", received: "completed", evaluated: "completed", scheduled: "queued", woken: "completed",
+      released: "completed", ended: "failed", computed: "completed", running: "external", retained: "completed", stale: "cancelled", failed: "failed" }[record.phase];
+    return record.phase === "received" && record.outcome !== undefined && record.outcome !== "accepted" ? "failed" : state ?? "unknown";
+  }
+  if (record.event === "subtitle-observation") return ({ selection: "completed", list: "completed", read: "completed", missing: "blocked",
+    "index-pending": "blocked", published: "completed", unchanged: "completed", rejected: "failed", stale: "cancelled", failed: "failed", installed: "completed", veto: "blocked" })[record.phase] ?? "unknown";
+  if (record.event === "display-observation") return "completed";
+  if (record.event === "frame-observation") {
+    if (record.phase === "hold") return record.state === "skipped" ? "eligible" : record.state === "taken" ? key === "S1.4" ? "completed" : "executing" : record.state === "superseded" ? "cancelled" : "completed";
+    if (record.phase === "permission") return record.state === "external" ? "external" : record.state === "pending" ? "blocked" : "completed";
+    if (record.phase === "play") return record.state === "rejected" ? "failed" : record.state === "called" ? "executing" : "completed";
+    if (record.phase === "seek-command") return record.state === "started" ? "executing" : "completed";
+    if (record.phase === "report-skipped") return "eligible";
+    if (["report-scheduled", "report-woken", "report-dispatched"].includes(record.phase)) return "executing";
+    return "completed";
+  }
+  return null;
+}
+
 function operation(item, rule, decisions, facts) {
   const entries = [...item.entries.values()].sort((a, b) => locOrder(a.source, b.source));
   const evidence = entries.map(({ source }) => source);
@@ -173,7 +649,15 @@ function operation(item, rule, decisions, facts) {
     if (!evidence.includes(entry.source)) evidence.push(entry.source);
   }
   evidence.sort(locOrder);
-  let state = own.map(status).filter(Boolean).at(-1) ?? "unknown";
+  const typed = own.filter(isObservation);
+  const latestTyped = typed.at(-1);
+  let check = latestTyped && decisions.observationAnalysis.checks.get(latestTyped);
+  if (item.key === "B4.seek" && rule.due && typed.length && !own.some(record => record.phase === "report-acknowledged" && !decisions.observationAnalysis.checks.get(record)?.invalid)) {
+    check = { ...check, state: "unknown", reason: "missing-terminal", invalid: true };
+  }
+  const span = item.key === "C6" ? check?.frameSpan : item.key === "C6a" ? check?.tail : null;
+  let state = own.map(record => isObservation(record) ? observedState(record, item.key, decisions.observationAnalysis.checks.get(record)) : status(record)).filter(Boolean).at(-1) ?? "unknown";
+  if (check?.invalid && typed.length) state = "unknown";
   const openingOps = own.filter(record => record.event === "opening-op");
   const starts = openingOps.find(record => ["start", "dispatch", "demand", "acquire", "queue"].includes(record.phase));
   const ends = openingOps.findLast(record => ["end", "discard"].includes(record.phase));
@@ -196,15 +680,23 @@ function operation(item, rule, decisions, facts) {
   if (item.key === "A0" && own.some(record => record.event === "action" && record.phase === "end")) {
     state = status(own.findLast(record => record.event === "action" && record.phase === "end"));
   }
+  // Supporting result, response, and frame evidence must not clone the
+  // physical sample from its original measured operation.
   const numbers = facts.operationFacts(evidence);
+  if (check?.invalid) { numbers.work = null; numbers.service = null; numbers.bounds = emptyBounds(); }
+  for (const reference of [...check?.evidence ?? [], ...span?.evidence ?? []]) {
+    if (!evidence.some(loc => loc.owner === reference.owner && loc.sequence === reference.sequence)) evidence.push(reference);
+  }
+  evidence.sort(locOrder);
   const unavailable = own.findLast(record => record.provenance === "unavailable" ||
     ["native-internals", "unsupported", "size-unknown"].includes(record.reason));
-  const reason = !openingComplete ? "missing-operation-begin" : retained && !provedRetention ? "retained-target-unproved" :
-    unavailable?.reason ?? numbers.reason ?? (numbers.service === null ? (own.findLast(record => record.reason)?.reason ?? "service-unavailable") : null);
+  const reason = check?.reason ?? (!openingComplete ? "missing-operation-begin" : retained && !provedRetention ? "retained-target-unproved" :
+    unavailable?.reason ?? numbers.reason ?? (numbers.service === null ? (own.findLast(record => record.reason)?.reason ?? "service-unavailable") : null));
 
   const scopedDemand = Boolean(parseStart) || own.some(record => record.event === "opening-link" && record.phase === "attach" ||
     record.event === "dependency" && record.phase === "attach");
-  const applicability = state === "cached" || rule.applicability === "excluded" && !terminal.has(state) && !scopedDemand ?
+  const priorSubtitle = typed.some(record => record.event === "subtitle-observation") && rule.reason === "explicit-subtitle-off";
+  const applicability = state === "cached" || rule.applicability === "excluded" && !priorSubtitle && (typed.length > 0 || !terminal.has(state)) && !scopedDemand ?
     "excluded" : rule.applicability === "required" || scopedDemand || state !== "unknown" && state !== "eligible" ?
       "required" : rule.applicability;
   const demandReleased = own.some(record => ["opening-link", "dependency"].includes(record.event) && record.phase === "detach");
@@ -212,12 +704,13 @@ function operation(item, rule, decisions, facts) {
     job.job === (item.identity.job ?? item.identity.op) && job.dependants.some(dependant =>
       dependant.page !== item.identity.page || dependant.action !== item.identity.action));
   const awaitingTerminal = Boolean(startedWithoutTerminal && !otherDemand);
-  const settled = !awaitingTerminal && (terminal.has(state) || explicitUnknown.has(reason) && own.some(record =>
+  const settled = !awaitingTerminal && !check?.invalid && (terminal.has(state) || explicitUnknown.has(reason) && own.some(record =>
     ["opening-state", "opening-work", "delivery-edge", "work-service"].includes(record.event)));
   const work = applicability === "excluded" ? null : numbers.work;
   const service = applicability === "excluded" ? null : numbers.service;
   return { value: { key: item.key, identity: item.identity, applicability, state: applicability === "excluded" && state !== "cached" ?
-    "not-applicable" : state, evidence, work, service, bounds: numbers.bounds ?? emptyBounds(), reason },
+    "not-applicable" : state, evidence, work, service, bounds: span?.bounds ?? numbers.bounds ?? emptyBounds(), reason,
+    ...typed.length ? { observations: typed.map(record => { const { version: _version, ...observation } = record; return observation; }) } : {} },
   settled, openingComplete, awaitingTerminal, scopedDemand };
 }
 
@@ -255,8 +748,11 @@ export function projectOperations(entries, selected, lifecycle, facts, focused, 
   const contractVersion = producerVersions?.contract;
   const inventory = inventoryForContract(contractVersion);
   const represented = collect(entries, selected, lifecycle, focused, contractVersion);
+  const observation = observationAnalysis(entries, selected, lifecycle, marker, contractVersion === "0.18.1");
   const decisions = buildDecisions(entries, selected, lifecycle, marker, focused);
-  const diagnostics = [];
+  decisions.observationAnalysis = observation;
+  decisions.releasedObservations = contractVersion === "0.18.1";
+  const diagnostics = [...observation.diagnostics];
   const operations = [];
   const dueByKey = new Map();
   for (const row of inventory.rows) dueByKey.set(row.key, activation(row, selected, decisions));
@@ -297,9 +793,9 @@ export function projectOperations(entries, selected, lifecycle, facts, focused, 
     const current = group.some(({ value }) => value.identity.revision === scopedRevision &&
       currentOccurrenceScope(value.identity, lifecycle.scope) &&
       (rule.applicability !== "required" || value.applicability === "required") &&
-      (key !== "B4.alloc" || rule.identity === undefined ||
-        ["owner", "consumer", "generation", "seekId", "request", "op"].every(field =>
-          rule.identity[field] === undefined || (value.identity[field] ?? null) === rule.identity[field])));
+      (!decisions.releasedObservations || rule.applicability !== "excluded" || value.applicability === "excluded") &&
+      (rule.identity === undefined || (key === "B4.alloc" ? ["owner", "consumer", "generation", "seekId", "request", "op"] : ["owner", "track", "selection"])
+        .every(field => rule.identity[field] === undefined || (value.identity[field] ?? null) === rule.identity[field])));
     if (current || group.length === 0 && marker && rule.applicability === "undecided") continue;
     const due = rule.due;
     const state = rule.applicability === "required" ? due ? "unknown" : "eligible" :

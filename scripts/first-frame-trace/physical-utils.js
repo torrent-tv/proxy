@@ -19,7 +19,7 @@ export const choose = (record, fields) => Object.fromEntries(fields.filter(field
 export const compatible = (a, b, fields) => fields.every(key => a[key] === undefined || b[key] === undefined || a[key] === b[key]);
 export const same = (a, b, fields) => fields.every(key => a[key] === b[key]);
 export const actionFields = ['page', 'action', 'revision', 'consumer', 'seekId', 'generation'];
-export const coordinates = ['attempt', 'request', 'wire', 'player', 'selection', 'track', 'item', 'output', 'run', 'segment', 'chunk', 'buffer', 'trackType', 'stream', 'sn', 'level', 'part', 'cc', 'epoch', 'resource', 'op', 'job'];
+export const coordinates = ['attempt', 'request', 'wire', 'player', 'selection', 'track', 'item', 'output', 'run', 'segment', 'chunk', 'buffer', 'trackType', 'stream', 'sn', 'level', 'part', 'cc', 'epoch', 'resource', 'op', 'job', 'result'];
 export const identity = record => ({ ...choose(record, actionFields), ...record.scope, ...choose(record, coordinates), owner: record.incarnation });
 export const actionIdentity = record => choose(record.scope ?? record, actionFields);
 export const actionKey = record => tuple(record.page, record.action);

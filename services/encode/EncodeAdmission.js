@@ -22,7 +22,8 @@
  *
  * WHO HOLDS A PLACE, and nothing is stored here to say so:
  *
- * 1. every live encoder, at the cost of its output;
+ * 1. every encoder with work left, at the cost of its output; one that has made
+ *    its last piece holds none, though its process is still there (`hasEnded`);
  * 2. every output a present viewer is being PREPARED onto — a step being
  *    warmed, or a move to another limit of the height on screen — once per
  *    output however many viewers wait for it, and only while no encoder is
@@ -63,7 +64,7 @@ import { correctForAvailability } from "./available-share.js";
 /**
  * @typedef {object} AdmissionHost
  * @property {() => Map<string, number>} liveRunsByAddress - How many encoders
- *   are alive on each output.
+ *   with work left are on each output.
  * @property {() => Set<string>} preparedAddresses - Every output a present
  *   viewer is being prepared onto.
  * @property {() => Set<string>} [watchedAddresses] - Every output a present
@@ -351,7 +352,7 @@ export class EncodeAdmission {
    * Otherwise as many as still leave every output at realtime.
    *
    * @param {string} address
-   * @param {number} running - Encoders alive on it now.
+   * @param {number} running - Encoders that have work left on it now.
    * @returns {{ runs: number, because: string }}
    */
   placesFor(address, running) {

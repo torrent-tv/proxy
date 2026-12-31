@@ -509,6 +509,44 @@ export function liveRunsOf(runs) {
 }
 
 /**
+ * The last number a live run can make where it stands: where its input ends, or
+ * the end it was ordered; no bound where neither is known.
+ *
+ * Counted as reaching every number after it instead, a run whose stretch ended
+ * at #204 was the plan's answer for #205: the run starting on #205 was stopped
+ * as "the film is no worse off without it", none was placed there again, and
+ * the viewer on the last piece of Drifters 04 waited for minutes (field
+ * 2026-10-05, torrent-tv/meta#117). A run ordered to work to #12 was counted so
+ * too: the one started at #13 was stopped as covered by it, and started again when
+ * it had ended (torrent-tv/meta#574).
+ *
+ * @param {import("./EncodePlan.js").LiveRun} run
+ * @returns {number}
+ */
+export function roadEndOf(run) {
+  if (typeof run.fixedEnd !== "boolean") return Number.POSITIVE_INFINITY;
+  const to = Number(run.fixedEnd ? run.to : run.orderedTo ?? run.to);
+  return to >= Number(run.from) ? to : Number.POSITIVE_INFINITY;
+}
+
+/**
+ * Whether a run will make no further piece: it has made the last one it states
+ * as its end (`EncodeRuns`).
+ *
+ * Its process is still there for a while, and `isAlive` says so: 0.27 s in the
+ * middle of 172 runs, 1.69 s at the most. It encodes nothing in that time, and it
+ * is encoding that the output's limit and the machine's price, so it takes no
+ * place in either. Counted, it cost an encoder that had made nothing its place
+ * three times within 40 s (field 2026-12-31, torrent-tv/meta#574).
+ *
+ * @param {import("./EncodePlan.js").LiveRun} run
+ * @returns {boolean}
+ */
+export function hasEnded(run) {
+  return Number(run.head) > roadEndOf(run);
+}
+
+/**
  * What one output's registered encoders are doing, as one state.
  *
  * The most advanced state among its live runs: an output with anything

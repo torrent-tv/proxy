@@ -30,6 +30,8 @@ export const ALLOWANCE_SECONDS = 8;
  * @property {{ at: number, piece: number }[]} thrownAway - The encoders stopped or moved before their first piece although no
  *   viewer had moved and no more urgent piece that nobody goes to had come to be waited for since they were started; one started again at its
  *   own piece only to get an end is not among them.
+ * @property {{ at: number, piece: number }[]} lostToEnded - The encoders at work stopped or moved while one that had made its last piece had not
+ *   gone yet, which the same plan keeps once that one is gone: `piece` is the one each was at.
  * @property {{ at: number, waiting: number[] }[]} idle - When no encoder worked after a plan while a viewer stood on a
  *   piece that was not made.
  * @property {number[]} longestWait - Each viewer's longest wait for one piece, seconds.
@@ -56,13 +58,15 @@ export const ALLOWANCE_SECONDS = 8;
  * @param {number[]} [params.paused] - The viewers who opened the film and paused at once: they never play, and the end is that of the others.
  * @param {boolean} [params.endsBeforeNext] - Whether a packet run states the piece before the next encoder on its road as its end, and not the
  *   one it was ordered at its start. It is given no input past that piece either way.
+ * @param {number} [params.endedStaysSec] - How long an encoder's process is still there after its last piece: the plan is told of the run, which makes
+ *   nothing and slows nobody.
  * @param {number[]} [params.ready] - The pieces made before the start.
  * @param {{ from: number, to?: number, ageSec: number }[]} [params.running] - The encoders at work at the start, each on the first piece it was started for.
  * @param {number} [params.limit]
  * @returns {Played}
  */
 export function playOver({ boundaries, viewers, maxRuns, road, speedX, penalty = SHARED_PENALTY,
-  firstByteWaitSec = FIRST_BYTE_WAIT_SEC, killCostSec = KILL_COST_SEC, allowanceSeconds = ALLOWANCE_SECONDS, speedKnown = true, seeks = [], paused = [], endsBeforeNext = true, ready = [], running = [], limit = 1500 }) {
+  firstByteWaitSec = FIRST_BYTE_WAIT_SEC, killCostSec = KILL_COST_SEC, allowanceSeconds = ALLOWANCE_SECONDS, speedKnown = true, seeks = [], paused = [], endsBeforeNext = true, endedStaysSec = 0, ready = [], running = [], limit = 1500 }) {
   const timeline = new Timeline({ boundaries, cutGrid: "keyframe" });
   const pieces = boundaries.length - 1;
   const end = boundaries[pieces];
@@ -71,7 +75,7 @@ export function playOver({ boundaries, viewers, maxRuns, road, speedX, penalty =
   const penaltyFor = others => others > 0 ? penalty : 1;
   const made = new Set(ready);
   const people = viewers.map((position, index) => ({ position, playing: !paused.includes(index), waited: 0, longest: 0, total: 0 }));
-  const played = { unmade: [], thrownAway: [], idle: [], starts: 0 };
+  const played = { unmade: [], thrownAway: [], lostToEnded: [], idle: [], starts: 0 };
   let runs = [];
   let changed = true;
   let known = speedKnown;
@@ -129,6 +133,9 @@ export function playOver({ boundaries, viewers, maxRuns, road, speedX, penalty =
   /** The last piece a run makes: a packet run stops before the next one that has begun on its road. */
   const endOf = run => run.fixedEnd ? run.to : Math.min(run.orderedTo, beforeTheNext(run));
 
+  /** Whether a run has made its last piece and its process is still there. */
+  const hasEnded = run => run.goneAt !== undefined;
+
   const begin = (from, to, reach, killed) => {
     const fixedEnd = Number.isFinite(reach);
     const run = runOf(from, fixedEnd ? reach : to, fixedEnd, CLOCK_START + step * STEP * 1000);
@@ -144,14 +151,24 @@ export function playOver({ boundaries, viewers, maxRuns, road, speedX, penalty =
       left: Math.max(0, opening - ageSec), film: lengthOf(from) - Math.max(0, ageSec - opening) * speedX / penaltyFor(running.length - 1) }));
   }
 
-  const carryOut = () => {
-    const windows = windowsNow();
+  const planOf = (windows, live) => {
     const coverage = new CoverageMap({ segmentCount: pieces });
     coverage.setReady(made);
-    for (const run of runs) coverage.claim(run, run.head, run.claimed);
-    const actions = planEncoders({ coverage, windows, runs, maxRuns, startOf: index => timeline.publishedStartOf(index), speedX: known ? speedX : 0,
+    for (const run of live) if (!hasEnded(run)) coverage.claim(run, run.head, run.claimed);
+    return planEncoders({ coverage, windows, runs: live, maxRuns, startOf: index => timeline.publishedStartOf(index), speedX: known ? speedX : 0,
       firstByteWaitSec, killCostSec, now: CLOCK_START + step * STEP * 1000, contentionPenaltyFor: penaltyFor,
       roadFrom: at => Number.isFinite(road) ? Math.min(pieces - 1, at + road - 1) : Infinity });
+  };
+  const takenAway = actions => actions.filter(({ type, run }) => (type === "stop" || type === "move") && !hasEnded(run)).map(({ run }) => run);
+
+  const carryOut = () => {
+    const windows = windowsNow();
+    const actions = planOf(windows, runs);
+    const taken = takenAway(actions);
+    if (taken.length > 0 && runs.some(hasEnded)) {
+      const withoutEnded = takenAway(planOf(windows, runs.filter(run => !hasEnded(run))));
+      for (const run of taken) if (!withoutEnded.includes(run)) played.lostToEnded.push({ at: step * STEP, piece: run.head });
+    }
     for (const action of actions) {
       const { type, run, from, to, road: reach } = action;
       if (type === "stop" || type === "move") {
@@ -169,7 +186,7 @@ export function playOver({ boundaries, viewers, maxRuns, road, speedX, penalty =
     }
     for (const run of runs) run.known ??= new Set(aheadOf(windows, run).map(keyOf));
     const waiting = people.map(({ position }) => position < end ? pieceAt(position) : null).filter(piece => piece !== null && !made.has(piece));
-    if (waiting.length > 0 && runs.length === 0) played.idle.push({ at: step * STEP, waiting });
+    if (waiting.length > 0 && runs.every(hasEnded)) played.idle.push({ at: step * STEP, waiting });
   };
 
   for (; step * STEP < limit && people.some(({ position, playing }) => playing && position < end); step += 1) {
@@ -178,12 +195,17 @@ export function playOver({ boundaries, viewers, maxRuns, road, speedX, penalty =
       for (const run of runs) run.excused = true;
       changed = true;
     }
+    const gone = runs.filter(run => hasEnded(run) && step * STEP >= run.goneAt);
+    if (gone.length > 0) {
+      runs = runs.filter(run => !gone.includes(run));
+      changed = true;
+    }
     if (changed || step % PLAN_EVERY === 0) {
       changed = false;
       carryOut();
     }
-    const inForce = speedX / penaltyFor(runs.length - 1);
-    for (const run of [...runs]) {
+    const inForce = speedX / penaltyFor(runs.filter(run => !hasEnded(run)).length - 1);
+    for (const run of runs.filter(run => !hasEnded(run))) {
       const opening = Math.min(run.left, STEP);
       run.left -= opening;
       run.film -= (STEP - opening) * inForce;
@@ -198,7 +220,8 @@ export function playOver({ boundaries, viewers, maxRuns, road, speedX, penalty =
       }
       if (!run.fixedEnd && canAppend(run)) run.to = run.head;
       if (run.head > run.to) {
-        runs = runs.filter(other => other !== run);
+        if (endedStaysSec > 0) run.goneAt = step * STEP + endedStaysSec;
+        else runs = runs.filter(other => other !== run);
         continue;
       }
       run.film += lengthOf(run.head);

@@ -139,6 +139,17 @@ function holdsStill({ runs, actions }) {
 
 const ADVANCED_MS = [0, 50, 100, 300, 1000, 5000];
 
+test("the three runs of both logged states are kept without a road too", () => {
+  // With `roadFrom` absent every start is priced as reaching the film's end, and
+  // still none of the three is taken away: each was started for a piece in front
+  // of the viewer and has made nothing, nobody has moved, and nobody waits for
+  // the film behind the viewer (torrent-tv/meta#574).
+  for (const state of STATES) {
+    const answer = planLogged(state, 0, {});
+    assert.ok(holdsStill(answer), `${state.date}: the plan said ${describe(answer.actions, answer.runs)}`);
+  }
+});
+
 for (const state of STATES) {
   test(`consecutive plans with unchanged inputs keep the three runs, logged state of ${state.date}`, () => {
       for (const advanced of ADVANCED_MS) {
@@ -147,14 +158,6 @@ for (const state of STATES) {
           `with ${advanced}ms more, the plan said: ${describe(answer.actions, answer.runs)}`);
       }
     });
-
-  test(`the same logged state of ${state.date} without a road is the fault: a run is stopped or moved`, () => {
-    // The control of the test above: with `roadFrom` absent every start is
-    // priced as reaching the film's end, as before the change, and the plan
-    // takes a run away from where it stands.
-    const answer = planLogged(state, 0, {});
-    assert.equal(holdsStill(answer), false, `the plan said: ${describe(answer.actions, answer.runs)}`);
-  });
 
   test(`a road that is not a number prices a start at its own number, logged state of ${state.date}`, () => {
       for (const unknown of [undefined, Number.NaN, "far"]) {
@@ -321,11 +324,13 @@ test("a run moved away from its head is priced to the road of the place it is mo
 });
 
 test("a run standing on made film is offered the gap in front of it with that gap's road", () => {
-  // Left where it stands, #0 is made and the run is free to be kept; the two
-  // starts are priced to #5 and #33, two numbers past each start.
-  assert.deepEqual(planSmallFilm({ ready: 2, live: [[0, 0]], maxRuns: 3, firstByteWaitSec: 1.09, roadFrom: (at) => at + 2 }),
-    [{ type: "start", run: undefined, from: 3, to: 30, road: 5 }, { type: "start", run: undefined, from: 31, to: 99, road: 33 },
-      { type: "keep", run: 0, from: 0, to: 0, road: undefined }]);
+  // The viewer has #0..#2, 12 s of film. Moved, the run makes #3 in 0.07 + 4 s; its road ends at #5, two pieces on. The
+  // plan answered otherwise at a wait of 1.09 s: starts at #3 and #31 beside the run that makes #0 again. Three encoders
+  // work 3.76 times slower each, so #3 took 15 s and the viewer stopped (torrent-tv/meta#574).
+  for (const firstByteWaitSec of [1, 1.09, 1.1, 1.2, 1.5, 2]) {
+    assert.deepEqual(planSmallFilm({ ready: 2, live: [[0, 0]], maxRuns: 3, firstByteWaitSec, roadFrom: (at) => at + 2 }),
+      [{ type: "move", run: 0, from: 3, to: 99, road: 5 }], `a first piece after ${firstByteWaitSec} s`);
+  }
 });
 
 test("a stretch with no end is cut by the road alone", () => {

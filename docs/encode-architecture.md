@@ -614,22 +614,61 @@ then moves level by itself, which does not honour our pinning.
 
 ## The objective is the map's own rank order
 
-Not three terms in seconds. One pair per rank the map states, most urgent rank
-first, compared position by position:
+Not terms added up in seconds of different worth, but a list compared position by
+position. A difference at an earlier position settles it and nothing later can
+reopen it:
 
 ```
-[ late(100), done(100), late(99), done(99), … late(1), done(1) ], encoders, wasted
+[ served…, late, served elsewhere…, slowed, reach…, done(100), done(99), … done(1) ], encoders, wasted
 ```
 
-`late(r)` is how long anybody waits past a deadline at rank `r`; `done(r)` is
-when the last number of that rank is made. A difference at a higher rank settles
-it and nothing lower can reopen it — which is the stated order: nobody stares at
-a spinner; then the film in front is encoded as fast as it can be, band by band
-as the map ranks them; then, with what is left over and only then, the film
-behind, in case somebody seeks back.
+1. `served` says, for each viewer in the order they are served, whether an encoder
+   goes to the piece they wait for. A viewer is where the map's rank is highest.
+2. `late` is how long the viewers are stopped in all. A viewer who is stopped is not
+   watching, so a wait moves every deadline behind it, and the longest lateness is
+   that viewer's whole wait. A second of it is a second whatever the piece's rank:
+   compared rank by rank, a shorter wait now was taken for a longer one later, and a
+   viewer waited 103 s in all where 8.75 s were needed.
+3. `served elsewhere` is the same question where the map wants film and no viewer is.
+4. `slowed` is how many times slower each encoder works than alone, and `reach` the
+   time of the first piece on nobody's road, the later the better. Both count only
+   where the roads end before the film does.
+5. `done(r)` is when the last number of rank `r` is made.
 
-**No weights, and none possible.** A weight would let seconds at one rank buy
-seconds at another, and it would be a figure nobody measured. The map is the
+That is the stated order: nobody stares at a spinner; then the film in front is
+encoded as fast as it can be, band by band as the map ranks them; then, with what is
+left over and only then, the film behind, in case somebody seeks back.
+
+**Where a road ends the film does not** (`scheduleOf`). A piece on nobody's road is
+given to the encoder that ends first, and that one owes a start. The end of an input
+was read as a hole in the film, so a second encoder was started beside the first for
+the piece after it. Both worked slower, and one viewer waited longer with two encoders
+allowed than with one: 32.4 s against 4.9 s in one setting (torrent-tv/meta#574). Now a
+second one is started where the later start would be late, or where it slows nobody.
+
+**No number stands for a piece nobody makes.** One did, above every deadline, and it
+was added to the waits: with two viewers and one encoder a start that served one of
+them changed nothing, or the last bit of the sum, so none was made, or it was made
+and stopped by turns.
+
+**The deadlines are those of playing.** The stretch a viewer is in states no time, and
+counted from its near edge its last piece was due up to a piece too late. The stretch
+after it states when the viewer gets there, and the pieces before are read from that.
+
+Arrivals and deadlines are counted in whole microseconds, as the film's own times
+are, so two equal ways to one moment are equal exactly and no margin is needed.
+
+**The places are read off the map**, which names no viewer: its rank falls with
+the distance from whoever waits, so where it rises, going forward, somebody else
+begins. They are served by rank, then whoever an encoder already serves, then by
+the stated time, then by the place in the film (`waitingOn`). An encoder whose
+input has an end leaves at that end; one whose input goes on ends its turn
+when it has made as much film as the map calls urgent there. With three or more
+places and one encoder no such bound holds: the map does not say how long
+somebody has waited, so of places due alike the later in the film can be passed
+over again and again.
+
+**No weights, and none possible.** A weight would be a figure nobody measured. The map is the
 source of truth about what matters and it already says so — ten ranks on a film,
 p100 at the number a viewer is stopped on, doubling zones down to p91 for the far
 tail, p1 for what lies behind them.
@@ -643,10 +682,12 @@ fetched twice.
 There is no threshold here, and there must not be one. What kept an encoder
 moving was three quantities computed wrongly, not a policy that needed tuning.
 
-**`delaySec` is when a body finishes the piece it STANDS ON.** For a run that has
-produced something, one piece at the rate in force; for one still warming up, the
-measured time to a first piece less the time it has already been alive. The
-arrival of anything further on is that plus the pieces between, and nothing else.
+**`delaySec` is when a body finishes the piece it STANDS ON.** It is counted from the
+start: the time to open the input (the measured time to a first piece less the making
+of that piece), then film at the rate in force; what that comes to past the pieces it
+has closed is made of this one. The arrival of anything further on is that plus the
+pieces between, and nothing else. Waits for input are not known to the plan, so a piece
+can be held to be nearer than it is, by one piece at the most.
 
 It used to be `delay + (index - at + 1) / rate`, which charges every body a whole
 piece for the one it is already making. That is right for a body that does not
@@ -718,6 +759,37 @@ on the first output, and the only reading a thrash can supply, since every run i
 one is killed before it finishes anything. So a thrash makes its own moves
 progressively dearer until it stops.
 
+**An encoder owes the piece it was started for.** The windows move with the
+viewers every second, and how much is made of the piece in the making is reckoned
+from the clock and not told by the encoder, so the same question asked again can
+answer differently. An encoder that has made nothing yet is therefore not stopped, moved
+or, where its input has an end, cut, while nobody else goes to its piece. It leaves
+only for a piece somebody waits for more urgently and nobody goes to
+(`owesItsPiece`, `mayGoTo`). The machine's
+limit binds all the same.
+
+One whose input goes on is cut to let another begin on its road, and a cut is a
+restart. While a viewer waits for the piece it was started for it is not cut, unless
+another viewer waits where it would be (`mayBeCutAt`). Cut later, it loses what is
+begun of the next piece.
+
+**An encoder ends where its input does, where it was ordered to or where the next one
+begins** (`roadEndOf`). An original input is one stretch and ends at the run's `to`
+(`fixedEnd`). A packet input grows a piece at a time, `to` with it, up to the end the
+plan ordered or the piece before the next live run on its road (`orderedTo`).
+`EncodeRuns` works that out at each reading, for the plan and for what it appends.
+Counted as going on past that end, it was held to cover an encoder started behind it,
+which was stopped and started again by turns. A start is counted the same way: no
+further than the end it is ordered (`reachOfStart`).
+
+**Encoders that nobody misses are stopped one at a time**, each asked about
+without those already stopped. Asked with the others in place, two that cover
+each other were both superfluous and both were stopped. One whose road ends before any
+other has opened its input is left: it works beside nobody. One that goes to the
+film's end has no such end and is asked about like any other. Over the machine's limit
+any may go, one that is being moved as well, so the one that makes the piece a viewer
+waits for soonest stays.
+
 ### What that was for
 
 Field 2026-09-08: 39 moves in one session, 24 of them between three adjacent
@@ -747,8 +819,9 @@ encoding was measured. Scored at 0
 all arrangements are alike, so the plan placed no encoder and stopped a running
 one, and nothing could measure the speed (torrent-tv/meta#574).
 
-With no speed `planEncoders` compares nothing (`planWithoutSpeed`). It finds the
-piece that is not made and whose stated time comes first:
+With no speed `planEncoders` compares nothing (`planWithoutSpeed`). It takes the
+first of the pieces waited for, in the order they are served with a speed too
+(`waitingOn`), so an encoder is left where it stands until its turn is over:
 
 1. there is none, or the machine holds no encoder: no encoder is kept or placed;
 2. it lies on a running encoder's road: that one is kept and any other stopped;
@@ -815,13 +888,12 @@ for the speed an encoder's deadlines ask for and the film an encoder has left.
 One plan reads them once into a table, and every arrangement it weighs reads the
 table.
 
-**A piece nobody makes is later than every deadline.** It counts as made at one
-moment for all arrangements of a plan, later than any of their encoders could
-reach the last wanted piece and later than the latest deadline stated. Counted at
-4 s a piece, that moment came first: field 2026-12-30, 691 pieces of about 10.4 s
-of a copied picture, the first missing one #425 due in about 4 200 s and "never"
-at about 2 800 s. The piece was in time without an encoder, none was placed, and
-a film opened again waited for ever (torrent-tv/meta#574).
+**A piece nobody makes is later than every deadline.** It has no
+time: an encoder started later makes it, or nobody does. It had one, which counted at 4 s a piece
+came first: field 2026-12-30, 691 pieces of about 10.4 s of a copied picture, the
+first missing one #425 due in about 4 200 s and "never" at about 2 800 s. The
+piece was in time without an encoder, none was placed, and a film opened again
+waited for ever (torrent-tv/meta#574).
 
 ## What a start is priced to reach
 

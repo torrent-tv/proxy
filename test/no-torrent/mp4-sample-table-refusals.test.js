@@ -11,6 +11,7 @@ import test from "node:test";
 import { ContainerOrchestrator } from "../../services/media/ContainerOrchestrator.js";
 import { Mp4Container } from "../../services/media/container/Mp4Container.js";
 import { logger } from "../../utils/logger.js";
+import { isStated } from "../../utils/own-words.js";
 import { countedMemory, movieHead, sparseFile, upTo } from "./helpers/mp4-samples.js";
 
 const MEDIA = 2 ** 20;
@@ -238,3 +239,61 @@ for (const [kind, track] of [["picture", picture], ["text", text]]) {
       [`media request=asked terminal=media-read-failed: ${answer.message}`]);
   });
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// A film cut inside a size table: the track table reads the table for the track's rate (torrent-tv/meta#574)
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * 1000 samples of 10 bytes over 40 seconds, which is 2 kbit/s. The film ends `bytes` into the payload of its size table,
+ * whose first 12 bytes are its header and each further 4 one size; what the `moov` holds after that is not in the file.
+ */
+function cutInSizes(kind, bytes, changes = { size: 0, sizes: upTo(1000).map(() => 10) }) {
+  const track = kind(changes), head = movieHead([track]);
+  head.writeUInt32BE(40_000, head.indexOf("mdhd") + 20);
+  return containerOf(track, head.indexOf("stsz") + 4 + bytes, { head });
+}
+
+/** The statement the track table of a cut film is refused with. */
+async function cutRefusalOf(container) {
+  let refusal = null;
+  await assert.rejects(container.readTracks(), error => {
+    refusal = error;
+    return isStated(error) && error.message.startsWith("MP4 ");
+  });
+  return refusal.message;
+}
+
+for (const [name, kind] of [["picture", picture], ["sound", sound]]) {
+  test(`a ${name} whose size table is held to its last byte gives the track its rate`, async () => {
+    const [track] = await cutInSizes(kind, 12 + 4000).readTracks();
+    assert.equal(track.bitrateKbps, 2);
+  });
+
+  test(`a ${name} whose size table of one size is held to the end of its header gives the track its rate`, async () => {
+    const [track] = await cutInSizes(kind, 12, { size: 10, count: 1000 }).readTracks();
+    assert.equal(track.bitrateKbps, 2);
+  });
+
+  test(`a ${name} cut one byte before the end of its size table is refused with both numbers`, async () => {
+    assertStates(await cutRefusalOf(cutInSizes(kind, 12 + 3999)), [1000, 999]);
+  });
+
+  test(`a ${name} cut after 100 of the 1000 sizes it states is refused with both numbers`, async () => {
+    assertStates(await cutRefusalOf(cutInSizes(kind, 12 + 400)), [1000, 100]);
+  });
+
+  test(`a ${name} cut inside the header of its size table is refused`, async () => {
+    await cutRefusalOf(cutInSizes(kind, 11));
+  });
+}
+
+test("a film cut inside a size table ends the read of its tracks as media-read-failed with the reader's words",
+  async t => {
+    for (const level of ["info", "warn", "error"]) t.mock.method(logger, level, () => {});
+    const { readRange, fileSize } = cutInSizes(sound, 12 + 400);
+    const answer = await new ContainerOrchestrator().inspect({ readRange, fileSize, sourceKey: "source", fileIndex: 0,
+      label: "film.mp4", requestId: "asked", packetMemory: countedMemory(MEDIA) }, "tracks");
+    assert.deepEqual([answer.kind, answer.reason, answer.isUnexpected], ["terminal", "media-read-failed", undefined]);
+    assertStates(answer.message, [1000, 100]);
+  });

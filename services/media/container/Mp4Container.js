@@ -40,6 +40,7 @@ import { mpeg4VolRate } from "./mpeg4-picture-timing.js";
 import { FPS_SOURCE } from "./picture-rate.js";
 import { mpegAudioFrame } from "./mpeg-audio-frame.js";
 import { readMp4Fragments } from "./mp4-fragments.js";
+import { movieBytes } from "./mp4-movie-bytes.js";
 import { workFromMoov } from "./mp4-work-tags.js";
 import { COVER_TYPES, MAX_COVER_BYTES, emptyWorkTags, imageTypeOf } from "./work-tags.js";
 import { Statement } from "../../../utils/own-words.js";
@@ -187,8 +188,8 @@ function readAudioSampleEntry(buf, entry) {
   }
   if (entry.type === "Opus") {
     const config = childOf(buf, childrenStart, entry.end, "dOps");
-    if (!config || config.end - config.dataOffset < 11) throw new Statement("MP4 Opus decoder declaration is absent or truncated.");
-    const data = buf.subarray(config.dataOffset, config.end);
+    const data = config && buf.subarray(config.dataOffset, config.end);
+    if (!data || data.length < 11) throw new Statement("MP4 Opus decoder declaration is absent or truncated.");
     const family = data[10];
     if (data[0] !== 0 || !data[1] || (!family && data[1] > 2) || (family && data.length < 13 + data[1])) {
       throw new Statement("MP4 Opus channel mapping is invalid.");
@@ -565,8 +566,8 @@ export class Mp4Container extends Container {
       return null;
     }
     this.moovMemory ??= new RetainedBytes(this.packetMemory);
-    const moov = await this.moovMemory.read(found.size,
-      () => this.readRange(found.offset, found.offset + found.size - 1));
+    const moov = movieBytes(await this.moovMemory.read(found.size,
+      () => this.readRange(found.offset, found.offset + found.size - 1)));
     this.moovHeld = { moov, header: found.headerBytes, offset: found.offset };
     return this.moovHeld;
   }
@@ -1098,13 +1099,14 @@ export class Mp4Container extends Container {
  *
  * Null where the table lists no samples — a fragmented file keeps them in its
  * fragments — the duration is zero, or either box is too short for what it
- * declares. A rate is one figure among the track's facts; a damaged table
+ * declares. A rate is one figure among the track's facts; such a table
  * costs that figure and not the track.
  *
  * @param {Buffer} bytes
  * @param {{ dataOffset: number, end: number } | null} mdhd
  * @param {{ dataOffset: number, end: number } | null} stbl
  * @returns {number | null} kbit/s
+ * @throws {Statement} Where `bytes` ends before the header of the table or before a size it states.
  */
 function trackBitrateKbps(bytes, mdhd, stbl) {
   const stsz = mdhd && stbl && childOf(bytes, stbl.dataOffset, stbl.end, "stsz");
@@ -1118,6 +1120,9 @@ function trackBitrateKbps(bytes, mdhd, stbl) {
   const uniform = bytes.readUInt32BE(stsz.dataOffset + 4);
   const count = bytes.readUInt32BE(stsz.dataOffset + 8);
   if (!uniform && stsz.dataOffset + 12 + count * 4 > stsz.end) return null;
+  // The box states its end; a cut `moov` holds fewer bytes than that.
+  const held = Math.floor((bytes.length - stsz.dataOffset - 12) / 4);
+  if (!uniform && count > held) throw new Statement(`MP4 sample sizes are truncated: ${count} stated, ${held} held.`);
   let total = uniform * count;
   if (!uniform) {
     for (let at = stsz.dataOffset + 12, end = at + count * 4; at < end; at += 4) total += bytes.readUInt32BE(at);

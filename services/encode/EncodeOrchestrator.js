@@ -32,7 +32,7 @@ import { affordableRuns } from "./run-budget.js";
 import { RunCosts } from "./run-costs.js";
 import { contentionPenalty } from "./contention.js";
 import { SegmentDemand } from "./SegmentDemand.js";
-import { runStateOf } from "./encode-run-state.js";
+import { hasEnded, runStateOf } from "./encode-run-state.js";
 
 /**
  * Which of two bands of the map is wanted sooner: what is needed before
@@ -132,8 +132,8 @@ export class EncodeOrchestrator {
   #lastDescribed = "";
 
   /**
-   * The most urgent band any live encoder stands in, over every output, as the
-   * pass that is deciding now found it. Null when no encoder is alive.
+   * The most urgent band any encoder with work left stands in, over every
+   * output, as the pass that is deciding now found it. Null when there is none.
    *
    * @type {{ urgent: boolean, priority: number, address: string, index: number } | null}
    */
@@ -573,13 +573,13 @@ export class EncodeOrchestrator {
    * @returns {number}
    */
   /**
-   * How many encoders are alive on each output, suspended ones included.
+   * How many encoders have work left on each output, suspended ones included.
    *
    * What the machine-wide admission counts as holding a place. A suspended
    * encoder is counted here, unlike in {@link runningCount}: that one answers
    * what is competing for the processor this instant, this one what the
    * machine is committed to — and a parked encoder resumes the moment the
-   * viewer catches up.
+   * viewer catches up. One that has made its last piece is not (`hasEnded`).
    *
    * @returns {Map<string, number>}
    */
@@ -587,9 +587,9 @@ export class EncodeOrchestrator {
     /** @type {Map<string, number>} */
     const byAddress = new Map();
     for (const [address, runs] of this.#runs) {
-      const alive = runs.filter((run) => run.isAlive).length;
-      if (alive > 0) {
-        byAddress.set(address, alive);
+      const working = runs.filter((run) => run.isAlive && !hasEnded(run)).length;
+      if (working > 0) {
+        byAddress.set(address, working);
       }
     }
     return byAddress;
@@ -800,7 +800,10 @@ export class EncodeOrchestrator {
   }
 
   /**
-   * The most urgent band a live encoder stands in, over every output.
+   * The most urgent band an encoder with work left stands in, over every
+   * output. One that has made its last piece makes nothing more urgent than
+   * anything, so while its process is there no start is held back and no
+   * encoder at work is paused for it (torrent-tv/meta#574).
    *
    * @returns {{ urgent: boolean, priority: number, address: string, index: number, run: object } | null}
    */
@@ -808,7 +811,7 @@ export class EncodeOrchestrator {
     let leading = null;
     for (const [address, runs] of this.#runs) {
       for (const run of runs) {
-        if (!run.isAlive || run.isStopping) continue;
+        if (!run.isAlive || run.isStopping || hasEnded(run)) continue;
         const band = this.#bandAt(address, run.head);
         if (!leading || compareUrgency(band, leading) < 0) leading = { ...band, address, index: run.head, run };
       }
@@ -842,6 +845,7 @@ export class EncodeOrchestrator {
    * as before.
    */
   shareTheMachine() {
+    this.#letEndedRunsGo();
     const leading = this.#leadingBand();
     this.#leading = leading;
     if (!leading) {
@@ -864,7 +868,7 @@ export class EncodeOrchestrator {
     const others = this.#processorReading("otherCores");
     for (const [address, runs] of this.#runs) {
       for (const run of runs) {
-        if (!run.isAlive || run.isStopping || typeof run.pause !== "function") continue;
+        if (!run.isAlive || run.isStopping || hasEnded(run) || typeof run.pause !== "function") continue;
         const behind = compareUrgency(this.#bandAt(address, run.head), leading) > 0;
         if (!behind) {
           if (run.isSuspended === true) run.resume(`nothing more urgent than #${run.head} of ${address} is being made`);
@@ -884,6 +888,21 @@ export class EncodeOrchestrator {
       }
     }
     this.#placeHeldBack(leading);
+  }
+
+  /**
+   * A paused process cannot end, so one whose run has nothing left to make is
+   * let go: its end can be brought back to behind it while it stands still
+   * (torrent-tv/meta#574).
+   */
+  #letEndedRunsGo() {
+    for (const [address, runs] of this.#runs) {
+      for (const run of runs) {
+        if (run.isAlive && !run.isStopping && run.isSuspended === true && hasEnded(run)) {
+          run.resume(`it has nothing left to make on ${address}`);
+        }
+      }
+    }
   }
 
   /**
@@ -1087,10 +1106,14 @@ export class EncodeOrchestrator {
     // lives where it belongs to nobody.
     const windows = this.#demand.mapOn(address);
     const live = this.runsOn(address).filter((run) => run.isAlive);
+    // One that has made its last piece holds no film and no place, though its
+    // process is still there (torrent-tv/meta#574).
+    const atWork = live.filter((run) => !hasEnded(run));
+    for (const run of live) if (!atWork.includes(run)) coverage.release(run);
     // Asked ONCE. It is arithmetic over measurements, but it also says out loud
     // when the reason it cuts the budget changes, so asking it three times in
     // one pass is three chances to say a thing that happened once.
-    const maxRuns = this.#withinMachine(address, live, this.#affordableOn(address, live));
+    const maxRuns = this.#withinMachine(address, atWork, this.#affordableOn(address, live));
     if (maxRuns > 0) this.observeSlot?.(address, null, { gate: true });
     // THE TERMS EVERY ARRIVAL IS COMPUTED FROM, named here so the line below can
     // print them. A decision of this plan is `delay + film / rate + madeFilm *
@@ -1183,7 +1206,7 @@ export class EncodeOrchestrator {
             : "")).join(", ")}` +
         ` [speed=${speedX.toFixed(2)}x firstByte=${costs.firstByteWaitSec.toFixed(2)}s ` +
         `kill=${costs.killCostSec.toFixed(2)}s refetch=${refetchSecPerFilmSecond.toFixed(3)}s/s ` +
-        `maxRuns=${maxRuns} live=${live.length}]`
+        `maxRuns=${maxRuns} live=${atWork.length}${live.length > atWork.length ? ` ended=${live.length - atWork.length}` : ""}]`
       );
     }
     if (actions.some((action) => action.type === "move")) {
@@ -1267,7 +1290,7 @@ export class EncodeOrchestrator {
     // a 159 090-line file, 31 % of the log, all of one wedge.
     const wanting = firstUnmetWant(coverage, windows);
     if (maxRuns === 0) this.observeSlot?.(address, wanting, { gate: true });
-    const stillRunning = this.runsOn(address).filter((run) => run.isAlive);
+    const stillRunning = this.runsOn(address).filter((run) => run.isAlive && !hasEnded(run));
     if (heldBack) this.#heldBack.set(address, { ...this.#bandAt(address, heldBack.from), from: heldBack.from });
     else this.#heldBack.delete(address);
     if (wanting === null || stillRunning.length > 0) {
@@ -1445,15 +1468,15 @@ export class EncodeOrchestrator {
    * Said out loud when the machine is what bound it, once per change.
    *
    * @param {string} address
-   * @param {object[]} live
+   * @param {object[]} atWork - Its encoders that have work left.
    * @param {number} perOutput
    * @returns {number}
    */
-  #withinMachine(address, live, perOutput) {
+  #withinMachine(address, atWork, perOutput) {
     if (!this.admission) {
       return perOutput;
     }
-    const machine = this.admission.placesFor(address, live.length);
+    const machine = this.admission.placesFor(address, atWork.length);
     const runs = Math.min(perOutput, machine.runs);
     const said = runs < perOutput ? `${runs}:${machine.because}` : "";
     if (said !== (this.#lastMachineBound.get(address) ?? "")) {
@@ -1493,6 +1516,27 @@ export class EncodeOrchestrator {
     onThisOutput.push(run);
     this.#runs.set(address, onThisOutput);
     this.coverageOf(address).claim(run, run.from, endOfRun(run));
+  }
+
+  /**
+   * End the processes that stayed after their last piece, once a run of the same
+   * output started after them has made its first.
+   *
+   * No limit counts such a process and the plan leaves it alone, so one that does
+   * not end would hold its input for as long as somebody watches. No timer says
+   * when it is late: the next run's first piece does, and it comes with every
+   * start, so they do not add up (torrent-tv/meta#574).
+   *
+   * @param {string} address
+   * @param {object} run - The run that has made its first piece.
+   */
+  stopEndedBefore(address, run) {
+    // In the order they were started: a run is added at the end.
+    const runs = this.runsOn(address);
+    for (const earlier of runs.slice(0, Math.max(0, runs.indexOf(run)))) {
+      if (!earlier.isAlive || earlier.isStopping || !hasEnded(earlier)) continue;
+      this.#stop(earlier, `it has made its last piece, and #${run.from}, started after it, has made its first`);
+    }
   }
 
   /**

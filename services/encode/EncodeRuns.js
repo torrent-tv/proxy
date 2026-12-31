@@ -14,7 +14,7 @@ import { LOOKAHEAD_PAUSE_SECONDS } from "./CushionReport.js";
 import { SpeedReadings } from "./SpeedReadings.js";
 import { nextInputAtFirstPiece } from "./next-input.js";
 import { openSpeedOf, runOpenOf } from "./run-open.js";
-import { ENCODE_RUN_STATE, liveRunsOf, runStateOf, wireState } from "./encode-run-state.js";
+import { ENCODE_RUN_STATE, hasEnded, liveRunsOf, runStateOf, wireState } from "./encode-run-state.js";
 import { ENCODE_EXIT } from "./encode-exit.js";
 import { ENCODER_FAILED, EncodeRun, endOfRun } from "./EncodeRun.js";
 import { computeOutputDimensions } from "./args.js";
@@ -1342,6 +1342,19 @@ export class EncodeRuns {
     // proven, and it is cleared up when the run ends.
     // Told when this run closes its first piece; see the next stretch below.
     let atFirstPiece = null;
+    // The moment this run has nothing left to make its place is free, and the
+    // plan is asked for then: its process ends later, and the next start waited
+    // for that (torrent-tv/meta#574). Asked once for one end, named by the piece
+    // past it: a served piece is told to its run again, and a run that ended
+    // before a piece another held goes on when that one is gone.
+    let endNotedAt = null;
+    const noteIfEnded = () => {
+      const { head } = run;
+      if (endNotedAt === head || !hasEnded(run)) return;
+      endNotedAt = head;
+      this.planEncodersSoon();
+    };
+    let firstPieceMade = false;
     const observedStart = performance.now();
     const publishedAt = index => session.timeline.publishedStartOf(index);
     const stretchSeconds = admittedInput.original ? publishedAt(runEnd + 1) - startSeconds : null;
@@ -1403,6 +1416,12 @@ export class EncodeRuns {
         const told = atFirstPiece;
         atFirstPiece = null;
         told?.();
+        // Its own first piece: a run can be told of a piece further on first.
+        if (!firstPieceMade && run.head > run.from) {
+          firstPieceMade = true;
+          this.#host.encodeOrchestrator?.stopEndedBefore?.(run.address, run);
+        }
+        noteIfEnded();
       },
       indexOfName: (name) => session.segmentFormat.segmentIndexFromName(
         session.segmentFormat.servedNameOf?.(name) ?? name),
@@ -1670,9 +1689,15 @@ export class EncodeRuns {
       // start, it still named the ordered end when an encoder had begun on this
       // road, and that one was stopped as covered with nothing made
       // (torrent-tv/meta#574).
+      //
+      // Once its input is closed the end is the last piece it was given, whatever
+      // becomes of the other run: with that one gone it named the ordered end again
+      // and was taken for one still at work, though it makes nothing more.
       const orderedEnd = ordered?.to ?? startIndex;
+      let inputClosed = false;
       run.fixedEnd = false;
       Object.defineProperty(run, "orderedTo", { get: () => {
+        if (inputClosed) return run.to;
         const next = run.to + 1;
         return Math.min(orderedEnd, ...this.liveRunsOf(session).filter(other => other !== run && other.to >= next)
           .map(other => Math.max(other.from, next) - 1));
@@ -1703,6 +1728,13 @@ export class EncodeRuns {
           if (next) {
             run.admittedInputKeys.set(run.to, this.#inputFailures.key(next, inputParameters));
             noteCopyBoundary(next, run.to);
+          } else {
+            // Its last piece may have been made before this was known. At work
+            // again until now, because the run it had ended before is gone, it
+            // ends anew.
+            if (!hasEnded(run)) endNotedAt = null;
+            inputClosed = true;
+            noteIfEnded();
           }
           return next;
         }

@@ -486,8 +486,8 @@ once (roadmap item 97, step 13).
    their sound. On the addon host the sum reproduces the measurement: two 1080p
    encodes at 1.96x alone cost 1.02 s/s and make 0.98x, measured 0.99x and
    0.98x.
-2. **A place is held by an OUTPUT**: by every live encoder at its output's
-   cost, and by every output a present viewer is being prepared onto — a step
+2. **A place is held by an OUTPUT**: by every encoder with work left at its
+   output's cost (one that has made its last piece holds none), and by every output a present viewer is being prepared onto — a step
    being warmed or a move to another limit — once however many wait for it.
    The second is read off the viewers' own records (`Viewers.outputsBeingPrepared`),
    so a place ends with its record on whichever path that record is cleared,
@@ -522,8 +522,10 @@ an output that is cheap to make ran far ahead of one that is dear: field
    `urgent`), then the map's priority. Everything urgent is ONE band, so two
    viewers each short of their own minimum share the machine; priority orders
    only what can wait (`compareUrgency`).
-2. **The leading band** is the most urgent band any live encoder stands in, on
-   any output.
+2. **The leading band** is the most urgent band any encoder with work left stands
+   in, on any output. One that has made its last piece does not lead and is not
+   paused, though its process is still there; paused before, it is let go so that
+   it can end (`hasEnded`).
 3. **An encoder in a less urgent band is paused** — `SIGSTOP`, so it keeps its
    process, its input and its claim — and **let go** as soon as nothing more
    urgent is being made. The encoder in the leading band is never paused, so
@@ -783,6 +785,23 @@ plan ordered or the piece before the next live run on its road (`orderedTo`).
 Counted as going on past that end, it was held to cover an encoder started behind it,
 which was stopped and started again by turns. A start is counted the same way: no
 further than the end it is ordered (`reachOfStart`).
+Once its input is closed, a packet run's end is the last piece it was given.
+
+**An encoder past that end has ended and takes no place** (`hasEnded`), though its
+process is there for a while yet: 0.27 s in the middle of 172 runs, 1.69 s at the most.
+The output's limit and the machine's (`EncodeAdmission.placesFor`) both price encoding,
+and it encodes nothing. The plan neither places, keeps nor takes it away, its claim is
+let go, and the next encoder is started beside its process. Counted, it cost an encoder
+that had made nothing its place three times within 40 s (field 2026-12-31). `isAlive`
+goes on saying that the process is there. With nobody watching it is stopped like any
+other.
+
+The run asks for the plan the moment it has ended (`planEncodersSoon` in `EncodeRuns`),
+once: at its last piece, or when its input closes after that piece. The next start does
+not wait for the exit. A process that stays is stopped when a run of the same output
+started after it makes its first piece (`EncodeOrchestrator.stopEndedBefore`). A later run
+that had made its first piece before this one ended gives no signal then; the first piece
+of the next start does. No timer is involved.
 
 **Encoders that nobody misses are stopped one at a time**, each asked about
 without those already stopped. Asked with the others in place, two that cover

@@ -57,6 +57,8 @@
  * the film.
  */
 
+import { hasEnded, roadEndOf } from "./encode-run-state.js";
+
 /**
  * One encoder that is running now.
  *
@@ -78,27 +80,6 @@
  *   make: the end it was ordered, or the one before the next live run.
  *   Absent for one whose `to` is that number already.
  */
-
-/**
- * The last number a live run can make where it stands: where its input ends, or
- * the end it was ordered; no bound where neither is known.
- *
- * Counted as reaching every number after it instead, a run whose stretch ended
- * at #204 was the plan's answer for #205: the run starting on #205 was stopped
- * as "the film is no worse off without it", none was placed there again, and
- * the viewer on the last piece of Drifters 04 waited for minutes (field
- * 2026-10-05, torrent-tv/meta#117). A run ordered to work to #12 was counted so
- * too: the one started at #13 was stopped as covered by it, and started again when
- * it had ended (torrent-tv/meta#574).
- *
- * @param {LiveRun} run
- * @returns {number}
- */
-function roadEndOf(run) {
-  if (typeof run.fixedEnd !== "boolean") return Number.POSITIVE_INFINITY;
-  const to = Number(run.fixedEnd ? run.to : run.orderedTo ?? run.to);
-  return to >= Number(run.from) ? to : Number.POSITIVE_INFINITY;
-}
 
 /**
  * What a viewer is waiting for. Which viewer is deliberately absent.
@@ -195,13 +176,16 @@ export function planEncoders({
   const keeps = [];
 
   const wanted = Array.isArray(windows) ? windows : [];
-  const live = Array.isArray(runs) ? runs : [];
+  const given = Array.isArray(runs) ? runs : [];
+  // One that has made its last piece is nobody to place, to keep or to take away:
+  // it goes by itself, and takes no place until it has (torrent-tv/meta#574).
+  const live = given.filter((run) => !hasEnded(run));
 
   // Nobody is watching this output: every encoder on it is making segments for
   // no one. This is the case a look-ahead cannot answer, because look-ahead
   // asks how far AHEAD of a viewer a run is and there is no viewer.
   if (wanted.length === 0) {
-    for (const run of live) {
+    for (const run of given) {
       stops.push({ type: "stop", run, because: "nobody is watching this output" });
     }
     return stops;
@@ -220,7 +204,7 @@ export function planEncoders({
   // material, and that is the more specific statement. Taken as a floor instead
   // — the larger of the two — an encoder reporting half realtime was scored as
   // though it ran at twice, and nothing was ever late.
-  const working = live.reduce((best, run) => Math.max(best, run.speedX || 0), 0);
+  const working = given.reduce((best, run) => Math.max(best, run.speedX || 0), 0);
   const rate = working > 0 ? working : speedX;
   // How long the piece at `at` takes AT THE RATE ACTUALLY IN FORCE. Concurrent
   // encoders slow each other — measured on this host — so an arrangement's own

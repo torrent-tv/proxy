@@ -291,6 +291,7 @@ export function wireOutputs({
     writtenAtOf: (address, makingName) => parts.segmentStore.writtenAtOf(address, makingName),
     mediaRangesOf: (address, index, where) => parts.segmentStore.mediaRangesOf(address, index, where),
     mediaRangeSteps: (address, index, where) => parts.segmentStore.mediaRangeSteps(address, index, where),
+    keptRangesOf: (address, index) => parts.segmentStore.keptRangesOf(address, index),
     remove: (address, index, because) => parts.segmentStore.remove(address, index, because)
   };
   const segmentOutputFiles = {

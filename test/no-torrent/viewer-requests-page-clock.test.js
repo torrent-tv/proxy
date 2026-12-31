@@ -91,6 +91,10 @@ async function pollOf(t, { positionSeconds = 5000, bufferedRanges = { video: PAG
     manager.renditions.playbackAudioOutputFor = () => sound;
     manager.renditions.soundtrackOf = () => ({ trackIndex: 0 });
   }
+  // The pieces have been read, as a piece is at its closing: the progress answer reads none itself.
+  for (const key of [PICTURE_KEY, SOUND_KEY]) {
+    for (const index of store.sizesOf(key).keys()) store.mediaRangesOf(key, index, { startSeconds: BOUNDARIES[index] });
+  }
   // The files hold the boxes without their media, so their sizes are stated here.
   const sizesOf = store.sizesOf.bind(store);
   store.sizesOf = key => new Map([...sizesOf(key).keys()]

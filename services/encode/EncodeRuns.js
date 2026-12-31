@@ -30,6 +30,7 @@ import { leadingPictureSteps, presentationSegmentSteps } from "./segment-formats
 import { inTurns, takeTurns } from "../../utils/take-turns.js";
 import { escapeLogLine } from "../../utils/log-line.js";
 import { Statement } from "../../utils/own-words.js";
+import { StoredPieceRanges } from "./StoredPieceRanges.js";
 import { InputFailures, failedAdmittedInput } from "./InputFailures.js";
 import { readProcessCpuSeconds } from "./host-load.js";
 import { EncoderWorkScope, observeRun, selectedEncoding } from "./run-work.js";
@@ -43,6 +44,7 @@ import { EncoderWorkScope, observeRun, selectedEncoding } from "./run-work.js";
  * @property {(address: string, makingName: string, format: object, read?: { mediaRanges?: object | null }) => string | null} publish
  * @property {(address: string, makingName: string) => Buffer} closedBytesOf
  * @property {(address: string, index: number, where?: { startSeconds?: number }) => object | undefined} mediaRangesOf
+ * @property {(address: string, index: number) => { ranges: object | undefined } | null} keptRangesOf
  * @property {(address: string, index: number, because: string) => void} remove
  */
 // How far the accounting of a backward restart looks for work about to be done
@@ -259,6 +261,8 @@ export class EncodeRuns {
   /** What this reads and asks of the rest of the proxy, and nothing else. @type {object} */
   #host;
   #encoderScope = new EncoderWorkScope();
+  /** What stored pieces hold, for the forecast. @type {StoredPieceRanges} */
+  #storedRanges;
 
   /**
    * Whether a re-decision of what encoders should exist is already queued for
@@ -285,6 +289,11 @@ export class EncodeRuns {
    */
   constructor(host) {
     this.#host = host;
+    this.#storedRanges = new StoredPieceRanges({
+      files: () => host.segmentFiles,
+      isLive: (address) => host.outputs.outputsOn(address).length > 0,
+      logger: host.logger
+    });
   }
 
   #inputStateFor(output) {
@@ -675,18 +684,19 @@ export class EncodeRuns {
    * A piece is stored under its served name only once it was judged whole,
    * when it was published — by this process, or by the one before it, whose
    * pieces are adopted on that ground (`SegmentStore.adoptWhatSurvived`). So
-   * this only reads. It used to judge every piece again on every progress
-   * report and delete what it found short: a second place for one verdict,
-   * with a read that removed files, and a rule that could not know a piece
-   * ends before its cut by the next keyframe's leading pictures
-   * (torrent-tv/meta#178).
+   * this only answers what is kept; a piece not read yet is unknown now and is
+   * read after the answer (`StoredPieceRanges`). It used to judge every piece
+   * again on every progress report and delete what it found short: a second
+   * place for one verdict, with a read that removed files, and a rule that
+   * could not know a piece ends before its cut by the next keyframe's leading
+   * pictures (torrent-tv/meta#178).
    *
    * @param {HlsSession} output
    * @param {number} index
    * @returns {object | undefined}
    */
   finishedMediaRangesOf(output, index) {
-    return this.#host.segmentFiles.mediaRangesOf(output.outputKey ?? "", index, {
+    return this.#storedRanges.of(output.outputKey ?? "", index, {
       startSeconds: output.timeline.publishedStartOf(index)
     });
   }

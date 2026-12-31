@@ -861,9 +861,11 @@ refused file cannot stay claimed while the encoder finishes the whole film.
 
 The encoding decides completeness
 (`encode/piece-completeness.js`): `EncodeRuns` judges a closed file before it is
-published, and judges a stored piece left by an earlier process when the
-forecast asks for it, taking a short one off the disk. The segment store keeps
-the bytes and the media intervals read from them and judges nothing. Interrupted
+published. The segment store keeps the bytes and the media intervals read from
+them and judges nothing. The forecast is answered from the intervals kept; a
+stored piece with none, left by an earlier process or named by the `hls` muxer,
+is unknown to it until it has been read after the answer, once, in turns with
+other work (`encode/StoredPieceRanges.js`). Interrupted
 fragments are therefore never served or counted, so the production schedule
 treats their media as unfinished work. The final fragment uses its actual media
 end rather than the container's approximate duration.

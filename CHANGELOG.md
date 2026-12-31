@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.121.9
+
+### Patch Changes
+
+- The proxy no longer pauses for up to three quarters of a second when it tells the player how ready the film is.
+
 ## 2.121.8
 
 ### Patch Changes

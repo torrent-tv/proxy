@@ -8,10 +8,15 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { performance } from "node:perf_hooks";
+import { createActualTrace } from "../../contract/actual-trace.js";
+import { PreparationReads } from "../../services/server/PreparationReads.js";
 import { SourcePreparation } from "../../services/viewer/SourcePreparation.js";
+import { Viewers } from "../../services/viewer/Viewers.js";
 import { waitingViewerScene } from "./support/forecast-state-scene.js";
 import { filmWithSubtitles } from "./support/subtitle-prerequisite.js";
-import { SEEK_B, withSeek } from "./helpers/viewer-seeks.js";
+import { trackCuesOf } from "./support/cue-readers.js";
+import { SEEK_A, SEEK_B, withSeek } from "./helpers/viewer-seeks.js";
 
 const SOURCE = "torrent:abc";
 const PIECE = 1_000_000;
@@ -510,3 +515,250 @@ for (const [what, comes, finish, name] of [["its finish", true, 3.5, null],
     assert.deepEqual({ trackIndex, ready, finishSeconds, unknown }, { trackIndex: 1, ready: false, finishSeconds: finish, unknown: name });
   });
 }
+
+function subtitleTrace() {
+  const records = [];
+  const stream = createActualTrace({ producer: "proxy", incarnation: "test-subtitle-proxy", emit: row => records.push(row) });
+  return {
+    observation: {
+      openingTrace: { stream, now: () => performance.now() },
+      openingContext: { page: "page", action: "open", revision: 1, consumer: "viewer", generation: 1, request: "captions" },
+      seekId: null
+    },
+    get rows() { return records.filter(({ event }) => event === "subtitle-observation"); },
+    get readiness() { return records.filter(({ event }) => event === "readiness-observation"); }
+  };
+}
+
+async function observedSubtitleRead(t) {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const { trackCues, handed } = await trackCuesOf();
+  const film = filmWithSubtitles({ tracks: TRACKS, trackCues, advance: ms => { now += ms; } });
+  return { film, handed, trackCues, trace: subtitleTrace() };
+}
+
+test("a required subtitle read records its packet list, measured service and published cue count", { timeout: 5000 }, async t => {
+  const { film, handed, trace } = await observedSubtitleRead(t);
+  const read = await film.readCues(1, { ...MEASURED, observation: trace.observation });
+  assert.equal(read.value?.cues.length, 2);
+  assert.equal(handed.length, 1);
+  assert.deepEqual(trace.rows.map(({ phase, track }) => [phase, track]), [["list", 1], ["read", 1], ["published", 1]]);
+  const [list, service, publication] = trace.rows;
+  assert.ok(list.selection);
+  assert.equal(service.selection, list.selection);
+  assert.equal(publication.selection, list.selection);
+  assert.equal(list.packets, 2);
+  assert.deepEqual(list.ranges, film.packetsOf(1, MEASURED.from, MEASURED.to).ranges
+    .map(([first, last]) => [first, last + 1]));
+  assert.equal(service.packets, 2);
+  assert.equal(service.serviceEnd - service.serviceStart, 2 * MEASURED.msPerPacket);
+  assert.equal(publication.cues, handed[0].lines.length);
+  assert.doesNotMatch(JSON.stringify(trace.rows), /torrent:abc|cueText/);
+});
+
+test("unavailable subtitle bytes keep their requested range without a completed read or publication", { timeout: 5000 }, async t => {
+  const { film, handed, trace } = await observedSubtitleRead(t);
+  const missingFrom = 93_000_000;
+  const reply = await film.readCues(1, { ...MEASURED, missingFrom, observation: trace.observation });
+  assert.equal(reply.kind, "needs-ranges");
+  assert.deepEqual(handed, []);
+  assert.deepEqual(trace.rows.map(({ phase }) => phase), ["list", "missing"]);
+  assert.deepEqual(trace.rows[1].ranges, [[missingFrom, missingFrom + 100]]);
+});
+
+test("a subtitle read that becomes obsolete while bytes are unavailable records both facts", { timeout: 5000 }, async t => {
+  const { film, handed, trace } = await observedSubtitleRead(t);
+  const missingFrom = 93_000_000;
+  let current = true;
+  const reply = await film.readCues(1, { ...MEASURED, missingFrom,
+    observation: { ...trace.observation, isCurrent: () => current },
+    beforePacket: () => { current = false; } });
+
+  assert.deepEqual(handed, []);
+  assert.equal(reply.kind, "needs-ranges");
+  const [list, ...outcomes] = trace.rows;
+  assert.equal(list?.phase, "list");
+  assert.ok(list.selection);
+  assert.deepEqual(outcomes.map(({ phase }) => phase).sort(), ["missing", "stale"]);
+  const missing = outcomes.find(({ phase }) => phase === "missing");
+  assert.deepEqual(missing.ranges, [[missingFrom, missingFrom + 100]]);
+  for (const { selection, request, track } of outcomes) {
+    assert.deepEqual({ selection, request, track }, { selection: list.selection, request: "captions", track: 1 });
+  }
+});
+
+test("adjacent subtitle packets retain distinct identities across overlapping reads", { timeout: 5000 }, async t => {
+  const { film, trace } = await observedSubtitleRead(t);
+  await film.readCues(1, { ...MEASURED, observation: trace.observation });
+  await film.readCues(1, { ...MEASURED, from: 32, observation: trace.observation });
+  const [both, second] = trace.rows.filter(({ phase }) => phase === "list");
+  assert.equal(both?.ranges.length, 1, "adjacent byte ranges coalesce");
+  assert.equal(both.packets, 2);
+  assert.equal(both.packetIds?.length, 2);
+  assert.ok(both.packetIds.every(Number.isSafeInteger));
+  assert.notEqual(both.packetIds[0], both.packetIds[1]);
+  assert.equal(second?.packets, 1);
+  assert.deepEqual(second.packetIds, [both.packetIds[1]]);
+});
+
+test("a repeated read does not publish cues already accepted at a cue revision", { timeout: 5000 }, async t => {
+  const { film, handed, trace } = await observedSubtitleRead(t);
+  await film.readCues(1, { ...MEASURED, observation: trace.observation });
+  await film.readCues(1, { ...MEASURED, observation: trace.observation });
+  assert.equal(handed.length, 1, "the owner delivered only the first change");
+  const publications = trace.rows.filter(({ phase }) => phase === "published" || phase === "unchanged");
+  assert.deepEqual(publications.map(({ phase }) => phase), ["published", "unchanged"]);
+  assert.equal(publications[0].cues, handed[0].lines.length);
+  assert.ok(publications[0].cueRevision);
+  assert.ok(!publications[1].cues, "the duplicate read did not publish more cues");
+});
+
+test("cue publication declined by the owner is recorded as rejected", { timeout: 5000 }, async t => {
+  const { film, handed, trackCues, trace } = await observedSubtitleRead(t);
+  await film.readCues(1, { ...MEASURED, observation: trace.observation,
+    beforePacket: () => { trackCues.forget(SOURCE); } });
+
+  assert.deepEqual(handed, [], "the owner forgot the file lifetime before publication");
+  const publication = trace.rows.filter(({ phase }) => phase === "published" || phase === "rejected");
+  assert.deepEqual(publication.map(({ phase }) => phase), ["rejected"]);
+  assert.ok(!publication[0].cues, "rejected cues were not published");
+});
+
+test("the proxy readiness record distinguishes subtitles off, unknown, pending and ready", { timeout: 5000 }, async t => {
+  const scene = await subtitleScene(t, { mediaReady: true, at: "packets" });
+  scene.comesIn(3);
+  const trace = subtitleTrace();
+  const ask = id => scene.ask("viewer", { ...trace.observation, seekId: SEEK_A,
+    openingContext: { ...trace.observation.openingContext, request: id } });
+  const unknown = await ask("index-pending");
+  await scene.readEnds("subtitle-cues");
+  const pending = await ask("cue-pending");
+  await scene.readEnds();
+  const ready = await ask("cues-ready");
+  assert.ok(scene.manager.viewers.clearsSubtitle("viewer", SOURCE));
+  const off = await ask("captions-off");
+
+  assert.deepEqual([unknown, pending, ready, off].map(({ playbackReadiness: verdict }) =>
+    [verdict.ready, verdict.subtitles?.ready, verdict.subtitles?.unknown]), [
+    [false, false, "subtitle-packets-pending"], [false, false, null], [true, true, undefined], [true, undefined, undefined]
+  ]);
+  assert.deepEqual(trace.readiness.map(({ request, ready, subtitle }) =>
+    [request, ready, subtitle?.state, subtitle?.track]), [
+    ["index-pending", false, "unknown", 1], ["cue-pending", false, "pending", 1],
+    ["cues-ready", true, "ready", 1], ["captions-off", true, "off", undefined]
+  ]);
+});
+
+test("an obsolete subtitle selection remains distinct from cues supplied by the shared read", { timeout: 5000 }, async t => {
+  const { film, handed, trace } = await observedSubtitleRead(t);
+  let current = true;
+  const reply = await film.readCues(1, { ...MEASURED,
+    observation: { ...trace.observation, isCurrent: () => current },
+    beforePacket: () => { current = false; } });
+
+  assert.equal(reply.reason, "request-obsolete");
+  assert.deepEqual(handed.map(({ trackIndex, lines }) => [trackIndex, lines.length]), [[1, 2]]);
+  const published = trace.rows.find(({ phase }) => phase === "published");
+  const stale = trace.rows.find(({ phase }) => phase === "stale");
+  assert.ok(stale, "the obsolete selection has its own observation");
+  assert.ok(published, "the shared read still publishes cues");
+  assert.ok(stale.selection);
+  assert.equal(stale.selection, published.selection);
+  assert.equal(stale.track, 1);
+  assert.equal(stale.request, "captions");
+  assert.equal(published.cues, handed[0].lines.length);
+});
+
+async function tracedPreparation(t, { missingRanges, onIndex } = {}) {
+  const { film, handed, trace } = await observedSubtitleRead(t);
+  const viewers = new Viewers();
+  const viewer = withSeek(viewers.selectsFile("viewer", SOURCE, 0), SEEK_A);
+  const reads = new PreparationReads({
+    paramsFor: async ({ fileIndex }) => ({ sourceKey: SOURCE, fileIndex, fileSize: 100_000_000, onReadStart: () => ({}),
+      readRange: async (first, last) => Buffer.alloc(last - first + 1, "a") }),
+    containers: {
+      containerFor: async () => film.container,
+      inspect: async (params, statement) => {
+        if (statement === "source-navigation") return { kind: "result", value: false };
+        if (statement === "media-info") return { kind: "result", value: { startTimeSeconds: 0 } };
+        if (statement === "packets" && params.packetInterval?.trackIds) {
+          if (onIndex) return onIndex(viewer);
+          if (missingRanges) return { kind: "needs-ranges", ranges: missingRanges };
+          const value = await film.container.readPacketIndex();
+          await params.onReadResult("packets", { kind: "result", value }, {});
+        }
+        return { kind: "result" };
+      }
+    },
+    subtitles: film.subtitles,
+    fileLengthOf: () => 100_000_000,
+    viewersOf: sourceKey => viewers.forSource(sourceKey),
+    segmentSeconds: 4,
+    preparationInterval: (_role, from, seconds) => ({ from, to: from + seconds }),
+    segmentInputs: () => ({ forInterval: () => ({ kind: "result", ranges: [] }) }),
+    nativeMaps: { original: async () => [], packets: async () => [] },
+    maps: { metadata: async () => {}, native: async () => {} },
+    record: () => true,
+    planEncodersSoon: () => {},
+    subtitleObservation: ({ ownerId, trackIndex }) => ownerId === viewer.id && trackIndex === 1
+      ? { ...trace.observation, seekId: viewer.seek.id,
+        openingContext: { ...trace.observation.openingContext, request: viewer.seek.id === SEEK_A ? "captions" : "replacement" },
+        isDemandCurrent: (() => { const seekId = viewer.seek.id; return () => viewer.seek.id === seekId; })() } : null
+  });
+  const failures = [];
+  const preparation = new SourcePreparation({
+    viewers,
+    candidatesFor: async () => [0],
+    segmentSeconds: 4,
+    pieceEndFor: () => null,
+    inspect: work => reads.inspect(work, preparation),
+    withdraw: () => {},
+    failed: error => failures.push(error)
+  });
+  assert.ok(viewers.selectsSubtitle("viewer", SOURCE, 0, 1));
+  await preparation.refresh();
+  assert.deepEqual(failures, []);
+  return { handed, preparation, trace, viewer };
+}
+
+test("preparation passes the accepted subtitle selection to the scheduled cue read", { timeout: 5000 }, async t => {
+  const { handed, preparation, trace, viewer } = await tracedPreparation(t);
+  assert.ok(preparation.subtitleReadyFor(viewer));
+  assert.ok(handed.some(({ trackIndex, lines }) => trackIndex === 1 && lines.length === 2));
+  assert.deepEqual(trace.rows.map(({ phase, request, seekId, track }) => [phase, request, seekId, track]),
+    [["list", "captions", SEEK_A, 1], ["read", "captions", SEEK_A, 1], ["published", "captions", SEEK_A, 1]]);
+});
+
+test("scheduled subtitle preparation records unavailable index bytes before any cue read", { timeout: 5000 }, async t => {
+  const indexRange = [0, 99];
+  const { handed, preparation, trace, viewer } = await tracedPreparation(t, { missingRanges: [indexRange] });
+  assert.equal(preparation.subtitleReadyFor(viewer), false);
+  assert.deepEqual(handed, []);
+  assert.deepEqual(trace.rows.map(({ phase, request, seekId, track }) => [phase, request, seekId, track]),
+    [["index-pending", "captions", SEEK_A, 1]]);
+  assert.deepEqual(trace.rows[0].ranges, [[indexRange[0], indexRange[1] + 1]]);
+  assert.equal(trace.rows[0].serviceStart, undefined);
+});
+
+
+test("late subtitle index ranges and retirement stay with the original seek", { timeout: 5000 }, async t => {
+  let entered;
+  const readStarted = new Promise(resolve => { entered = resolve; });
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  let first = true;
+  const refresh = tracedPreparation(t, { onIndex: viewer => {
+    if (!first) return { kind: "needs-ranges", ranges: [[100, 199]] };
+    first = false;
+    entered(viewer);
+    return pending;
+  } });
+  const viewer = await readStarted;
+  withSeek(viewer, SEEK_B);
+  finish({ kind: "needs-ranges", ranges: [[0, 99]] });
+  const { trace } = await refresh;
+  const missing = trace.rows.find(row => row.phase === "index-pending" && row.ranges?.[0]?.[0] === 0);
+  assert.deepEqual([missing?.request, missing?.seekId, missing?.track], ["captions", SEEK_A, 1]);
+  assert.ok(trace.rows.some(row => row.phase === "stale" && row.request === "captions" && row.seekId === SEEK_A));
+});

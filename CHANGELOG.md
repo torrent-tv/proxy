@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.123.2
+
+### Patch Changes
+
+- Record which progress requests compute or reuse playback readiness and how required subtitles are read and published in the opt-in opening and seek trace.
+
 ## 2.123.1
 
 ### Patch Changes

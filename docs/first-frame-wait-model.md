@@ -1965,6 +1965,31 @@ began after the input. The server now uses the trace's original action time for
 that aggregate when tracing is enabled. The full downloaded logs and per-event
 arithmetic are recorded in the [2026-10-21 field note](https://github.com/torrent-tv/meta/blob/main/research/first-frame-seek-atomic-field-check-2026-10-21.md).
 
+### Readiness response, subtitle and frame observations
+
+The action trace separates the proxy result from the request that encounters
+it. A running or retained result can be observed by more than one poll.
+Caption packet reads share the same source as media reads. The browser
+evaluates the response and local subtitle installation before releasing any
+applicable hold. For a prepared seek, the advancing frame can be observed
+before a report is due. See [the field reference](logs.md#readiness-subtitles-frames-and-display).
+
+```mermaid
+flowchart TD
+    A["Open or seek intent"] --> B["Progress request if required"]
+    B --> C["Computed, running or retained readiness result"]
+    C --> D["Browser evaluates readiness"]
+    E["Subtitle packet list and missing bytes"] --> F["Packet read and cue publication"]
+    F --> G["Browser cue installation or veto"]
+    G --> D
+    D --> H["Applicable hold released"]
+    A --> I["Frame observation for a prepared seek"]
+    H --> I
+    I --> J["Action disposition"]
+    A --> K["Actual overlay visibility"]
+    I --> K
+```
+
 ### 13.1 Latest atomic startup and seek capture
 
 The 2026-10-21 Frankenstein 720p MP4 run on server 0.62.3 was captured after

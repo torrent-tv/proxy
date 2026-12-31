@@ -998,6 +998,23 @@ stable until release; capacity refuses further aliases with explicit loss. A
 late-traced acquisition uses the original owner-captured start and reports
 missing earlier evidence.
 
+#### Readiness, subtitles, frames and display
+
+The observation rows identify the browser `page`, `action`, `revision` and
+`seekId` (null for an open); `consumer` and `request` join the view and the
+request clock where available. A proxy row has an accepted request. An unresolved action, request, or reused result makes replay incomplete. Replay
+exposes accepted, undisputed rows in `observations`, ordered by sequence
+within each incarnation. Browser and proxy clocks are independent.
+
+| Event and owner | Phases and evidence |
+| --- | --- |
+| `readiness-observation` (proxy) | `computed` has the readiness service interval `serviceStart` to `serviceEnd`, in proxy monotonic milliseconds. `running` points to the same `result`, with no new service. If the run serves a retained result, the retained row also names that run as `predecessor`. `retained` points to the kept result and carries the re-aged delay. `delayOrigin` is the proxy clock mark from which the response's `delaySeconds` counts. `stale`, `failed` and `skipped` preserve the observed disposition. A failed source read may still produce a fallback verdict with a stated delay origin. A verdict can carry required subtitle state, position, continuity horizon, buffer, reserve and required stock (seconds). |
+| `readiness-observation` (browser) | Request, response, evaluation, scheduled and observed retry, release and end are page-side facts. Request locators and the existing request clock connect them to the proxy evidence. |
+| `subtitle-observation` (proxy) | The chosen track's `list` names its selection, packet count and bounded prefix of exact packet table ordinals. `index-pending` names unavailable index ranges before the cue read. `missing` reports byte ranges; ranges are file-relative with exclusive ends. `rangeCount` gives the full range count and `truncated` marks a bounded prefix. `read` brackets a completed packet read; `published` counts changes accepted by the material store and gives its local `cueRevision`. `unchanged` and `rejected` carry no accepted cue count. `stale` records an obsolete demand even if the shared file still gains cues. Publication precedes transport and browser installation. |
+| `subtitle-observation` (browser) | Browser selection, installation and veto have browser-local selection identity. Join across producers by the action scope and track; the proxy selection alias and the browser selection identifier have separate owners. Installations have no shared publication revision, so replay marks that link unresolved. |
+| `frame-observation` (browser) | Intent, report, hold, permission, play and frame evidence are tied to the action revision. `frameAt` and `confirmedAt` distinguish physical observation and confirmation. A decoder counter is evidence of decode. A terminal disposition stays associated with the action that produced it. |
+| `display-observation` (browser) | Rendered, cleared, unshown and missed estimates keep the overlay sequence, forecast revision and visible label when observed. Text insertion and paint evidence have distinct meanings. |
+
 #### Opening-work records and cuts
 
 The opening records use the same version 2 envelope. `row` names the audited

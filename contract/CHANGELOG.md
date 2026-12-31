@@ -1,5 +1,11 @@
 # @torrent-tv/contract
 
+## 0.18.1
+
+### Patch Changes
+
+- Validate and replay bounded readiness, subtitle, frame and display observations for opens and seeks.
+
 ## 0.18.0
 
 ### Minor Changes

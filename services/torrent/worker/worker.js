@@ -21,7 +21,6 @@
 // node-datachannel at once abort the process, and the torrent's wss trackers
 // create peer connections of their own.
 import { megabytes, mebibytes } from "../../../utils/units.js";
-import { isStated } from "../../../utils/own-words.js";
 import { isUsableTorrentHandle, requireCurrentTorrent } from "./handle-state.js";
 import "./install-webrtc-shim.js";
 import "../../../utils/bencoded-strings.js";
@@ -31,13 +30,14 @@ import { Readable } from "node:stream";
 import { applyObservedMap, linkFileDemands, observeDownloadWork, observeMapProjection, observeStats, pauseDownloadWork } from "./download-work.js";
 import { heldFileBytes } from "./held-file-bytes.js";
 import { pieceSpanInFile, pieceStart, pieceEnd, bytesOfPiece } from "../demand/pieces.js";
-import { createSendStream, createSourceAddJobs } from "./channel.js";
+import { createCancellation, createSourceAddJobs } from "./channel.js";
 import { readFragments, supplyFiguresFor } from "./piece-reader.js";
 import { demandFor, downloadForecastOf, onForecastFailure, selectionLimitOf } from "../download/registry.js";
-import { heldRangesOf, ownsItsMemory, readHeldBytes, readHeldRanges } from "./held-bytes.js";
+import { heldRangesOf, readHeldBytes, readHeldRanges } from "./held-bytes.js";
 import { CompletedFiles, completedFilesRoot } from "../../storage/files/CompletedFiles.js";
 import { pieceFromWholeFiles, pieceIsInWholeFiles } from "../../storage/files/piece-from-whole-file.js";
 import { Command, Event } from "./protocol.js";
+import { createResponder } from "./responder.js";
 import { filesInUse, filesToKeep, mayRemoveWholeTorrent, readWhileInUse } from "./files-in-use.js";
 import { createWholeSources } from "./whole-sources.js";
 import { wholeFileStats } from "./whole-file-stats.js";
@@ -53,6 +53,18 @@ import { loopDelayMonitor } from "../../../utils/perf.js";
 
 const WORKER_CLOCK_EPOCH = performance.timeOrigin;
 let sourceSnapshotRevision = 0;
+
+/**
+ * Everything this thread sends goes through `say`, and every message it gets through `receive`, which is given the port
+ * once the thread can answer (the end of the commands below). What it hands on to is looked up when a message comes.
+ */
+const { receive, say } = createResponder({
+  port: parentPort,
+  run: (event, opening) => runCommand(event, opening),
+  links: { ipc: (params) => sourceAddJobs.ipc(params), reply: (opening) => sourceAddJobs.reply(opening) },
+  fragmentDone: (readId) => settleFragment(readId),
+  warn: (line) => logger.warn(line)
+});
 
 /**
  * Everything this thread logs goes to the main thread, which owns the file.
@@ -74,7 +86,7 @@ forwardLogsTo((level, message) => {
   // — a warning about a spill that failed, an error about a torrent that went
   // away — arrived on the other side as information and was coloured and
   // recorded as such.
-  parentPort.postMessage({ type: Event.LOG, level, message });
+  say(Event.LOG, { level, message });
 });
 
 // Imported dynamically, and that is load-bearing: static imports are RESOLVED
@@ -115,14 +127,14 @@ const waitTraceSources = new Set();
 
 function emitWaitTrace(sourceKey, process, phase, fields = {}) {
   if (!waitTraceSources.has(sourceKey)) return;
-  parentPort.postMessage({ type: Event.WAIT_TRACE, version: 1, clock: "torrent-worker", sourceKey,
+  say(Event.WAIT_TRACE, { version: 1, clock: "torrent-worker", sourceKey,
     process, phase, at: performance.now(), ...fields });
 }
 
 const sourceAddJobs = createSourceAddJobs({
   pending: torrentsByKey,
   usable: isUsableTorrentHandle,
-  emit: record => parentPort.postMessage({ type: Event.WAIT_TRACE, record }),
+  emit: record => say(Event.WAIT_TRACE, { record }),
   acquire: (sourceKey, params, opening) => pool.getTorrent(params.sourceType, params.source, {
     sourceKey, trace: params.trace === true || waitTraceSources.has(sourceKey), emitWaitTrace, ...opening,
     active: () => Boolean(sourceAddJobs.observedSource(sourceKey)),
@@ -130,14 +142,14 @@ const sourceAddJobs = createSourceAddJobs({
   })
 });
 
-/** In-flight reads, so a cancel can stop one mid-body. */
+/** In-flight reads by the id of the event that asked for each, so a cancel can stop one mid-body. */
 const readsById = new Map();
 /**
  * What each in-flight read is reading. A read whose pieces are all here waits
  * for nothing and so states nothing in the demand register; this is how the
  * thread knows it is still open.
  *
- * @type {Map<number, { torrent: object, fileIndex: number }>}
+ * @type {Map<string, { torrent: object, fileIndex: number }>}
  */
 const openReads = new Map();
 
@@ -213,9 +225,9 @@ async function requireTorrent(sourceKey) {
 
 /**
  * Fragments waiting for the main thread to say it has finished reading them,
- * keyed by request id. One per read, because only one fragment is in flight.
+ * keyed by the id of the read. One per read, because only one fragment is in flight.
  *
- * @type {Map<number, () => void>}
+ * @type {Map<string, () => void>}
  */
 const fragmentWaiters = new Map();
 
@@ -225,7 +237,7 @@ const fragmentWaiters = new Map();
  * Used both by the confirmation itself and by cancellation — a cancelled read
  * will never be confirmed, and without this it would wait forever holding a pin.
  *
- * @param {number} id
+ * @param {string} id
  * @returns {void}
  */
 function settleFragment(id) {
@@ -242,7 +254,7 @@ function settleFragment(id) {
  * The pin is dropped only after the confirmation, because until then the other
  * thread may still be reading those exact bytes.
  *
- * @param {number} id
+ * @param {string} id
  * @param {import("./piece-reader.js").PieceFragment} fragment
  * @returns {Promise<void>}
  */
@@ -252,28 +264,25 @@ function sendFragment(id, fragment) {
       fragment.release();
       resolve();
     });
-    parentPort.postMessage({
-      type: Event.FRAGMENT,
-      id,
+    say(Event.FRAGMENT, {
       pieceIndex: fragment.pieceIndex,
       buffer: fragment.buffer,
       offset: fragment.offset,
       length: fragment.length
-    });
+    }, { causationid: id });
   });
 }
 
 /**
- * Stream a byte range back as CHUNK messages.
+ * Stream a byte range back as FRAGMENT messages.
  *
  * Reads the range piece by piece (`readFragments`), which waits for what has
  * not arrived, and forwards each fragment as its position in shared memory, so
- * nothing is copied across the boundary. `createSendStream` applies the
- * backpressure, so a fast disk cannot outrun the main thread and rebuild the
- * queue in memory.
+ * nothing is copied across the boundary. One is on its way at a time, so a fast
+ * disk cannot outrun the main thread.
  *
  * @param {object} params
- * @param {number} params.id - Request id; CHUNK/READ_END carry it.
+ * @param {string} params.id - Of the event that asked; FRAGMENT and READ_END name it.
  * @param {string} params.sourceKey
  * @param {number} params.fileIndex
  * @param {number | null} params.start - Inclusive, or null for the whole file.
@@ -287,8 +296,8 @@ async function streamRange({ id, sourceKey, fileIndex, start, end }) {
     throw new Error(`File ${fileIndex} not found in ${sourceKey}.`);
   }
 
-  const sender = createSendStream({ port: parentPort, requestId: id });
-  readsById.set(id, sender);
+  const cancellation = createCancellation();
+  readsById.set(id, cancellation);
   openReads.set(id, { torrent, fileIndex });
 
   const rangeStart = start ?? 0;
@@ -304,9 +313,9 @@ async function streamRange({ id, sourceKey, fileIndex, start, end }) {
       fileIndex,
       start: rangeStart,
       end: rangeEnd,
-      cancellation: sender
+      cancellation
     })) {
-      if (sender.isCancelled()) {
+      if (cancellation.isCancelled()) {
         fragment.release();
         break;
       }
@@ -332,24 +341,23 @@ async function streamRange({ id, sourceKey, fileIndex, start, end }) {
     // Any fragment still awaiting confirmation will never get one now; settling
     // it here releases its pin rather than leaking a held slot.
     settleFragment(id);
-    if (!failed) {
-      sender.end();
+    if (!failed && !cancellation.isCancelled()) {
+      say(Event.READ_END, {}, { causationid: id });
     }
     // Nothing else to tear down: the reader owns no stream of its own, and a
-    // cancelled read stops at its next fragment boundary because it polls the
-    // same `sender` for cancellation.
+    // cancelled read stops at its next fragment boundary because it asks the
+    // same `cancellation`.
   }
 }
 
 /**
  * Run one command and return its result.
  *
- * @param {string} command
- * @param {object} params
- * @param {number} id
+ * @param {{ type: string, id: string, causationid?: string, data: object }} event - A checked question (`responder.js`).
+ * @param {object | null} opening - The trace of the opening that asks to add a source.
  * @returns {Promise<unknown>}
  */
-async function runCommand(command, params, id, opening) {
+async function runCommand({ type: command, id, causationid, data: params }, opening) {
   switch (command) {
     case Command.ADD_SOURCE: {
       if (params.trace === true) waitTraceSources.add(params.sourceKey);
@@ -431,20 +439,6 @@ async function runCommand(command, params, id, opening) {
       if (torrent && !params.detach) observeSourceWork(torrent, params.sourceKey);
       if (torrent && params.detach && !sourceAddJobs.observedSource(params.sourceKey)) pauseDownloadWork(torrent);
       return true;
-    }
-
-    case Command.LIST_FILES: {
-      const described = (await knownTorrent(params.sourceKey)) ? null : wholeSources.describe(params.sourceKey);
-      if (described) {
-        return described.files;
-      }
-      const torrent = await requireTorrent(params.sourceKey);
-      return (torrent.files ?? []).map((file, index) => ({
-        index,
-        name: file.name,
-        path: file.path,
-        length: file.length
-      }));
     }
 
     case Command.HELD_TORRENTS: {
@@ -554,7 +548,7 @@ async function runCommand(command, params, id, opening) {
           const end = Math.min(torrent.length, pieceEnd(piece, torrent.pieceLength));
           if (end > start) ranges.push({ start, end, availableAt });
         }
-        const supply = supplyFiguresFor(torrent?.infoHash, file?.name, params.segmentSeconds ?? 4);
+        const supply = supplyFiguresFor(torrent?.infoHash, file?.name);
         if (statsWork) {
           // The plan's measuredAt and this capture use the worker wall
           // clock. Its elapsed capture bracket is on the monotonic clock.
@@ -686,10 +680,10 @@ async function runCommand(command, params, id, opening) {
     }
 
     case Command.CANCEL_READ: {
-      readsById.get(params.readId)?.cancel();
+      readsById.get(causationid)?.cancel();
       // A cancelled read will never have its outstanding fragment confirmed, so
       // wake it here — otherwise it waits forever with a piece pinned.
-      settleFragment(params.readId);
+      settleFragment(causationid);
       return true;
     }
 
@@ -786,39 +780,7 @@ async function runCommand(command, params, id, opening) {
   }
 }
 
-parentPort.on("message", async (message) => {
-  // Chunk acknowledgements are not commands — they release backpressure on an
-  // in-flight read.
-  if (message?.type === Event.CHUNK_ACK) {
-    readsById.get(message.id)?.ack();
-    return;
-  }
-
-  // The main thread has finished reading a fragment out of shared memory, so
-  // its piece may be unpinned and the read may continue.
-  if (message?.type === Event.FRAGMENT_DONE) {
-    settleFragment(message.id);
-    return;
-  }
-
-  const { command, id, params } = message ?? {};
-  const opening = command === Command.ADD_SOURCE ? sourceAddJobs.ipc(params) : null;
-  try {
-    const result = await runCommand(command, params ?? {}, id, opening);
-    // A held read's bytes are handed over rather than copied, and only when
-    // the buffer is the whole of its own memory (`ownsItsMemory`): anything
-    // else would take memory the store or another read still uses with it.
-    const transfer = command === Command.READ_HELD && ownsItsMemory(result?.bytes) ? [result.bytes.buffer]
-      : command === Command.READ_HELD_RANGES && result?.buffers?.every(ownsItsMemory) ? result.buffers.map(bytes => bytes.buffer) : [];
-    const openingLink = sourceAddJobs.reply(opening);
-    parentPort.postMessage({ type: Event.RESULT, id, result, ...(openingLink ? { openingLink } : {}) }, transfer);
-  } catch (error) {
-    const openingLink = sourceAddJobs.reply(opening);
-    // The mark of the proxy's own words does not cross a thread by itself.
-    parentPort.postMessage({ type: Event.ERROR, id, error: error?.message ?? String(error), code: error?.code,
-      ...(isStated(error) ? { isStated: true } : {}), ...(openingLink ? { openingLink } : {}) });
-  }
-});
+parentPort.on("message", receive);
 
 /** Peer to the clock reading of the first census that saw it with a connection and no wire. */
 const peersFirstSeen = new WeakMap();
@@ -1086,7 +1048,7 @@ function announceArrivals(sourceKey, torrent, reason = "verified", piece = null)
   if (fileIndexes.length === 0) {
     return;
   }
-  parentPort.postMessage({ type: Event.PIECES_CHANGED, sourceKey, fileIndexes, reason,
+  say(Event.PIECES_CHANGED, { sourceKey, fileIndexes, reason,
     ...(Number.isSafeInteger(piece) ? { arrived: bytesOfPiece(torrent, piece) } : {}) });
 }
 
@@ -1139,14 +1101,14 @@ function ensureArrivalsWired(sourceKey, torrent) {
     if (wholeSources.isWhole(sourceKey)) {
       const retained = wholeSources.describe(sourceKey);
       announceWholeFiles(sourceKey, retained);
-    } else parentPort.postMessage({ type: Event.SOURCE_FORGOTTEN, sourceKey });
+    } else say(Event.SOURCE_FORGOTTEN, { sourceKey });
     holdingsChanged();
   });
 }
 
 /** Say that what this proxy holds has changed (`Event.HOLDINGS_CHANGED`). */
 function holdingsChanged() {
-  parentPort.postMessage({ type: Event.HOLDINGS_CHANGED });
+  say(Event.HOLDINGS_CHANGED);
 }
 
 /**
@@ -1162,7 +1124,7 @@ function announceWholeFiles(sourceKey, description) {
   for (const file of description?.files ?? []) {
     const held = completedFiles.peek(description.infoHash, file.index);
     if (!held || held.length !== file.length) continue;
-    parentPort.postMessage({ type: Event.FILE_COMPLETE, sourceKey, infoHash: description.infoHash,
+    say(Event.FILE_COMPLETE, { sourceKey, infoHash: description.infoHash,
       fileIndex: file.index, path: held.path, length: held.length, name: file.name });
   }
 }
@@ -1296,8 +1258,7 @@ async function keepWholeFiles() {
               "the film was on this disk twice and is not any more"
             );
           }
-          parentPort.postMessage({
-            type: Event.FILE_COMPLETE,
+          say(Event.FILE_COMPLETE, {
             sourceKey,
             infoHash,
             fileIndex,

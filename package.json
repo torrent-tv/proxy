@@ -1,6 +1,6 @@
 {
   "name": "@torrent-tv/proxy",
-  "version": "2.121.9",
+  "version": "2.122.0",
   "description": "Torrent proxy client that exposes webseed-like HTTP stream endpoint.",
   "license": "GPL-3.0-or-later",
   "repository": {
@@ -28,10 +28,12 @@
     "contract/delivery-trace.js",
     "contract/delivery-trace-replay.js",
     "contract/envelope.js",
+    "contract/inside.js",
     "contract/problem.js",
     "contract/opening-trace-replay.js",
     "contract/replica.js",
     "contract/validators.js",
+    "contract/validators-inside.js",
     "routes/",
     "services/",
     "store/",

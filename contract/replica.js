@@ -19,6 +19,9 @@ import { createCustomSynchronizer } from "tinybase/min/synchronizers";
 import { bytesOf, logText, MAX_FRAMED_EVENT_BYTES, MAX_MESSAGE_BYTES } from "./envelope.js";
 import { validateFact } from "./validators.js";
 
+/** The library's plain store, which nothing merges: for the facts that one program keeps to itself, as the page does. */
+export { createStore } from "tinybase/min/store";
+
 /** Records in one table. Chosen. */
 export const MAX_RECORDS = 10_000;
 /** Bytes of one text of a record, in UTF-8: the proxy's `CHAPTER_LIMITS.textBytes`. */
@@ -69,7 +72,7 @@ const READING = [
   "getTables", "getTableIds", "getTable", "hasTable", "getRowCount", "getRowIds", "getRow", "hasRow", "getCell", "hasCell"
 ];
 
-const createStore = (now) => createMergeableStore(crypto.randomUUID(), now, CLOCK_TOLERANCE_SECONDS);
+const createMergeable = (now) => createMergeableStore(crypto.randomUUID(), now, CLOCK_TOLERANCE_SECONDS);
 const readOnly = (store) => Object.freeze(Object.fromEntries(READING.map((name) => [name, store[name]])));
 
 /** One fact as the library sends it in an answer: with its stamp, an object as marked JSON text. */
@@ -265,7 +268,7 @@ function bind(store, type, subject, connection, onError) {
  * @param {{ type: string, log: (line: string) => void, now?: () => number }} options
  */
 export function createWriter({ type, log, now }) {
-  const store = createStore(now);
+  const store = createMergeable(now);
   const id = crypto.randomUUID();
   const bindings = new Map();
   // An empty reader gets the whole store in one answer, and only a material store may be sent in frames.
@@ -411,7 +414,7 @@ export function createReader({ type, subject: only, log, now, ...callbacks }) {
   const start = (subject, source) => {
     const isReplacing = current !== null;
     drop();
-    const store = createStore(now);
+    const store = createMergeable(now);
     const replica = {
       subject, source, store, view: readOnly(store), bindings: new Map(),
       // Of the first synchronization, for its line.

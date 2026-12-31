@@ -1,5 +1,11 @@
 # @torrent-tv/contract
 
+## 0.17.0
+
+### Minor Changes
+
+- The contract describes and checks the messages that stay inside the proxy, the server and the page too, and gives the page a plain store for its own facts.
+
 ## 0.16.0
 
 ### Minor Changes

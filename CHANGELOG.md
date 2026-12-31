@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.122.0
+
+### Minor Changes
+
+- A defect inside the proxy ends one request with an error and a line in the log, where the picture could wait for ever before.
+
 ## 2.121.9
 
 ### Patch Changes

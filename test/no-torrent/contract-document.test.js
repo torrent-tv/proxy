@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import Ajv from "ajv";
 
 import { EVENTS, PREFIX, SYNC_TYPES } from "./helpers/contract-events.js";
+import { CACHE, FROM_MAIN, FROM_TORRENT, PAGE, pageKeyOf } from "./helpers/inside-events.js";
 import { eventsSentBy } from "./helpers/contract-senders.js";
 import { jsFilesUnder, sourceOf } from "./helpers/source-text.js";
 
@@ -75,10 +76,13 @@ test("every reference of contract/asyncapi.json leads to a place in it", () => {
 
 test("every type of the design and every type the code sends is a message of the document", () => {
   const messages = messagesOf(JSON.parse(sourceOf("contract/asyncapi.json")));
-  assert.deepEqual(messages.map(([key, { name }]) => [key, name]), messages.map(([key]) => [key, PREFIX + key]),
+  // An event of the page is not in an envelope and keeps the name that the page gives it.
+  const pageNames = new Map(Object.keys(PAGE).map((name) => [pageKeyOf(name), name]));
+  assert.deepEqual(messages.map(([key, { name }]) => [key, name]), messages.map(([key]) => [key, pageNames.get(key) ?? PREFIX + key]),
     "the key is the type without the prefix, the name the whole type");
   const held = new Set(messages.map(([key]) => key));
-  assert.deepEqual([...Object.keys(EVENTS), ...SYNC_TYPES].filter((type) => !held.has(type)), []);
+  const threads = [...Object.keys(FROM_MAIN), ...Object.keys(FROM_TORRENT)].map((kind) => `thread.${kind}`);
+  assert.deepEqual([...Object.keys(EVENTS), ...SYNC_TYPES, ...threads, ...Object.keys(CACHE), ...pageNames.keys()].filter((type) => !held.has(type)), []);
   for (const file of [...jsFilesUnder("services"), ...jsFilesUnder("bin")]) {
     const { types, problems } = eventsSentBy(sourceOf(file));
     assert.deepEqual(problems, [], file);
@@ -115,8 +119,11 @@ function closureOf(names) {
   return [...found];
 }
 
-test("the generator makes the committed contract/validators.js, byte for byte", { timeout: 2 * BOUND_MS }, (t) => {
-  const committed = readFileSync(path.join(ROOT, "contract/validators.js"));
+/** What the generator makes: the checks of what crosses the wire, which the page loads, and those of what stays inside a program. */
+const GENERATED = ["contract/validators.js", "contract/validators-inside.js"];
+
+test("the generator makes the committed validators, byte for byte", { timeout: 2 * BOUND_MS }, (t) => {
+  const committed = GENERATED.map((file) => readFileSync(path.join(ROOT, file)));
   // A copy with the packages it needs, so that the file other checks import is never written here.
   const copy = realpathSync(mkdtempSync(path.join(tmpdir(), "contract-validators-")));
   t.after(() => rmSync(copy, { recursive: true, force: true }));
@@ -134,7 +141,9 @@ test("the generator makes the committed contract/validators.js, byte for byte", 
   const run = spawnSync(process.execPath, [GENERATOR], { cwd: copy, encoding: "utf8", timeout: BOUND_MS });
 
   assert.equal(run.status, 0, `${run.stdout}${run.stderr}`);
-  assert.ok(readFileSync(path.join(copy, "contract/validators.js")).equals(committed), "contract/validators.js is not what the generator makes of contract/asyncapi.json");
+  GENERATED.forEach((file, index) => {
+    assert.ok(readFileSync(path.join(copy, file)).equals(committed[index]), `${file} is not what the generator makes of contract/asyncapi.json`);
+  });
 });
 
 test("contract/validators.js imports nothing", async () => {
@@ -146,6 +155,13 @@ test("contract/validators.js imports nothing", async () => {
   assert.equal(typeof validateFact, "function");
 });
 
+test("contract/validators-inside.js imports nothing", async () => {
+  const source = sourceOf("contract/validators-inside.js");
+  const { validateAnswer, validateEvent } = await import(`data:text/javascript;base64,${Buffer.from(source).toString("base64")}`);
+  assert.equal(typeof validateAnswer, "function");
+  assert.equal(typeof validateEvent, "function");
+});
+
 /** The files npm would put into the package of `directory`. */
 function packed(directory) {
   const run = spawnSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], { cwd: path.join(ROOT, directory), encoding: "utf8", timeout: BOUND_MS });
@@ -155,9 +171,9 @@ function packed(directory) {
   return entry.files.map((file) => file.path).sort();
 }
 
-const SHIPPED = ["LICENSE", "actual-trace.js", "asyncapi.json", "bounds.js", "delivery-trace-replay.js", "delivery-trace.js", "envelope.js", "opening-trace-replay.js", "problem.js", "replica.js", "validators.js"];
+const SHIPPED = ["LICENSE", "actual-trace.js", "asyncapi.json", "bounds.js", "delivery-trace-replay.js", "delivery-trace.js", "envelope.js", "inside.js", "opening-trace-replay.js", "problem.js", "replica.js", "validators-inside.js", "validators.js"];
 
-test("the contract's package holds its ten files and the license, and the proxy's holds the same and nothing more of contract/", { timeout: 2 * BOUND_MS }, () => {
+test("the contract's package holds its files and the license, and the proxy's holds the same and nothing more of contract/", { timeout: 2 * BOUND_MS }, () => {
   assert.deepEqual(packed("contract"), [...SHIPPED, "package.json"].sort());
   assert.deepEqual(packed(".").filter((file) => file.startsWith("contract/")), SHIPPED.map((file) => `contract/${file}`).sort());
 });
@@ -177,9 +193,11 @@ test("the contract's package names what the design fixes", () => {
     "./delivery-trace-replay.js": "./delivery-trace-replay.js",
     "./delivery-trace.js": "./delivery-trace.js",
     "./envelope.js": "./envelope.js",
+    "./inside.js": "./inside.js",
     "./opening-trace-replay.js": "./opening-trace-replay.js",
     "./problem.js": "./problem.js",
     "./replica.js": "./replica.js",
+    "./validators-inside.js": "./validators-inside.js",
     "./validators.js": "./validators.js"
   });
   assert.equal(JSON.parse(sourceOf("package.json")).dependencies.tinybase, "10.1.0");

@@ -1,79 +1,82 @@
 /**
- * @file The transport both sides of the torrent worker share.
- *
- * One place holds the request/reply bookkeeping and the streaming rules, so the
- * worker and its main-thread client cannot drift apart on the details that
- * matter: which side transfers, which side acknowledges, and when a stream is
- * allowed to keep going.
+ * @file What the two sides of the torrent worker share beside the form of their
+ * messages: the main thread's questions waiting for their answers, a body as an
+ * ordinary stream, and the cancellation of a read.
  *
  * See `protocol.js` for why the design is what it is — every number in it came
  * from a measurement, not a preference.
  */
 
+import { validateAnswer, writeObject } from "../../../contract/inside.js";
 import { stated } from "../../../utils/own-words.js";
-import { Event, STREAM_HIGH_WATER_CHUNKS } from "./protocol.js";
+import { Event, MAIN_THREAD } from "./protocol.js";
 
-/** Preserve terminal source state when a failure crosses the thread boundary. */
-export function workerReplyError(message, fallback = "Torrent worker request failed.") {
-  const error = new Error(message.error ?? fallback);
-  if (typeof message.code === "string") error.code = message.code;
-  return message.isStated === true ? stated(error) : error;
-}
+/** What the kind of a question begins with; the schema of the answers has the rest of it. */
+const KIND_PREFIX = "thread.";
 
 /**
- * Issue request ids that stay unique for the life of a thread.
+ * Preserve terminal source state when a failure crosses the thread boundary.
  *
- * @returns {() => number}
+ * @param {{ error?: string, code?: string, isStated?: boolean }} data - Of a `thread.error`.
  */
-function createRequestIds() {
-  let next = 0;
-  return () => (next += 1);
+export function workerReplyError({ error: text, code, isStated }, fallback = "Torrent worker request failed.") {
+  const error = new Error(text ?? fallback);
+  if (code !== undefined) error.code = code;
+  return isStated === true ? stated(error) : error;
 }
 
 /**
- * Wrap a port's messages into request/reply calls.
+ * The end of a wait whose answer is not one of the contract.
+ *
+ * @param {{ reason: string, path: string }} refusal
+ */
+export function refusalError({ reason, path }) {
+  return Object.assign(new Error(`The torrent worker sent a message that was refused: ${reason} ${path}`), { code: "MESSAGE_REFUSED" });
+}
+
+/**
+ * Ask the other thread and wait for its answers.
  *
  * Callers get promises; the plumbing of matching replies to requests, and of
  * turning a worker-side failure back into a rejection, lives here. `Error`
  * objects do not survive a thread boundary, so failures cross as messages and
  * are rebuilt into `Error`s on arrival — a caller sees an ordinary rejection.
  *
+ * An answer names its question by the id of the event that asked. A read is
+ * asked with an event of its own and is not in the table here, so the two can
+ * never be taken for each other.
+ *
  * @param {import("node:worker_threads").MessagePort | import("node:worker_threads").Worker} port
  */
 export function createCaller(port) {
-  const nextId = createRequestIds();
+  /** The questions without an answer, by the id of their event. */
   const pending = new Map();
   let closedReason = null;
 
   return {
-    /**
-     * The one source of request ids on this side of the channel.
-     *
-     * Reads used to number themselves from a second counter, which put two
-     * unrelated sequences in one namespace: a read and a command could both be
-     * in flight as id 5, and the worker's reply to the read then resolved the
-     * command — with the read's result, silently, while the command's real
-     * answer arrived later and was dropped as unknown. Handing out every id
-     * from here makes that collision impossible rather than unlikely.
-     */
-    nextId,
-
     get closedReason() {
       return closedReason;
     },
 
-    call(command, params = {}, opening = null) {
+    /**
+     * @param {string} command - One of `Command`.
+     * @param {object} [data]
+     * @param {{ opening?: object | null, causationid?: string }} [about] - The trace of an opening, and the read that
+     *   the question is about.
+     */
+    call(command, data = {}, { opening = null, causationid } = {}) {
       if (closedReason) {
         return Promise.reject(closedReason);
       }
       return new Promise((resolve, reject) => {
-        const id = nextId();
         const openingLink = opening ? crypto.randomUUID() : null;
-        pending.set(id, { resolve, reject, openingLink, opening });
+        const question = writeObject(command, MAIN_THREAD,
+          openingLink ? { ...data, openingLink, openingContext: opening.context } : data, { causationid });
+        pending.set(question.id, { command, resolve, reject, openingLink, opening });
         try {
-          port.postMessage({ command, id, params: openingLink ? { ...params, openingLink, openingContext: opening.context } : params });
+          port.postMessage(question);
         } catch (error) {
-          pending.delete(id);
+          pending.delete(question.id);
           reject(error);
           return;
         }
@@ -82,28 +85,39 @@ export function createCaller(port) {
     },
 
     /**
-     * Feed a message in; returns true when it was a reply this caller owned.
+     * End the question that an answer names.
+     *
+     * @param {object} event - A checked event of the other thread.
+     * @returns {{ reason: string, type: string, path: string } | null} Why the answer is not one to its question.
      */
-    handleReply(message) {
-      const entry = pending.get(message?.id);
-      if (!entry) {
-        return false;
+    answered(event) {
+      const entry = pending.get(event.causationid);
+      if (!entry) return null;
+      if (event.type === Event.RESULT) {
+        const wrong = validateAnswer(entry.command.slice(KIND_PREFIX.length), event.data.result);
+        if (wrong) return { reason: "schema", type: event.type, path: `/data/result${wrong.path}` };
+      } else if (event.type !== Event.ERROR) {
+        return null;
       }
-      if (message.type === Event.RESULT || message.type === Event.ERROR) {
-        pending.delete(message.id);
-        // Keep the command result independent of optional evidence. A reply
-        // belongs to this diagnostic only with BOTH the caller's id and nonce.
-        if (entry.openingLink && entry.openingLink === message.openingLink) noteIpc(entry.opening?.received, entry.openingLink);
-      }
-      if (message.type === Event.RESULT) {
-        entry.resolve(message.result);
-        return true;
-      }
-      if (message.type === Event.ERROR) {
-        entry.reject(workerReplyError(message));
-        return true;
-      }
-      return false;
+      pending.delete(event.causationid);
+      // Keep the command result independent of optional evidence. A reply
+      // belongs to this diagnostic only with BOTH the caller's id and nonce.
+      if (entry.openingLink && entry.openingLink === event.data.openingLink) noteIpc(entry.opening?.received, entry.openingLink);
+      if (event.type === Event.RESULT) entry.resolve(event.data.result);
+      else entry.reject(workerReplyError(event.data));
+      return null;
+    },
+
+    /**
+     * End the question of this id with an error, if it still waits.
+     *
+     * @param {unknown} id
+     * @param {Error} error
+     */
+    fail(id, error) {
+      const entry = pending.get(id);
+      pending.delete(id);
+      entry?.reject(error);
     },
 
     /**
@@ -124,25 +138,18 @@ function noteIpc(observe, link) {
 }
 
 /**
- * Receive a chunked body as an ordinary `ReadableStream`.
- *
- * This is the half that makes the design pay off: chunks arrive as transferred
- * buffers (no copying), and are handed on through a standard stream, so callers
- * treat it exactly like any other body. Each chunk is acknowledged as it is
- * enqueued, which is what lets the worker keep only
- * {@link STREAM_HIGH_WATER_CHUNKS} in flight.
+ * Receive a body as an ordinary `ReadableStream`, so callers treat it exactly
+ * like any other body.
  *
  * Cancelling the stream — a viewer navigating away, a superseded seek — sends
  * the cancel command, so the worker stops reading rather than filling a queue
  * nobody will drain.
  *
  * @param {object} params
- * @param {import("node:worker_threads").Worker} params.port
- * @param {number} params.requestId
  * @param {() => void} params.onCancel - Sends CANCEL_READ for this request.
  * @returns {{ stream: ReadableStream<Uint8Array>, push: (bytes: Uint8Array) => void, close: () => void, fail: (error: Error) => void }}
  */
-export function createReceiveStream({ port, requestId, onCancel }) {
+export function createReceiveStream({ onCancel }) {
   let controller = null;
   let finished = false;
 
@@ -166,9 +173,6 @@ export function createReceiveStream({ port, requestId, onCancel }) {
         return;
       }
       controller.enqueue(bytes);
-      // Acknowledge only once the data is in the stream's own queue, so the
-      // worker's in-flight count reflects what has actually been taken up.
-      port.postMessage({ type: Event.CHUNK_ACK, id: requestId });
     },
 
     close() {
@@ -190,91 +194,22 @@ export function createReceiveStream({ port, requestId, onCancel }) {
 }
 
 /**
- * Send a body as chunks, pausing when too many are unacknowledged.
+ * The cancellation of one read, on the worker's side.
  *
- * The worker side of the same arrangement. `waitForCapacity` resolves when the
- * main thread has taken up enough of what was sent; without it a fast disk
- * would outrun the channel and rebuild in the message queue exactly the memory
- * the transfers were saving.
- *
- * @param {object} params
- * @param {import("node:worker_threads").MessagePort} params.port
- * @param {number} params.requestId
- * @returns {{ send: (bytes: Buffer) => Promise<void>, end: () => void, ack: () => void, cancel: () => void, isCancelled: () => boolean, onCancel: (listener: () => void) => () => void }}
+ * @returns {{ cancel: () => void, isCancelled: () => boolean, onCancel: (listener: () => void) => () => void }}
  */
-export function createSendStream({ port, requestId }) {
-  let inFlight = 0;
+export function createCancellation() {
   let cancelled = false;
-  let wake = null;
   /** Told the moment the read is cancelled. @type {Set<() => void>} */
-  const cancelListeners = new Set();
-
-  const waitForCapacity = () => {
-    if (cancelled || inFlight < STREAM_HIGH_WATER_CHUNKS) {
-      return Promise.resolve();
-    }
-    return new Promise((resolve) => {
-      wake = resolve;
-    });
-  };
+  const listeners = new Set();
 
   return {
-    async send(bytes) {
-      await waitForCapacity();
-      if (cancelled) {
-        return;
-      }
-      inFlight += 1;
-      // Copy into memory this transport allocated, then transfer THAT.
-      //
-      // Transferring the caller's buffer is faster and was what shipped, but it
-      // is only correct if the caller owns the memory outright — and no test at
-      // this boundary can establish that. 2.9.73 tried to decide it by
-      // inspection (`byteOffset === 0 && byteLength === buffer.byteLength`),
-      // which answers "does this view cover its region", not "did we allocate
-      // it". WebTorrent's piece cache returns a buffer covering its whole
-      // region and keeps using it, so the check passed and the transfer
-      // detached the cache: every later read failed with a detached
-      // ArrayBuffer, and because the error never reached the reader it looked
-      // like an empty file (`Stream ends prematurely at 0`).
-      //
-      // The copy costs 3.64 ms per 8 MB on the field host, against 37 ms for a
-      // structured clone. It disappears entirely for pieces read through the
-      // shared piece store, which the main thread reads by offset without any
-      // hand-over at all.
-      const payload = new Uint8Array(bytes);
-      port.postMessage(
-        { type: Event.CHUNK, id: requestId, bytes: payload },
-        [payload.buffer]
-      );
-    },
-
-    end() {
-      if (!cancelled) {
-        port.postMessage({ type: Event.READ_END, id: requestId });
-      }
-    },
-
-    ack() {
-      inFlight = Math.max(0, inFlight - 1);
-      if (wake) {
-        const resume = wake;
-        wake = null;
-        resume();
-      }
-    },
-
     cancel() {
       cancelled = true;
-      if (wake) {
-        const resume = wake;
-        wake = null;
-        resume();
-      }
-      for (const listener of [...cancelListeners]) {
+      for (const listener of [...listeners]) {
         listener();
       }
-      cancelListeners.clear();
+      listeners.clear();
     },
 
     isCancelled() {
@@ -292,8 +227,8 @@ export function createSendStream({ port, requestId }) {
         listener();
         return () => {};
       }
-      cancelListeners.add(listener);
-      return () => cancelListeners.delete(listener);
+      listeners.add(listener);
+      return () => listeners.delete(listener);
     }
   };
 }

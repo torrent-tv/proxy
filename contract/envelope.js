@@ -8,7 +8,8 @@
 
 import { validateEvent } from "./validators.js";
 
-const PREFIX = "courses.webauth.";
+/** What every `type` of an event begins with. */
+export const PREFIX = "courses.webauth.";
 
 /** The longest text message, in bytes: the limit of a data channel message (`MAX_DC_MESSAGE_BYTES`, webrtc-manager.js). */
 export const MAX_MESSAGE_BYTES = 262_144;

@@ -178,10 +178,10 @@ const supplyReportedAt = new Map();
  *
  * @param {string} infoHash
  * @param {string} fileName
- * @param {number} segmentSeconds - The session's own segment duration.
+ * @param {number} [segmentSeconds] - The segment duration the buffer is stated against.
  * @returns {{ requiredSpeed: number, worstWaitSec: number, medianIntervalSec: number, lostShare: number, spanSec: number, lostSec: number, samples: number, minimumBufferSec: number } | null}
  */
-export function supplyFiguresFor(infoHash, fileName, segmentSeconds) {
+export function supplyFiguresFor(infoHash, fileName, segmentSeconds = SEGMENT_SECONDS_FOR_BUFFER) {
   const history = supplyWaits.get(`${infoHash ?? "?"}/${fileName ?? "?"}`);
   const demand = requiredSpeedFrom(history ?? []);
   if (!demand) {

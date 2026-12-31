@@ -9,21 +9,24 @@
  *
  * Reads come back as an ordinary `ReadableStream`, so `/stream` and the codec
  * probe consume them exactly as they consume WebTorrent's own streams today.
- * What that hides is the part that matters: chunks arrive as transferred
- * buffers, never copied — 5.3 ms per 10 MB against 37 ms if cloned and 104 ms
- * through a transferable stream (measured 2026-08-02, see `protocol.js`).
+ * What that hides is the part that matters: what arrives is a place in memory
+ * that both threads have, never the bytes (see `protocol.js`).
  */
 
 import { Worker } from "node:worker_threads";
 import { Readable } from "node:stream";
 import { open } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { createDropLog } from "../../../contract/envelope.js";
+import { readObject, writeObject } from "../../../contract/inside.js";
 import { logger, writeAlreadyDecided } from "../../../utils/logger.js";
-import { createCaller, createReceiveStream, workerReplyError } from "./channel.js";
-import { Command, Event } from "./protocol.js";
+import { createCaller, createReceiveStream, refusalError, workerReplyError } from "./channel.js";
+import { Command, Event, MAIN_THREAD, TORRENT_THREAD } from "./protocol.js";
 import { openCompletedInputFile } from "./completed-input-file.js";
 
 const WORKER_URL = new URL("./worker.js", import.meta.url);
+/** What the torrent thread says: every event but the one that this thread says. */
+const RECEIVED = Object.freeze(Object.values(Event).filter((type) => type !== Event.FRAGMENT_DONE));
 const makeWorker = (filename, options) => new Worker(filename, options);
 /**
  * How long a shutdown waits for the thread to end by itself before forcing it.
@@ -86,18 +89,15 @@ export class TorrentWorkerClient {
   #ended = false;
   #destroying;
   #caller;
-  /** Receive-side handles for in-flight reads, keyed by request id. */
-  #reads = new Map();
-
+  /** The lines about messages of the torrent thread that are not of the contract. */
+  #drops = createDropLog({ from: "torrent-thread", warn: (line) => logger.warn(line) });
   /**
-   * The last piece served to each open read, so a fragment arriving out of
-   * order can be named. Cleared when the read ends.
+   * The reads that run, by the id of the event that asked for each. `push` gets a fragment in place and what to call
+   * when it is read no more; `lastPiece` is the piece of the last one, so that one out of order can be named.
    *
-   * @type {Map<number, number>}
+   * @type {Map<string, { push: (view: Uint8Array, done: () => void) => void, close: () => void, fail: (error: Error) => void, lastPiece?: number }>}
    */
-   #lastPieceByRead = new Map();
-  /** Reads consuming fragments in place, keyed by request id. */
-  #fragmentReaders = new Map();
+  #reads = new Map();
 
   /**
    * Files downloaded whole, by `${infoHash}/${fileIndex}`.
@@ -162,145 +162,7 @@ export class TorrentWorkerClient {
     this.#onWaitTrace = onWaitTrace ?? (() => undefined);
 
     this.#worker.on("message", (message) => {
-      if (this.#caller.closedReason) {
-        return;
-      }
-      // A failed read must fail its stream. This is checked BEFORE the caller
-      // sees the message: until 2.9.76 nothing here handled a read error at
-      // all, so the worker's report was dropped as unknown, and because the
-      // worker sent the end-of-read marker from its `finally` even when the
-      // read had thrown, the reader saw a clean end of file instead. A read
-      // that failed before it produced anything simply hung forever.
-      if (message?.type === Event.ERROR && this.#reads.has(message.id)) {
-        const read = this.#reads.get(message.id);
-        this.#reads.delete(message.id);
-        read.fail(workerReplyError(message, "Torrent worker read failed."));
-        return;
-      }
-      if (message?.type === Event.ERROR && this.#fragmentReaders.has(message.id)) {
-        const reader = this.#fragmentReaders.get(message.id);
-        this.#fragmentReaders.delete(message.id);
-        reader.fail(workerReplyError(message, "Torrent worker read failed."));
-        return;
-      }
-      if (this.#caller.handleReply(message)) {
-        return;
-      }
-      switch (message?.type) {
-        case Event.FRAGMENT: {
-          const buffer = message.buffer;
-          if (!buffer || !Number.isInteger(message.offset) || message.offset < 0 ||
-            !Number.isInteger(message.length) || message.length <= 0 ||
-            message.offset + message.length > buffer.byteLength) {
-            const error = new Error(`Invalid source fragment ${message.offset}+${message.length} ` +
-              `in a buffer of ${buffer?.byteLength ?? 0}B (read ${message.id}).`);
-            logger.warn(`torrent-worker: ${error.message}`);
-            this.#fragmentReaders.get(message.id)?.fail(error);
-            this.#fragmentReaders.delete(message.id);
-            this.#reads.get(message.id)?.fail(error);
-            this.#reads.delete(message.id);
-            this.#worker.postMessage({ type: Event.FRAGMENT_DONE, id: message.id });
-            void this.#caller.call(Command.CANCEL_READ, { readId: message.id }).catch(() => undefined);
-            break;
-          }
-          // A sequential read walks the file forwards, so each fragment either
-          // continues the piece before it or moves to the very next one.
-          // Anything else means the bytes handed to the decoder are not the
-          // file's bytes in order — which is what a decoder complaining about
-          // its input has twice turned out to mean (2.9.126, and the AC-3
-          // failure of 2026-08-09: the encoder ran at 9.3x, the piece store
-          // reported no spills and 100% of reads from memory, and the decoder
-          // still saw "new coupling strategy must be present in block 0"). The
-          // bounds check catches a fragment outside the pool; this catches one
-          // inside it that belongs somewhere else.
-          const lastPiece = this.#lastPieceByRead.get(message.id);
-          if (lastPiece !== undefined && message.pieceIndex !== lastPiece && message.pieceIndex !== lastPiece + 1) {
-            logger.warn(
-              `torrent-worker: read ${message.id} jumped from piece ${lastPiece} to ` +
-              `${message.pieceIndex} (${message.length}B at pool offset ${message.offset}) — ` +
-              "the consumer is being handed the file out of order"
-            );
-          }
-          this.#lastPieceByRead.set(message.id, message.pieceIndex);
-          fragmentBuffers.seen += 1;
-          fragmentCollector?.register(buffer, null);
-          const view = new Uint8Array(buffer, message.offset, message.length);
-
-          const reader = this.#fragmentReaders.get(message.id);
-          if (reader) {
-            // Handed on as a view into the pool — no copy anywhere. The piece
-            // stays pinned until the consumer says it is done with these exact
-            // bytes, which for a response body means the socket write has
-            // completed.
-            reader.push(view, () => {
-              if (!this.#caller.closedReason) {
-                this.#worker.postMessage({ type: Event.FRAGMENT_DONE, id: message.id });
-              }
-            });
-            break;
-          }
-
-          // Plain-stream consumers keep what they are given while the slot may
-          // be reused, so they get a copy and the piece is released at once.
-          this.#reads.get(message.id)?.push(Uint8Array.prototype.slice.call(view));
-          this.#worker.postMessage({ type: Event.FRAGMENT_DONE, id: message.id });
-          break;
-        }
-        case Event.CHUNK: {
-          const bytes = message.bytes;
-          this.#reads.get(message.id)?.push(
-            new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.length)
-          );
-          break;
-        }
-        case Event.READ_END:
-          this.#lastPieceByRead.delete(message.id);
-          this.#reads.get(message.id)?.close();
-          this.#reads.delete(message.id);
-          this.#fragmentReaders.get(message.id)?.close();
-          this.#fragmentReaders.delete(message.id);
-          break;
-        case Event.LOG:
-          // Written without the repeat rule: the worker holds it and has
-          // already applied it, and deciding again here would be one decision
-          // taken twice on two different histories. The text is escaped and
-          // framed here, because the worker is not trusted to have done it.
-          writeAlreadyDecided(message.level ?? "info", `torrent-worker: ${message.message}`);
-          break;
-        case Event.WAIT_TRACE:
-          this.#onWaitTrace(message);
-          break;
-        case Event.FILE_COMPLETE:
-          // Recorded here so the stream route can answer from the file without
-          // going near the torrent thread at all.
-          this.wholeFiles.set(`${message.infoHash}/${message.fileIndex}`, {
-            path: message.path,
-            length: message.length,
-            name: message.name
-          });
-          this.#onPiecesArrived({ sourceKey: message.sourceKey ?? `torrent:${message.infoHash}`,
-            fileIndexes: [message.fileIndex], reason: "file-complete" });
-          break;
-        case Event.SOURCE_FORGOTTEN:
-          this.#onSourceForgotten({ sourceKey: message.sourceKey });
-          break;
-        case Event.HOLDINGS_CHANGED:
-          this.#onHoldingsChanged();
-          break;
-        case Event.PIECES_ARRIVED:
-        case Event.PIECES_CHANGED:
-          // ANNOUNCED by the thread that owns the swarm, acted on here: the
-          // subtitle walk is this thread's and needs to know a piece arrived.
-          this.#onPiecesArrived({
-            sourceKey: message.sourceKey,
-              fileIndexes: Array.isArray(message.fileIndexes) ? message.fileIndexes : [],
-              ...(typeof message.reason === "string" ? { reason: message.reason } : {}),
-              ...(Array.isArray(message.arrived) ? { arrived: message.arrived } : {})
-          });
-          break;
-        default:
-          break;
-      }
+      if (!this.#caller.closedReason) this.#receive(message);
     });
 
     this.#worker.on("error", (error) => {
@@ -329,11 +191,166 @@ export class TorrentWorkerClient {
   }
 
   /**
+   * Act on one message of the torrent thread, if it is one of the contract.
+   *
+   * @param {unknown} message
+   */
+  #receive(message) {
+    const read = readObject(message, { source: TORRENT_THREAD, types: RECEIVED });
+    const refusal = read.event ? this.#caller.answered(read.event) : read;
+    if (refusal) {
+      this.#refuse(message, refusal);
+      return;
+    }
+    const { type, causationid: id, data } = read.event;
+    switch (type) {
+      case Event.RESULT:
+        // The caller has ended the question. That of a read says no more than its end did.
+        break;
+      case Event.ERROR:
+        // A failed read must fail its stream. Until 2.9.76 nothing here handled
+        // a read error at all, so the worker's report was dropped as unknown,
+        // and because the worker sent the end-of-read marker from its `finally`
+        // even when the read had thrown, the reader saw a clean end of file
+        // instead. A read that failed before it produced anything simply hung
+        // forever.
+        this.#takeRead(id)?.fail(workerReplyError(data, "Torrent worker read failed."));
+        break;
+      case Event.FRAGMENT:
+        this.#receiveFragment(id, data);
+        break;
+      case Event.READ_END:
+        this.#takeRead(id)?.close();
+        break;
+      case Event.LOG:
+        // Written without the repeat rule: the worker holds it and has
+        // already applied it, and deciding again here would be one decision
+        // taken twice on two different histories. The text is escaped and
+        // framed here, because the worker is not trusted to have done it.
+        writeAlreadyDecided(data.level, `torrent-worker: ${data.message}`);
+        break;
+      case Event.WAIT_TRACE:
+        this.#onWaitTrace(data);
+        break;
+      case Event.FILE_COMPLETE:
+        // Recorded here so the stream route can answer from the file without
+        // going near the torrent thread at all.
+        this.wholeFiles.set(`${data.infoHash}/${data.fileIndex}`, { path: data.path, length: data.length, name: data.name });
+        this.#onPiecesArrived({ sourceKey: data.sourceKey, fileIndexes: [data.fileIndex], reason: "file-complete" });
+        break;
+      case Event.SOURCE_FORGOTTEN:
+        this.#onSourceForgotten(data);
+        break;
+      case Event.HOLDINGS_CHANGED:
+        this.#onHoldingsChanged();
+        break;
+      case Event.PIECES_CHANGED:
+        // ANNOUNCED by the thread that owns the swarm, acted on here: the
+        // subtitle walk is this thread's and needs to know a piece arrived.
+        this.#onPiecesArrived(data);
+        break;
+      default:
+        break;
+    }
+  }
+
+  /**
+   * Drop a message that is not of the contract: one line, and whoever waits for it is told instead of waiting for ever.
+   *
+   * @param {unknown} message
+   * @param {{ reason: string, type: string, path: string }} refusal
+   */
+  #refuse(message, refusal) {
+    this.#drops.dropped(refusal);
+    const id = message?.causationid;
+    this.#caller.fail(id, refusalError(refusal));
+    if (this.#reads.has(id)) this.#abandonRead(id, refusalError(refusal));
+  }
+
+  /** @returns The read of this id, which from now on does not run. */
+  #takeRead(id) {
+    const read = this.#reads.get(id);
+    this.#reads.delete(id);
+    return read;
+  }
+
+  /** The torrent thread may let the piece of this read's fragment go. */
+  #fragmentDone(id) {
+    if (!this.#caller.closedReason) {
+      this.#worker.postMessage(writeObject(Event.FRAGMENT_DONE, MAIN_THREAD, {}, { causationid: id }));
+    }
+  }
+
+  #cancelRead(id) {
+    void this.#caller.call(Command.CANCEL_READ, {}, { causationid: id }).catch(() => undefined);
+  }
+
+  /** End a read with an error, let its piece go and stop the reading on the other thread. */
+  #abandonRead(id, error) {
+    this.#takeRead(id)?.fail(error);
+    this.#fragmentDone(id);
+    this.#cancelRead(id);
+  }
+
+  /**
+   * Ask for a range; what arrives of it goes to `read`.
+   *
+   * @returns {string} The id of the read.
+   */
+  #beginRead(range, read) {
+    const question = writeObject(Command.READ_RANGE, MAIN_THREAD, range);
+    this.#reads.set(question.id, read);
+    this.#worker.postMessage(question);
+    return question.id;
+  }
+
+  /** @param {string} id @param {{ pieceIndex: number, buffer: SharedArrayBuffer, offset: number, length: number }} fragment */
+  #receiveFragment(id, { pieceIndex, buffer, offset, length }) {
+    // What a schema cannot say: that this is memory both threads have, and that the place is inside it.
+    if (!(buffer instanceof SharedArrayBuffer) || offset + length > buffer.byteLength) {
+      const error = new Error(`Invalid source fragment ${offset}+${length} in a buffer of ${buffer.byteLength ?? 0}B (read ${id}).`);
+      logger.warn(`torrent-worker: ${error.message}`);
+      this.#abandonRead(id, error);
+      return;
+    }
+    const read = this.#reads.get(id);
+    if (!read) {
+      // It was cancelled while the fragment was on its way.
+      this.#fragmentDone(id);
+      return;
+    }
+    // A sequential read walks the file forwards, so each fragment either
+    // continues the piece before it or moves to the very next one.
+    // Anything else means the bytes handed to the decoder are not the
+    // file's bytes in order — which is what a decoder complaining about
+    // its input has twice turned out to mean (2.9.126, and the AC-3
+    // failure of 2026-08-09: the encoder ran at 9.3x, the piece store
+    // reported no spills and 100% of reads from memory, and the decoder
+    // still saw "new coupling strategy must be present in block 0"). The
+    // bounds check catches a fragment outside the pool; this catches one
+    // inside it that belongs somewhere else.
+    const { lastPiece } = read;
+    if (lastPiece !== undefined && pieceIndex !== lastPiece && pieceIndex !== lastPiece + 1) {
+      logger.warn(
+        `torrent-worker: read ${id} jumped from piece ${lastPiece} to ` +
+        `${pieceIndex} (${length}B at pool offset ${offset}) — ` +
+        "the consumer is being handed the file out of order"
+      );
+    }
+    read.lastPiece = pieceIndex;
+    fragmentBuffers.seen += 1;
+    fragmentCollector?.register(buffer, null);
+    // Handed on as a view into the pool — no copy anywhere. The piece stays
+    // pinned until the consumer says it is done with these exact bytes, which
+    // for a response body means the socket write has completed.
+    read.push(new Uint8Array(buffer, offset, length), () => this.#fragmentDone(id));
+  }
+
+  /**
    * A dead thread will never answer, so everything waiting on it is failed.
    *
    * INCLUDING THE FRAGMENT READS, which is what ffmpeg's input is. Both death
-   * handlers walked `#reads` alone and left `#fragmentReaders` untouched, so an
-   * encoder's input neither ended nor errored — it went quiet. Field 2026-08-31,
+   * handlers once left those out, so an encoder's input neither ended nor errored — it went quiet. Field 2026-08-31,
    * three times: the thread died, both ffmpeg runs stayed ALIVE and stopped
    * producing (167 `holding segment-00085.mp4 … encoder alive` lines), the
    * browser drained its cushion and then retried a segment that would never
@@ -347,11 +364,6 @@ export class TorrentWorkerClient {
       read.fail(reason);
     }
     this.#reads.clear();
-    for (const [, reader] of this.#fragmentReaders) {
-      reader.fail(reason);
-    }
-    this.#fragmentReaders.clear();
-    this.#lastPieceByRead.clear();
   }
 
   /**
@@ -361,21 +373,11 @@ export class TorrentWorkerClient {
    * @returns {Promise<{ infoHash: string, name: string, files: { index: number, name: string, path: string, length: number }[] }>}
    */
   async addSource({ sourceKey, sourceType, source, trace = false, actualContexts, traceSource, opening }) {
-    return this.#caller.call(Command.ADD_SOURCE, { sourceKey, sourceType, source, trace, actualContexts, traceSource }, opening);
+    return this.#caller.call(Command.ADD_SOURCE, { sourceKey, sourceType, source, trace, actualContexts, traceSource }, { opening });
   }
 
   traceDemand(sourceKey, contexts, detach = false, opening, traceSource) {
     return this.#caller.call(Command.TRACE_DEMAND, { sourceKey, contexts, detach, traceSource, ...(opening ? { opening } : {}) });
-  }
-
-  /**
-   * The torrent's files, as plain data.
-   *
-   * @param {string} sourceKey
-   * @returns {Promise<{ index: number, name: string, path: string, length: number }[]>}
-   */
-  async listFiles(sourceKey) {
-    return this.#caller.call(Command.LIST_FILES, { sourceKey });
   }
 
   /**
@@ -556,7 +558,7 @@ export class TorrentWorkerClient {
   /**
    * Read a byte range as a stream.
    *
-   * Returns immediately with a stream that fills as chunks arrive; cancelling it
+   * Returns immediately with a stream that fills as its fragments arrive; cancelling it
    * (viewer gone, seek superseded) stops the worker reading, so pieces are not
    * fetched for a stream nobody will drain.
    *
@@ -564,29 +566,26 @@ export class TorrentWorkerClient {
    * @returns {ReadableStream<Uint8Array>}
    */
   createReadStream({ sourceKey, fileIndex, start = null, end = null }) {
-    // Same id sequence as commands — see `nextId` in `channel.js`.
-    const readId = this.#caller.nextId();
+    let readId;
     const receive = createReceiveStream({
-      port: this.#worker,
-      requestId: readId,
       onCancel: () => {
-        void this.#caller.call(Command.CANCEL_READ, { readId }).catch(() => undefined);
-        this.#reads.delete(readId);
-        this.#lastPieceByRead.delete(readId);
+        this.#takeRead(readId);
+        this.#cancelRead(readId);
       }
     });
     if (this.#caller.closedReason) {
       receive.fail(this.#caller.closedReason);
       return receive.stream;
     }
-    this.#reads.set(readId, receive);
-
-    // The worker replies to READ_RANGE only once the body is fully sent; a
-    // failure before that must surface on the stream, not vanish.
-    this.#worker.postMessage({
-      command: Command.READ_RANGE,
-      id: readId,
-      params: { sourceKey, fileIndex, start, end }
+    readId = this.#beginRead({ sourceKey, fileIndex, start, end }, {
+      // Plain-stream consumers keep what they are given while the slot may
+      // be reused, so they get a copy and the piece is released at once.
+      push: (view, done) => {
+        receive.push(Uint8Array.prototype.slice.call(view));
+        done();
+      },
+      close: receive.close,
+      fail: receive.fail
     });
 
     return receive.stream;
@@ -613,7 +612,6 @@ export class TorrentWorkerClient {
     if (this.#caller.closedReason) {
       return null;
     }
-    const readId = this.#caller.nextId();
     /** @type {{ bytes: Uint8Array, release: () => void }[]} */
     const queue = [];
     let wake = null;
@@ -626,9 +624,9 @@ export class TorrentWorkerClient {
       resume?.();
     };
 
-    this.#fragmentReaders.set(readId, {
-      push(bytes, confirm) {
-        queue.push({ bytes, release: confirm });
+    const readId = this.#beginRead({ sourceKey, fileIndex, start, end }, {
+      push(bytes, release) {
+        queue.push({ bytes, release });
         notify();
       },
       close() {
@@ -643,18 +641,12 @@ export class TorrentWorkerClient {
     });
 
     const cancel = () => {
-      if (this.#fragmentReaders.delete(readId)) {
-        void this.#caller.call(Command.CANCEL_READ, { readId }).catch(() => undefined);
+      if (this.#takeRead(readId)) {
+        this.#cancelRead(readId);
       }
       finished = true;
       notify();
     };
-
-    this.#worker.postMessage({
-      command: Command.READ_RANGE,
-      id: readId,
-      params: { sourceKey, fileIndex, start, end }
-    });
 
     return {
       cancel,

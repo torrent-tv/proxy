@@ -11,7 +11,6 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import path from "node:path";
 import test from "node:test";
-import { pathToFileURL } from "node:url";
 
 import { EncodeRun } from "../../services/encode/EncodeRun.js";
 import { Timeline } from "../../services/encode/output/Timeline.js";
@@ -24,11 +23,11 @@ import { probePackets } from "../../services/media/probe-packets.js";
 import { ProbeRequests } from "../../services/media/ProbeRequests.js";
 import { readPlaybackDeclarations } from "../../services/media/read-playback-declarations.js";
 import { SubtitleOrchestrator } from "../../services/media/SubtitleOrchestrator.js";
-import * as channel from "../../services/torrent/worker/channel.js";
 import { logger } from "../../utils/logger.js";
 import * as ownWords from "../../utils/own-words.js";
 import { fakeEncodeInputs } from "./helpers/admitted-input.js";
 import { fakeProcess, silentLogger } from "./helpers/encode-run.js";
+import { joinedThreads } from "./helpers/joined-threads.js";
 import { managerWithOwnStore } from "./helpers/manager.js";
 import { u32 } from "./helpers/mp4-file.js";
 import { outputOn } from "./helpers/output.js";
@@ -38,7 +37,7 @@ import { codeOf, jsFilesUnder, sourceOf } from "./helpers/source-text.js";
 import { ClientStandIn, poolOver } from "./helpers/torrent-client.js";
 import { hashes, torrentFile } from "./helpers/torrent-file.js";
 import { SAID, SECRET, assertEscaped, assertLogged, linesOf, unexpected } from "./helpers/unexpected-error.js";
-import { settle } from "./helpers/wait.js";
+import { settle, within } from "./helpers/wait.js";
 import { appOfAllRoutes } from "./support/all-routes.js";
 import { filmJoins } from "./support/film-joins.js";
 
@@ -70,31 +69,10 @@ for (const [what, error] of [
   });
 }
 
-/**
- * `error` as the main thread has it: sent by the statement with which the thread of the torrents answers a failed command,
- * cloned between the threads and built again. That module is read as text and never loaded; of the modules it imports,
- * only those whose names stand in the statement are.
- */
-async function acrossTheThreads(error) {
-  const SENDS = "parentPort.postMessage({ type: Event.ERROR";
-  const senders = jsFilesUnder("services/torrent/worker").map((file) => ({ file, code: codeOf(sourceOf(file)) }))
-    .filter(({ code }) => code.includes(SENDS));
-  assert.equal(senders.length, 1, "one module answers a failed command");
-  const [{ file, code }] = senders;
-  const at = code.indexOf(SENDS);
-  const statement = code.slice(at, code.indexOf(");", at) + 2);
-  const sent = [];
-  const caller = channel.createCaller({ postMessage: (message) => { sent.push(message); } });
-  const asked = caller.call("getTorrent");
-  const given = { parentPort: { postMessage: (message) => { caller.handleReply(structuredClone(message)); } }, id: sent[0].id, error, openingLink: null };
-  for (const [, names, from] of code.matchAll(/^import \{([^}]+)\} from "([^"]+)";/gm)) {
-    for (const name of names.split(",").map((one) => one.trim())) {
-      if (name in given || !new RegExp(`\\b${name}\\b`).test(statement)) continue;
-      given[name] = (await import(new URL(from, pathToFileURL(path.resolve(file)))))[name];
-    }
-  }
-  new Function(...Object.keys(given), statement)(...Object.values(given));
-  return asked.then(() => assert.fail("the command failed"), (met) => met);
+/** `error` as the main thread has it: what a question of its ends in when the thread of the torrents throws it. */
+async function acrossTheThreads(t, error) {
+  const { pool } = await joinedThreads(t, { run: () => { throw error; } });
+  return within(pool.getTorrentTotals().then(() => assert.fail("the command failed"), (met) => met), 5_000, "the answer of the torrent thread");
 }
 
 /** What the pool answers a magnet whose metadata disagrees with its hashes. */
@@ -110,7 +88,7 @@ async function metadataRefusal(t) {
 
 test("the refusal of metadata keeps its words through the thread of the torrents", async (t) => {
   linesOf(t);
-  const answer = await filesAnswer(t, await acrossTheThreads(await metadataRefusal(t)));
+  const answer = await filesAnswer(t, await acrossTheThreads(t, await metadataRefusal(t)));
   assert.equal(answer.statusCode, 502, answer.payload);
   const { detail } = answer.json();
   assert.match(detail, /^Could not load torrent metadata: .*states 100 bytes in pieces of 64, which is 2 pieces, and holds 3 piece hashes/);
@@ -126,7 +104,7 @@ test("the refusal of a torrent file keeps its words", async (t) => {
 
 test("an error of the torrent client is no statement after it crossed the threads", async (t) => {
   const lines = linesOf(t);
-  const answer = await filesAnswer(t, await acrossTheThreads(unexpected({ code: "ENOSPC" })));
+  const answer = await filesAnswer(t, await acrossTheThreads(t, unexpected({ code: "ENOSPC" })));
   assertProblem(answer.json(), 502, { detail: "Could not load torrent metadata." });
   assertEscaped(lines);
 });

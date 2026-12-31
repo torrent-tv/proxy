@@ -140,6 +140,7 @@ function largestOf(sizes) {
  * @property {number} readAt - The directory's modification time when it was read.
  * @property {Map<number, string>} byNumber - Sole available segment paths.
  * @property {Map<number, object>} physical - Actual media holdings and their file/proof stamps.
+ * @property {Set<number>} unread - Pieces whose file or proof stamp could not be read.
  * @property {Map<number, number>} sizes - Available original media sizes.
  * @property {Map<number, Map<string, number>>} metadata - Proof and temporary files by piece.
  * @property {number} bytes - Media and metadata bytes held on disk.
@@ -341,7 +342,9 @@ export class SegmentStore {
    * listed again for each new one (r22, torrent-tv/meta#178).
    *
    * Unwatched, a directory's modification time still decides, so a quiet
-   * request costs one `stat` rather than a listing.
+   * request costs one `stat` rather than a listing. A reading made before the
+   * watch began is made once more under it: what changed between the two was
+   * told to nobody.
    *
    * @param {string} key
    * @returns {HeldContents}
@@ -372,10 +375,10 @@ export class SegmentStore {
       return empty;
     }
     const known = this.#held.get(key);
-    if (known && known.readAt === mtime) {
+    if (known && known.readAt === mtime && !watched) {
       return known;
     }
-    const contents = { readAt: mtime, byNumber: new Map(), physical: new Map(), sizes: new Map(),
+    const contents = { readAt: mtime, byNumber: new Map(), physical: new Map(), unread: new Set(), sizes: new Map(),
       metadata: new Map(), bytes: 0, unproven: -1, largest: { index: -1, size: 0 }, followed: watched,
       revision: ++this.#revisions };
     this.#held.set(key, contents);
@@ -464,18 +467,31 @@ export class SegmentStore {
     }
   }
 
-  /** Reconcile known proof-capable pieces before reporting availability.
-   * Ordinary media needs only its proof stamp unless the association changes.
-   * Retained metadata can also name a piece whose media had disappeared. */
+  /** Reconcile known proof-capable pieces before a bulk answer.
+   * A followed record has been told of every change by the watch, by this
+   * store's own publications and removals and by the questions about one
+   * piece, so it answers as it stands: a `stat` of every held piece at every
+   * question took 4.3 to 7.8 % of a core on Home Assistant (proxy 2.121.2,
+   * torrent-tv/meta#574). A bulk answer serves nothing; the piece that is
+   * asked for is checked by `#availablePath`. Only a piece whose stamp could
+   * not be read is looked at again: a failed `stat` said nothing of it, and no
+   * notice is to come.
+   * Unwatched, ordinary media needs only its proof stamp unless the
+   * association changes. Retained metadata can also name a piece whose media
+   * had disappeared. */
   #refreshProofStamps(key, contents) {
-    if (!this.#formats.get(key)?.copyProofEnvelopeLength) return contents;
     const arrived = [];
-    for (const [index, physical] of contents.physical) {
-      if ((physical.proof !== null || physical.required ||
-          fileStamp(physical.file + PROOF_SUFFIX) !== null) && this.#heldArrived(key, index)) arrived.push(index);
-    }
-    for (const index of contents.metadata.keys()) {
-      if (!contents.physical.has(index) && this.#heldArrived(key, index)) arrived.push(index);
+    if (contents.followed && this.#watchers.has(key)) {
+      for (const index of contents.unread) if (this.#heldArrived(key, index)) arrived.push(index);
+    } else {
+      if (!this.#formats.get(key)?.copyProofEnvelopeLength) return contents;
+      for (const [index, physical] of contents.physical) {
+        if ((physical.proof !== null || physical.required ||
+            fileStamp(physical.file + PROOF_SUFFIX) !== null) && this.#heldArrived(key, index)) arrived.push(index);
+      }
+      for (const index of contents.metadata.keys()) {
+        if (!contents.physical.has(index) && this.#heldArrived(key, index)) arrived.push(index);
+      }
     }
     for (const index of arrived) this.#announceArrival(key, index);
     return arrived.length ? (this.#held.get(key) ?? this.refresh(key)) : contents;
@@ -513,6 +529,8 @@ export class SegmentStore {
     this.#mediaRanges.get(key)?.delete(index);
     const valid = size > 0 ? this.#storedMedia(key, index, full, size, media, proof, kept) : null;
     contents.physical.set(index, { file: full, size: actualSize, media, proof, required: !valid || valid.required });
+    if (media === undefined || proof === undefined) contents.unread.add(index);
+    else contents.unread.delete(index);
     if (valid) {
       contents.byNumber.set(index, full);
       contents.sizes.set(index, valid.size);
@@ -542,6 +560,7 @@ export class SegmentStore {
     }
     contents.bytes -= contents.physical.get(index)?.size ?? 0;
     contents.physical.delete(index);
+    contents.unread.delete(index);
     contents.revision = ++this.#revisions;
     contents.byNumber.delete(index);
     contents.sizes.delete(index);
@@ -673,15 +692,15 @@ export class SegmentStore {
    * They are under working names, so they were never servable and nothing has
    * to be un-proven — this is disk, not correctness. A process killed by the
    * kernel leaves one per live run, and the kernel takes this process often
-   * enough for that to matter.
+   * enough for that to matter. What is held names served pieces and their
+   * proofs only, so nothing in it changes.
    *
-   * @param {string} key
    * @param {string} dir
    * @param {{ makingTagOf?: (name: string) => string | null }} format
    * @param {string | null} [tag] - One run's own tag, or null for every run's.
    * @returns {number} How many were removed.
    */
-  #sweepUnfinished(key, dir, format, tag = null) {
+  #sweepUnfinished(dir, format, tag = null) {
     let removed = 0;
     let names = [];
     try {
@@ -700,9 +719,6 @@ export class SegmentStore {
       } catch {
         // Then it stays, costing disk and nothing else.
       }
-    }
-    if (removed > 0) {
-      this.#held.delete(key);
     }
     return removed;
   }
@@ -1278,7 +1294,6 @@ export class SegmentStore {
       return 0;
     }
     const removed = this.#sweepUnfinished(
-      key,
       this.directoryFor(key),
       format,
       typeof startedAt === "string" && /^[0-9a-z]+$/.test(startedAt)
@@ -1670,7 +1685,7 @@ export class SegmentStore {
       // What it may also hold is pieces it was in the middle of, under their
       // working names, and those are swept — the file a run was writing when the
       // kernel took the process is exactly this.
-      unprovenRemoved += this.#sweepUnfinished(entry.key, entry.dir, format);
+      unprovenRemoved += this.#sweepUnfinished(entry.dir, format);
       // And pieces the `hls` muxer renamed itself. It renames the piece it has
       // open whenever it ends, on SIGTERM and when its input stops, so nothing
       // says any of them reaches its cut; an earlier version cut every

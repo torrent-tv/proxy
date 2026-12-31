@@ -50,9 +50,16 @@ store reconciles the actual pair synchronously after a publication attempt
 and on named changes. Its available-path index answers queries, waits,
 serving and encoding readiness; proof-capable whole reads also check the
 current file stamps.
-Bulk queries check known proof-capable pieces, using only the proof stamp
-for unchanged ordinary media, and can recover media named by retained
-proof metadata. Known watched proof-incapable pieces require no such query I/O.
+In a watched directory bulk queries (what an output holds, how much and at
+which revision) answer from the record without a file system call: it follows
+the watch's notices, the store's own publications and removals, and the
+queries of one piece. They serve nothing, so a proof that has just gone is
+seen by the query of its piece first and by the bulk ones at the notice. A
+record read before the watch began is read once more under it, and clearing up
+after a run leaves it as it is. A piece whose file or proof stamp could not
+be read is looked at again, and no other. In an unwatched directory bulk queries check
+known proof-capable pieces, using only the proof stamp for unchanged ordinary
+media, and can recover media named by retained proof metadata.
 A reconciliation that makes an unavailable piece available wakes waiting
 readers and notifies publication listeners, whether discovered by a query
 or by a watch event. The unchanged follow-up watch has no new arrival to

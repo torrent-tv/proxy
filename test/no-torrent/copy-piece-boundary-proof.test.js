@@ -2401,15 +2401,30 @@ test("a separately sealed producer record of identical bytes cannot replace the 
   await assertUnavailable(store);
 });
 
-for (const first of ["bulk", "path"]) {
-  test(`required proof removal invalidates the ${first} query before a watcher notice`, { timeout: LIMIT }, async t => {
-    const { store, sidecar } = await watchedReplacement(t);
-    await rm(sidecar);
-    if (first === "bulk") assert.deepEqual(store.provenNumbers(KEY), []);
-    else assert.equal(store.pathOf(KEY, 1), null);
-    await assertUnavailable(store);
-  });
-}
+test("required proof removal invalidates the path query before a watcher notice", { timeout: LIMIT }, async t => {
+  const { store, sidecar } = await watchedReplacement(t);
+  await rm(sidecar);
+  assert.equal(store.pathOf(KEY, 1), null);
+  await assertUnavailable(store);
+});
+
+test("required proof removal reaches the bulk query by the watcher notice, or by a query of that piece", { timeout: LIMIT }, async t => {
+  const { store, sidecar, notify } = await watchedReplacement(t);
+  await rm(sidecar);
+  const real = fs.statSync;
+  const stats = t.mock.method(fs, "statSync", (...args) => real(...args));
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(store.provenNumbers(KEY), [1], "nothing has been reported about the piece");
+    assert.equal(stats.mock.callCount(), 0);
+  } finally {
+    stats.mock.restore();
+    syncBuiltinESMExports();
+  }
+  notify(sidecar);
+  assert.deepEqual(store.provenNumbers(KEY), []);
+  await assertUnavailable(store);
+});
 
 test("ordinary publication interrupted by physical removal at rename cannot announce a ready piece", { timeout: LIMIT }, async t => {
   const { store, name, served, published, announced, replacement } = await watchedReplacement(t);
@@ -2561,7 +2576,7 @@ test("ordinary watched arrival and unchanged named notices do not rescan the dir
   }
 });
 
-for (const [trigger, retire] of [["proof-stamp query", false], ["unnamed watch", false], ["proof-stamp query", true], ["unnamed watch", true], ["unwatched query", true]]) {
+for (const [trigger, retire] of [["unwatched query", false], ["unnamed watch", false], ["unnamed watch", true], ["unwatched query", true]]) {
   test(`the ${trigger} reconciles both restored proof pairs before invoking a readiness listener${retire ? " which retires the output" : ""}`, { timeout: LIMIT }, async t => {
     const source = await movie(t, { leading: true });
     const p = publisher(t, source);
@@ -2690,7 +2705,7 @@ async function declaredStore(t, { bytes = declaredFragment(), required = true, f
 }
 
 for (const trigger of ["point", "bulk"]) {
-  test(`known proof-only media restored before a watch recovers through the ${trigger} authority exactly once`,
+  test(`known proof-only media restored before a watch recovers through the ${trigger === "point" ? "point authority" : "watch notice"} exactly once`,
     { timeout: LIMIT }, async t => {
       const bytes = declaredFragment();
       const { store, notify, file, sidecar, name, proof, events, dir } = await declaredStore(t);
@@ -2714,7 +2729,12 @@ for (const trigger of ["point", "bulk"]) {
         syncBuiltinESMExports();
         try {
           if (trigger === "point") assert.equal(store.pathOf(KEY, 1), file, "the known proof-only point can recover before its notice");
-          else assert.deepEqual(store.provenNumbers(KEY), [1], "the known proof-only bulk query can recover before its notice");
+          else {
+            assert.deepEqual(store.provenNumbers(KEY), [], "nothing has been reported about the piece");
+            assert.equal(statCalls.mock.callCount(), 0);
+            notify(KEY, name);
+            assert.deepEqual(store.provenNumbers(KEY), [1], "the bulk query follows the notice");
+          }
           assert.equal(store.waitingFor(KEY), 0);
           assert.equal(await pending, true);
           assert.deepEqual(events, [[KEY, 1]]);
@@ -2759,7 +2779,7 @@ function watchOrdinaryQueries(t, file, format) {
       assert.equal(validate?.mock.callCount() ?? 0, 0, "ordinary media must not undergo proof hashing");
     },
     assertNoIO() {
-      for (const [method, fake] of fakes) assert.equal(fake.mock.callCount(), 0, `known watched MPEG-TS should perform no ${method}`);
+      for (const [method, fake] of fakes) assert.equal(fake.mock.callCount(), 0, `a known watched query should perform no ${method}`);
     },
     restore() {
       for (const fake of fakes.values()) fake.mock.restore();
@@ -2771,10 +2791,10 @@ function watchOrdinaryQueries(t, file, format) {
 
 for (const invalid of ["malformed", "mismatched"]) {
   for (const first of ["provenNumbers", "sizesOf", "revisionOf", "stats"]) {
-    test(`ordinary known fMP4 with ${invalid} present proof before watch is reconciled first by ${first}`,
+    test(`ordinary known fMP4 with ${invalid} present proof is followed from its notice, first by ${first}`,
       { timeout: LIMIT }, async t => {
         const bytes = declaredFragment();
-        const { store, file, sidecar, events } = await declaredStore(t, { required: false });
+        const { store, notify, file, sidecar, events } = await declaredStore(t, { required: false });
         assert.deepEqual(store.provenNumbers(KEY), [1]);
         const before = store.revisionOf(KEY);
         const mismatch = declaredProof(declaredFragment({ secondComposition: -60 }), -60).proof;
@@ -2783,6 +2803,12 @@ for (const invalid of ["malformed", "mismatched"]) {
         await writeFile(sidecar, content);
         const observation = watchOrdinaryQueries(t, file, fmp4Format);
         try {
+          assert.deepEqual(store.provenNumbers(KEY), [1], "nothing has been reported about the piece");
+          assert.deepEqual(store.sizesOf(KEY), new Map([[1, bytes.length]]));
+          assert.equal(store.revisionOf(KEY), before);
+          assert.equal(store.stats().bytes, bytes.length);
+          observation.assertNoIO();
+          notify(KEY, path.basename(sidecar));
           if (first === "provenNumbers") assert.deepEqual(store.provenNumbers(KEY), []);
           if (first === "sizesOf") assert.deepEqual(store.sizesOf(KEY), new Map());
           if (first === "revisionOf") assert.ok(store.revisionOf(KEY) > before, "invalid-present proof changes authoritative readiness revision");
@@ -2973,7 +2999,7 @@ test("ordinary raw fMP4 remains available after fresh adoption without a sidecar
   assert.equal(fresh.stats().bytes, (await stat(file)).size);
 });
 
-test("the bulk authority reconciles both restored proof-only indices before any readiness listener", { timeout: LIMIT }, async t => {
+test("an unnamed notice reconciles both restored proof-only indices before any readiness listener", { timeout: LIMIT }, async t => {
   const bytes = declaredFragment();
   const { store, dir, file, notify, events } = await declaredStore(t);
   const proof = declaredProof(bytes, -50, 2).proof;
@@ -3002,6 +3028,8 @@ test("the bulk authority reconciles both restored proof-only indices before any 
   try {
     assert.equal(store.waitingFor(KEY), 2);
     for (const [index, file] of files.entries()) await writeFile(file, saved[index]);
+    assert.deepEqual(store.provenNumbers(KEY), [], "nothing has been reported about either piece");
+    notify(KEY, null);
     assert.deepEqual(store.provenNumbers(KEY), [1, 2]);
     assert.equal(store.waitingFor(KEY), 0);
     assert.deepEqual(await Promise.all(pending), [true, true]);
@@ -3012,7 +3040,7 @@ test("the bulk authority reconciles both restored proof-only indices before any 
   } finally { cancelled.resolve(); }
 });
 
-test("ordinary known fMP4 with unreadable proof stamp loses bulk readiness and recovers once the invalid proof is removed", { timeout: LIMIT }, async t => {
+test("ordinary known fMP4 with unreadable proof stamp loses bulk readiness at its notice and recovers once the invalid proof is removed", { timeout: LIMIT }, async t => {
   const bytes = declaredFragment();
   const { store, file, sidecar, notify, events } = await declaredStore(t, { required: false });
   const before = store.revisionOf(KEY);
@@ -3024,6 +3052,7 @@ test("ordinary known fMP4 with unreadable proof stamp loses bulk readiness and r
   });
   syncBuiltinESMExports();
   try {
+    notify(KEY, path.basename(sidecar));
     assert.deepEqual(store.provenNumbers(KEY), [], "unreadable proof association cannot preserve the old ordinary answer");
     assert.ok(store.revisionOf(KEY) > before);
     assert.deepEqual(store.sizesOf(KEY), new Map());
@@ -3033,6 +3062,7 @@ test("ordinary known fMP4 with unreadable proof stamp loses bulk readiness and r
     unreadable.mock.restore();
     syncBuiltinESMExports();
   }
+  notify(KEY, path.basename(sidecar));
   assert.equal(store.stats().bytes, bytes.length + 1, "readable invalid proof bytes remain held");
   assert.deepEqual(store.provenNumbers(KEY), []);
   const cancelled = Promise.withResolvers();
@@ -3041,7 +3071,9 @@ test("ordinary known fMP4 with unreadable proof stamp loses bulk readiness and r
     assert.equal(store.waitingFor(KEY), 1);
     const invalidRevision = store.revisionOf(KEY);
     await rm(sidecar);
-    assert.deepEqual(store.provenNumbers(KEY), [1], "the bulk authority recovers the ordinary piece before watch");
+    assert.deepEqual(store.provenNumbers(KEY), [], "nothing has been reported about the piece");
+    notify(KEY, path.basename(sidecar));
+    assert.deepEqual(store.provenNumbers(KEY), [1], "the bulk query recovers the ordinary piece at its notice");
     assert.equal(store.waitingFor(KEY), 0);
     assert.equal(await pending, true);
     assert.equal(store.pathOf(KEY, 1), file);
@@ -3053,23 +3085,16 @@ test("ordinary known fMP4 with unreadable proof stamp loses bulk readiness and r
   } finally { cancelled.resolve(); }
 });
 
-test("unchanged ordinary watched fMP4 bulk readiness only inspects the proof stamp", { timeout: LIMIT }, async t => {
+test("unchanged ordinary watched fMP4 bulk readiness makes no file system call", { timeout: LIMIT }, async t => {
   const bytes = declaredFragment();
-  const { store, file, sidecar } = await declaredStore(t, { required: false });
-  const actual = fs.statSync;
-  const observed = t.mock.method(fs, "statSync", (...args) => actual(...args));
-  syncBuiltinESMExports();
+  const { store } = await declaredStore(t, { required: false });
+  const observation = watchOrdinaryQueries(t, null, fmp4Format);
   try {
     assert.deepEqual(store.provenNumbers(KEY), [1]);
     assert.deepEqual(store.sizesOf(KEY), new Map([[1, bytes.length]]));
     assert.equal(store.stats().bytes, bytes.length);
-    const targets = observed.mock.calls.map(({ arguments: [target] }) => target);
-    assert.ok(targets.includes(sidecar), "ordinary bulk reads inspect the possible proof path");
-    assert.ok(!targets.includes(file), "ordinary bulk reads do not inspect an unchanged media stamp");
-  } finally {
-    observed.mock.restore();
-    syncBuiltinESMExports();
-  }
+    observation.assertNoIO();
+  } finally { observation.restore(); }
 });
 
 for (const [part, offset] of [["version", 4], ["identifier", 8], ["checksum", -32]]) {

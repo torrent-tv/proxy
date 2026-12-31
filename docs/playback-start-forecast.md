@@ -335,10 +335,12 @@ pieces, not when the run ends: the first run of a film whole on disk ends with
 the film (torrent-tv/meta#574). A run fed packet by packet notes its open the
 same way: it takes only inputs that are ready, so its time to the first piece
 holds no wait for one. `runStartSecondsOf` answers, in this order: the
-output's measured open; the host's startup reading of spawn to first piece less
-that piece's encoding, where both are known; the time a run took to its first
-piece, the most its open can have been, where the open could not be told from
-that piece's encoding (`run-open.js`); else unknown.
+output's measured open; the host's startup wait from spawn to first piece less
+that piece's encoding, where that is above 0; else the whole time a run of the
+output took to its first piece, noted where the open could not be told from that
+piece's encoding (`run-open.js`); else the whole startup wait; else unknown. The
+last two are the most an open took: a piece that takes longer than the startup
+wait is never an open of 0 s.
 
 An audio-only output's run opens in the startup of its codec and operation on
 this host (`runStartSecondsOf` in `services/server/wire-outputs.js`, read from

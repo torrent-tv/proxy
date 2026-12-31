@@ -86,3 +86,12 @@ with 1200 MB promised of 900 MB. Not covered: FFmpeg's own reads, which no test 
 Cases: a copied and a re-encoded picture, made alone, beside its soundtrack and beside another film, faster and slower
 than playback; the open known after a film's first run; a run fed packet by packet that read a speed and one that read
 none. Not covered: FFmpeg's own reads of the pipe, which no test here makes.
+
+## Test plan: an open that is not measured
+
+- [x] 8. Tests of the requirement in `test/no-torrent/run-admission-forecast.test.js`.
+- [x] 9. The forecast's open follows the order of the requirement.
+
+Cases: 1.1x, 1.3x and 1.5x with one piece held; two pieces held (holds before the change, unmarked); a run's time to its
+first piece noted; no speed projected. The order of the measured open and of a startup wait above the piece's encoding is
+checked in `unmeasured-copy-starts.test.js`.

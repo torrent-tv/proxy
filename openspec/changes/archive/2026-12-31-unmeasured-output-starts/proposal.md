@@ -30,6 +30,8 @@ FFmpeg's `cache:`, whose file grows to a second copy of the film, and the disk b
 - A run's open is noted when it first measures a speed between two closed pieces. Where that piece's encoding explains
   the whole time to it, the time itself stands as the most the open can have been. This holds for a run that reads an
   original file and for one fed packet by packet.
+- An open that is not measured is never taken as 0 s where the piece takes longer than the host's startup wait: the time
+  a run took to its first piece stands for it, else the whole startup wait.
 - The start forecast charges a picture read only beside other encoders the whole of that reading. No offer and no
   admission uses it.
 - A file whole on the disk is read without `cache:`, and nothing is counted for it.

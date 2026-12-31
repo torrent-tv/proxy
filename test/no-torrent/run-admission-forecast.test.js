@@ -550,6 +550,53 @@ test("background is only other outputs' runs: of [video, other, video, audio, ot
   assert.deepEqual(readinessOf(lines).background, { outputs: ["other", "other"], costSecondsPerSecond: 0.5 });
 });
 
+// The open where the startup wait is no more than the piece's encoding (torrent-tv/meta#574). The start of an encoder
+// took 2.5 s on this host, no open is measured, and a piece of 10 s is held while the next are made by a new run.
+const STARTUP_SECONDS = 2.5;
+const heldFilm = (t, { speed, readingSpeed = speed, held = [0], ...rest }) => pollForecast(t, { segments: 3, pieceSeconds: 10,
+  open: null, startup: STARTUP_SECONDS, projected: speed, readingSpeed, made: { video: held }, ...rest });
+/** The wait stated, in whole seconds; the forecast's own arithmetic leaves less than a microsecond over. */
+const wholeSeconds = forecast => Math.ceil(forecast.delaySeconds - 1e-6) || 0;
+
+test("a start no longer than the piece takes is not an open of 0 s: at 1.1x the wait is 2 s, at 1.3x 1 s, at 1.5x none",
+  async t => {
+    // Opened in 2.5 s, the piece after the one held is there after 2.5 + 10 / speed s and due after 10 s.
+    for (const [speed, seconds] of [[1.1, 2], [1.3, 1], [1.5, 0]]) {
+      const forecast = await heldFilm(t, { speed });
+      assert.equal(wholeSeconds(forecast), seconds, `${speed}x: told to wait ${forecast.delaySeconds} s`);
+    }
+  });
+
+test("with two pieces held the film at 1.1x is played at once", async t => {
+  assert.equal(wholeSeconds(await heldFilm(t, { speed: 1.1, held: [0, 1] })), 0);
+});
+
+test("where the piece takes longer than the startup wait, a run's time to its first piece stands for the open", async t => {
+  // A run of this output named its first piece 4 s after its start: 4 + 10 / 1.1 - 10 = 3.09 s.
+  const forecast = await heldFilm(t, { speed: 1.1,
+    beforePolls: ({ manager }) => manager.encodeOrchestrator.noteOpenAtMost(OUTPUT_KEY, 4) });
+  near(forecast.delaySeconds, 4 + 10 / 1.1 - 10, forecast.reason);
+});
+
+test("where no speed of the output is projected, the whole startup wait stands for the open", async t => {
+  // The run's readings give the rate, 1.1x; nothing projects one, so nothing can be taken off the startup wait.
+  const forecast = await heldFilm(t, { speed: null, readingSpeed: 1.1 });
+  assert.equal(forecast.reason, "minimum-safe-delay");
+  near(forecast.delaySeconds, STARTUP_SECONDS + 10 / 1.1 - 10);
+});
+
+test("a startup wait of exactly 0 s stays 0 where nothing else is known, and gives way to a run's time to its first piece",
+  async t => {
+    // At 0.8x the two pieces after the one held take 25 s after the open; the last is due after 20 s.
+    // A run's 0 s is known too, and is not replaced by a startup wait.
+    for (const [startup, most, open] of [[0, null, 0], [0, 4, 4], [STARTUP_SECONDS, 0, 0]]) {
+      const forecast = await heldFilm(t, { speed: 0.8, startup,
+        beforePolls: ({ manager }) => { if (most !== null) manager.encodeOrchestrator.noteOpenAtMost(OUTPUT_KEY, most); } });
+      assert.equal(forecast.reason, "minimum-safe-delay", `the most an open can have been: ${most}`);
+      near(forecast.delaySeconds, open + 2 * 10 / 0.8 - 20, `the most an open can have been: ${most}`);
+    }
+  });
+
 // An encoder of another output that was only ever read beside others has no price of its own (torrent-tv/meta#574).
 test("a background output with no price of its own is counted at what its reading beside others gives: 4x is 0.25", async t => {
   const lines = [];

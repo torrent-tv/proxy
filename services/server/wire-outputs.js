@@ -1281,14 +1281,23 @@ export function wireOutputs({
       transcode: output.spec.audio?.transcode })?.startupSeconds ?? null;
   }
   /**
-   * What starting a run costs this output before its first piece is encoded:
-   * its own measured open where it has one (`RunCosts.openOf`), else the
-   * host's startup reading of spawn to first piece less that piece's encoding,
-   * else the most the open can have taken, a run's time to its first piece
-   * (`RunCosts.openAtMostOf`); for sound, the startup reading of its codec and
-   * operation: the packaged sample's, else the one measured on the opened file
-   * (`AudioReadings`, torrent-tv/meta#239). Null where a term is not known: an
-   * open nobody measured is unknown, not 0.
+   * What starting a run costs this output before its first piece is encoded.
+   * For a picture, the first of these that is known:
+   *
+   * 1. its own measured open (`RunCosts.openOf`);
+   * 2. the host's startup wait from spawn to first piece less that piece's
+   *    encoding, where that is above 0. A piece that takes longer than the wait
+   *    is dearer than the generated picture's the wait was read on; it does not
+   *    say that a run opens in 0 s;
+   * 3. the whole time a run of this output took to its first piece
+   *    (`RunCosts.openAtMostOf`);
+   * 4. the whole startup wait.
+   *
+   * The last two hold a piece's encoding, so they are the most an open took.
+   * For sound, the startup reading of its codec and operation: the packaged
+   * sample's, else the one measured on the opened file (`AudioReadings`,
+   * torrent-tv/meta#239). Null where nothing is known: an open nobody measured
+   * is unknown, not 0.
    *
    * @param {object} output
    * @returns {number | null}
@@ -1297,10 +1306,11 @@ export function wireOutputs({
     if (output.spec.carries === "audio-only") return audioStartupSecondsOf(output);
     const open = parts.encodeOrchestrator?.openOf?.(output.outputKey ?? "");
     if (open?.measured) return open.seconds;
-    const firstByteWaitSec = startStopCost?.firstByteWaitSec;
+    const startupWaitSec = Number.isFinite(startStopCost?.firstByteWaitSec) ? startStopCost.firstByteWaitSec : null;
     const speed = parts.encodeCost.projectedSpeedOf(output);
-    if (!Number.isFinite(firstByteWaitSec) || !(speed > 0)) return parts.encodeOrchestrator?.openAtMostOf?.(output.outputKey ?? "") ?? null;
-    return Math.max(0, firstByteWaitSec - parts.segmentDurationSec / speed);
+    const lessThePiece = startupWaitSec !== null && speed > 0 ? startupWaitSec - parts.segmentDurationSec / speed : 0;
+    if (lessThePiece > 0) return lessThePiece;
+    return parts.encodeOrchestrator?.openAtMostOf?.(output.outputKey ?? "") ?? startupWaitSec;
   }
 
   // Realtime-budget monitor: only meaningful for the software encoder with a

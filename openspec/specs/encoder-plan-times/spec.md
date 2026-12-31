@@ -175,3 +175,15 @@ encoder is at work beside it.
 - **WHEN** its first run has closed two pieces, alone, beside its soundtrack's encoder or beside another film's
 - **THEN** at 1 s a piece the forecast answers `ready: true`; slower than playback it states a wait of at least what the
   rest of the film needs, less one piece
+
+### Requirement: An open that is not measured is never taken as 0 s
+
+For a picture the start forecast SHALL take as the open, in this order: the output's measured open; the startup wait less
+the piece's encoding where that is above 0; else the whole time a run of the output took to its first piece; else the
+whole startup wait. It SHALL NOT take 0 s because the piece takes longer than the startup wait.
+
+#### Scenario: One piece held
+- **GIVEN** a startup wait of 2.5 s, no measured open, and one piece of 10 s held of a film whose next pieces a new run
+  makes
+- **WHEN** the forecast is asked at 1.1x, at 1.3x and at 1.5x
+- **THEN** it states a wait of 2 s, of 1 s and none, in whole seconds, and with two pieces held it states none at 1.1x

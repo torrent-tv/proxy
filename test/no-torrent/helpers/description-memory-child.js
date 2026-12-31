@@ -165,6 +165,8 @@ const CASES = {
         bencode.encode({ a: Buffer.alloc(500_000), msg_type: 1, piece: 1, total_size: PIECE + 1 }), Buffer.alloc(1, 1)
       ]));
     }
+    // `bencode` keeps a copy of what it decoded last: one message more, so that it is not one of these.
+    peers[0].reject(0);
     say({ received: await memory() - start, counted: peers.filter((peer) => peer.exchange._bitfield.get(1)).length });
   },
 

@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.121.5
+
+### Patch Changes
+
+- A check of how much memory messages from peers take no longer fails by chance.
+
 ## 2.121.4
 
 ### Patch Changes

@@ -68,7 +68,7 @@ export const FROM_MAIN = {
   "read-held": { data: { ...FILE, start: 0, end: 99 } },
   "read-held-ranges": { data: { ...FILE, ranges: [[0, 99], [200, 299]], maxBytes: 200 } },
   "acquire-whole-file": { data: { ...FILE } },
-  "release-whole-file": { data: { token: TOKEN } },
+  "release-whole-file": { data: { token: TOKEN, isGone: true }, optional: ["/data/isGone"] },
   "spill-allowance": { data: { bytes: 1e9 } },
   "memory-allowance": { data: { bytes: 1e9 } },
   "whole-files-allowance": { data: { bytes: 1e9 } },
@@ -87,7 +87,7 @@ export const FROM_TORRENT = {
   "wait-trace": { data: { version: 1, clock: "torrent-worker", sourceKey: SOURCE_KEY, process: "W7", phase: "begin", at: 12.5 }, open: ["/data"] },
   "pieces-changed": { data: { sourceKey: SOURCE_KEY, fileIndexes: [2], reason: "verified", arrived: [{ fileIndex: 2, start: 0, end: 4095 }] }, optional: ["/data/arrived"] },
   "source-forgotten": { data: { sourceKey: SOURCE_KEY } },
-  "file-complete": { data: { ...FILE, infoHash: SOURCE_KEY.slice("torrent:".length), path: "/tmp/files/2", length: 4096, name: "film.mkv" } },
+  "file-complete": { data: { ...FILE } },
   "holdings-changed": { data: {} }
 };
 
@@ -118,11 +118,11 @@ export const ANSWERS = {
   "held-ranges": { data: { ranges: [[0, 99], [200, 299]] } },
   "read-held": { data: { bytes: new Uint8Array(8) }, open: ["/data/bytes"] },
   "read-held-ranges": { data: { buffers: [new Uint8Array(8)] }, open: ["/data/buffers/0"] },
-  "acquire-whole-file": { data: { token: TOKEN, path: "/tmp/files/2", length: 4096, name: "film.mkv", heldBytes: 4096 } },
-  "release-whole-file": { data: 4096 },
-  "spill-allowance": { data: [{ name: "film", bytes: 1024 }], optional: ["/data/0/name"], open: ["/data/0"] },
-  "memory-allowance": { data: { held: 1024, wanted: 2048 } },
-  "whole-files-allowance": { data: 4096 },
+  "acquire-whole-file": { data: { token: TOKEN, path: "/tmp/files/2", length: 4096, name: "film.mkv" } },
+  "release-whole-file": { data: true },
+  "spill-allowance": { data: true },
+  "memory-allowance": { data: true },
+  "whole-files-allowance": { data: true },
   "cpu-profile": { data: "{}" },
   "destroy-all": { data: true }
 };

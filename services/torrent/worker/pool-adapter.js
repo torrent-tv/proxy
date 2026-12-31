@@ -227,7 +227,7 @@ export class WorkerTorrentPool {
    * @param {number} fileIndex
    * @returns {() => void}
    */
-  /** What the spilled pieces weigh on the torrent thread, as last revised. */
+  /** What the spilled pieces weigh on the torrent thread. */
   get spilledBytes() {
     return this.#client.spilledBytes;
   }
@@ -243,7 +243,7 @@ export class WorkerTorrentPool {
   }
 
   get memoryClaim() {
-    return this.#client.memoryClaim ?? { held: 0, wanted: 0 };
+    return this.#client.memoryClaim;
   }
 
   allowMemoryBytes(bytes) {
@@ -251,10 +251,10 @@ export class WorkerTorrentPool {
   }
 
   get wholeFileBytes() {
-    return this.#client.wholeFileBytes ?? 0;
+    return this.#client.wholeFileBytes;
   }
 
-  /** Completed files announced by the worker, shared with the HTTP reader. */
+  /** The files that can be read whole from the disk, to look up; the list is the torrent thread's. */
   get wholeFiles() {
     return this.#client.wholeFiles;
   }

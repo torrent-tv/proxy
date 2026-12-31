@@ -19,8 +19,10 @@
  *
  * WHAT IS HERE IS ADOPTED AT STARTUP, for the same reason the piece store
  * adopts its own directory: a proxy that has restarted has these files and must
- * not fetch them again. A file whose size does not match what the torrent says
- * is not adopted — it was being written when the process died.
+ * not fetch them again. A file whose size is not the one its manifest or its
+ * torrent states is removed: what was written last can be lost with the power. A
+ * file that no manifest states the length of is held and served to nobody until
+ * its torrent has stated it.
  */
 
 import fs from "node:fs/promises";
@@ -28,6 +30,8 @@ import { randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { writeJsonAtomic } from "../../../utils/atomic-json.js";
+import { escapeLogLine } from "../../../utils/log-line.js";
+import { logger } from "../../../utils/logger.js";
 import { IDLE_KEEP_MS } from "../keep.js";
 
 /**
@@ -46,6 +50,39 @@ export function completedFilesRoot() {
 /** How a removal is asked for; Windows needs the retries, POSIX ignores them. */
 const REMOVAL = { force: true, maxRetries: 10, retryDelay: 20 };
 
+/**
+ * The largest manifest that is read, in bytes. Chosen: the list of whole files that the main thread gets takes as many
+ * for all torrents together (`MAX_WHOLE_FILES_BYTES` of `contract/bounds.js`). The files of a larger one wait for their
+ * torrent, as those without a manifest.
+ */
+const MAX_MANIFEST_BYTES = 256_000;
+
+/** Whether a value read from JSON has named fields: a text and a list have a `length` of their own. */
+const isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * What a manifest says of its files. It is a file on a disk that others write to
+ * too, so nothing in it is believed for its place there.
+ *
+ * @param {string} file
+ * @returns {Promise<Map<string, { length: number, name: string | null }>>} By file index; without what has not its form.
+ */
+async function readManifest(file) {
+  const stated = new Map();
+  try {
+    if ((await fs.stat(file)).size > MAX_MANIFEST_BYTES) return stated;
+    const manifest = JSON.parse(await fs.readFile(file, "utf8"));
+    if (!isRecord(manifest)) return stated;
+    for (const [index, entry] of Object.entries(manifest)) {
+      if (!isRecord(entry) || !Number.isSafeInteger(entry.length) || entry.length < 0) continue;
+      stated.set(index, { length: entry.length, name: typeof entry.name === "string" && entry.name.isWellFormed() ? entry.name : null });
+    }
+  } catch {
+    // None, or none that can be read: its files wait for their torrent.
+  }
+  return stated;
+}
+
 /** Whether another live process may still own an interrupted-write file. */
 function writerIsAlive(pid) {
   if (!Number.isSafeInteger(pid) || pid < 1) return false;
@@ -55,6 +92,19 @@ function writerIsAlive(pid) {
   } catch (error) {
     return error?.code === "EPERM";
   }
+}
+
+/** What a file weighs on the disk: null when there is none, undefined when that cannot be said. */
+async function sizeOnDisk(file) {
+  try {
+    return (await fs.stat(file)).size;
+  } catch (error) {
+    return error?.code === "ENOENT" ? null : undefined;
+  }
+}
+
+function sayWrongLength(key, length, expected) {
+  logger.warn(`whole files: removing ${escapeLogLine(key)}: it has ${length} byte(s) of ${expected}, so it is not whole; the torrent answers for it`);
 }
 
 /**
@@ -75,6 +125,15 @@ export class CompletedFiles {
   #readers = new Map();
   #removeAfterRead = new Set();
   #removing = new Set();
+  /**
+   * Files on the disk whose length nobody has stated yet, and with `true` those whose torrent has stated another. They
+   * weigh and age as the others, and nobody is given them.
+   *
+   * @type {Map<string, boolean>}
+   */
+  #unconfirmed = new Map();
+  /** The reading of what an earlier life left, which is done once. @type {Promise<number> | null} */
+  #leftOver = null;
   /** Last access time for idle expiry. @type {Map<string, number>} */
   #lastUsedAt = new Map();
   /** @type {() => number} */
@@ -98,8 +157,10 @@ export class CompletedFiles {
    */
   #allowanceBytes = null;
 
-  /** When each held file was last asked for. @type {Map<string, number>} */
+  /** When each held file was last asked for, the one wanted longest ago first. @type {Map<string, number>} */
   #lastRead = new Map();
+  /** Told that what `peek` finds or what `bytes` weighs has changed. @type {() => void} */
+  #onChange;
   /** Monotonic access order, so reads in the same clock tick remain ordered. */
   #accessOrder = 0;
 
@@ -109,11 +170,14 @@ export class CompletedFiles {
    *   own store directory, which is removed with the torrent.
    * @param {number} [params.idleTtlMs] - How long an unread file may remain.
    * @param {() => number} [params.now]
+   * @param {() => void} [params.onChange] - Called when what `peek` finds or
+   *   what `bytes` weighs has changed.
    */
-  constructor({ root, idleTtlMs = IDLE_KEEP_MS, now = Date.now }) {
+  constructor({ root, idleTtlMs = IDLE_KEEP_MS, now = Date.now, onChange = () => undefined }) {
     this.#root = root;
     this.#idleTtlMs = Math.max(0, Number(idleTtlMs) || 0);
     this.#now = now;
+    this.#onChange = onChange;
   }
 
   /** Where these files live, for logging. */
@@ -144,6 +208,7 @@ export class CompletedFiles {
   heldByTorrent() {
     const byTorrent = new Map();
     for (const [key, file] of this.#held) {
+      if (this.#unconfirmed.has(key)) continue;
       const slash = key.lastIndexOf("/");
       const infoHash = key.slice(0, slash);
       const entry = byTorrent.get(infoHash) ?? { fileIndexes: [], bytes: 0 };
@@ -185,12 +250,58 @@ export class CompletedFiles {
    */
   peek(infoHash, fileIndex) {
     const key = this.#keyOf(infoHash, fileIndex);
-    if (this.#removeAfterRead.has(key) || this.#removing.has(key)) return null;
-    return this.#held.get(key) ?? null;
+    return this.#isServable(key) ? this.#held.get(key) ?? null : null;
+  }
+
+  #isServable(key) {
+    return !this.#removeAfterRead.has(key) && !this.#removing.has(key) && !this.#unconfirmed.has(key);
+  }
+
+  /**
+   * Compare a held file with the length its torrent states, which decides over
+   * what the manifest said: a file of another length is removed, and one that
+   * waited for this is whole from now on.
+   *
+   * @param {string} key
+   * @param {number} length
+   * @returns {Promise<boolean>} Whether it is servable now and was not before.
+   */
+  async #settle(key, length) {
+    const file = this.#held.get(key);
+    if (!file || this.#removing.has(key) || this.#unconfirmed.get(key) === true) return false;
+    if (file.length !== length) {
+      this.#unconfirmed.set(key, true);
+      sayWrongLength(key, file.length, length);
+      // Off the list at once; the removal waits its turn.
+      this.#onChange();
+      await this.#withAdmission(() => this.#remove(key));
+      return false;
+    }
+    if (!this.#unconfirmed.delete(key)) return false;
+    // Somebody has just opened its torrent, so its idle period starts anew, as that of a file newly kept.
+    this.#touch(key);
+    this.#onChange();
+    await this.#writeManifest(key.slice(0, key.lastIndexOf("/")));
+    return true;
+  }
+
+  /**
+   * Every file `peek` finds, the one wanted longest ago first. Asking does not
+   * extend an idle period.
+   *
+   * @returns {Map<string, { path: string, length: number, name: string }>} By `<infoHash>/<fileIndex>`.
+   */
+  servable() {
+    const files = new Map();
+    for (const key of this.#lastRead.keys()) {
+      if (this.#isServable(key)) files.set(key, this.#held.get(key));
+    }
+    return files;
   }
 
   /** Mark a file as more recently wanted than every earlier access. */
   #touch(key) {
+    this.#lastRead.delete(key);
     this.#lastRead.set(key, ++this.#accessOrder);
     this.#lastUsedAt.set(key, this.#now());
   }
@@ -207,24 +318,39 @@ export class CompletedFiles {
     });
   }
 
-  /** Pin a completed file against eviction until all its offset reads finish. */
+  /**
+   * Pin a completed file against eviction until all its offset reads finish.
+   * A reader that found no file, or one of another length, says so with `isGone`
+   * as it lets go. This store looks itself before the file goes off the list.
+   */
   acquire(infoHash, fileIndex) {
     const key = this.#keyOf(infoHash, fileIndex);
     const file = this.find(infoHash, fileIndex);
     if (!file) return null;
     this.#readers.set(key, (this.#readers.get(key) ?? 0) + 1);
     let released = false;
-    return { ...file, release: async () => {
+    return { ...file, release: async ({ isGone = false } = {}) => {
       if (released) return { bytes: this.bytes, removed: 0 };
       released = true;
+      const size = isGone ? await sizeOnDisk(file.path) : file.length;
+      const isDropped = size !== undefined && size !== file.length && this.#held.get(key) === file && this.#isServable(key);
+      if (isDropped) {
+        if (size === null) logger.info(`whole files: ${escapeLogLine(key)} is gone from the disk, and not by this proxy; the torrent answers for it`);
+        else sayWrongLength(key, size, file.length);
+        this.#removeAfterRead.add(key);
+        this.#onChange();
+      }
       const remaining = this.#readers.get(key) - 1;
       if (remaining) this.#readers.set(key, remaining);
       else {
         this.#readers.delete(key);
-        if (this.#removeAfterRead.delete(key)) await this.#remove(key);
-        else this.#touch(key);
+        if (!this.#removeAfterRead.has(key)) this.#touch(key);
       }
-      return this.allow(this.#allowanceBytes);
+      return this.#withAdmission(async () => {
+        if (!this.#readers.has(key) && this.#removeAfterRead.delete(key)) await this.#remove(key);
+        const removed = await this.#trimToAllowance();
+        return { bytes: this.bytes, removed: removed + (isDropped ? 1 : 0) };
+      });
     } };
   }
 
@@ -248,7 +374,14 @@ export class CompletedFiles {
     });
   }
 
-  /** Run one storage decision at a time. @param {() => Promise<unknown> | unknown} action */
+  /**
+   * Run one storage decision at a time. A removal is one too: the last file of a
+   * torrent takes the directory with it, and a file that is kept meanwhile
+   * would go with that. An action never waits for another admission, and the
+   * writing of a file is not one, so nothing here waits for it.
+   *
+   * @param {() => Promise<unknown> | unknown} action
+   */
   #withAdmission(action) {
     const result = this.#admission.then(action, action);
     this.#admission = result.catch(() => undefined);
@@ -292,7 +425,8 @@ export class CompletedFiles {
   }
 
   /**
-   * The key of the whole file nobody has wanted for longest, or null.
+   * The key of the whole file nobody has wanted for longest, or null. One whose
+   * length nobody has stated goes before all others: it serves nobody.
    *
    * @returns {string | null}
    */
@@ -303,7 +437,7 @@ export class CompletedFiles {
       if (this.#writing.has(key) || this.#readers.has(key) || this.#removing.has(key)) {
         continue;
       }
-      const at = this.#lastRead.get(key) ?? 0;
+      const at = this.#unconfirmed.has(key) ? -1 : this.#lastRead.get(key) ?? 0;
       if (at < oldestAt) {
         oldest = key;
         oldestAt = at;
@@ -320,35 +454,62 @@ export class CompletedFiles {
    */
   async #remove(key) {
     if (this.#removing.has(key)) return false;
-    if (this.#readers.has(key)) { this.#removeAfterRead.add(key); return false; }
+    if (this.#readers.has(key)) {
+      this.#removeAfterRead.add(key);
+      this.#onChange();
+      return false;
+    }
     const file = this.#held.get(key);
     if (!file) return true;
     this.#removing.add(key);
+    // Before the file leaves the disk, so that nobody is sent to a file that is gone.
+    this.#onChange();
     try {
       await fs.rm(file.path, REMOVAL);
     } catch {
       this.#removing.delete(key);
+      this.#onChange();
       return false;
     }
     this.#held.delete(key);
+    this.#unconfirmed.delete(key);
     this.#lastRead.delete(key);
     this.#lastUsedAt.delete(key);
     this.#removing.delete(key);
+    this.#onChange();
     const infoHash = key.slice(0, key.lastIndexOf("/"));
     await this.#writeManifest(infoHash);
     return true;
   }
 
   /**
-   * Take up whole files a previous life of this proxy left here.
+   * Take up whole files a previous life of this proxy left here. The first call
+   * reads the directory; what comes into it later is what `keep` writes, so a
+   * further call only compares what is held with the lengths it brings.
    *
    * @param {(infoHash: string, fileIndex: number) => number | null} lengthOf -
-   *   What the torrent says this file weighs, or null when it is not known. A
-   *   file of the wrong size was being written when the process died and is not
-   *   adopted.
-   * @returns {Promise<number>} How many were taken up.
+   *   What the torrent says this file weighs, or null when it is not known; then
+   *   its manifest is asked. A file of another size is removed, and one that
+   *   neither knows waits for a call that knows it, its idle period long.
+   * @returns {Promise<number>} How many can be served that could not be before.
    */
   async adopt(lengthOf) {
+    if (!this.#leftOver) {
+      this.#leftOver = this.#takeLeftOver(lengthOf);
+      return this.#leftOver;
+    }
+    await this.#leftOver;
+    let adopted = 0;
+    for (const key of [...this.#held.keys()]) {
+      const slash = key.lastIndexOf("/");
+      const length = lengthOf(key.slice(0, slash), Number(key.slice(slash + 1)));
+      if (length !== null && await this.#settle(key, length)) adopted += 1;
+    }
+    return adopted;
+  }
+
+  /** @param {(infoHash: string, fileIndex: number) => number | null} lengthOf @returns {Promise<number>} */
+  async #takeLeftOver(lengthOf) {
     let adopted = 0;
     let torrents = [];
     try {
@@ -367,15 +528,7 @@ export class CompletedFiles {
       } catch {
         continue;
       }
-      let manifest = {};
-      try {
-        manifest = JSON.parse(
-          await fs.readFile(path.join(this.#root, infoHash, "manifest.json"), "utf8")
-        );
-      } catch {
-        // No manifest, or an unreadable one: the bytes are still servable, and
-        // a file named by its number is better than a file thrown away.
-      }
+      const manifest = await readManifest(path.join(this.#root, infoHash, "manifest.json"));
       for (const held of files) {
         const ownedPartial = held.isFile() && /^\d+\.partial-(\d+)-[0-9a-f-]+$/i.exec(held.name);
         const legacyPartial = held.isFile() && /^\d+\.partial$/.test(held.name);
@@ -394,30 +547,34 @@ export class CompletedFiles {
           continue;
         }
         if (ownedPartial) continue;
-        const fileIndex = Number.parseInt(held.name, 10);
-        if (!held.isFile() || !Number.isInteger(fileIndex) || fileIndex < 0) {
+        const fileIndex = Number(held.name);
+        // The name that `keep` gives, and no other that begins with a number.
+        if (!held.isFile() || !Number.isSafeInteger(fileIndex) || String(fileIndex) !== held.name || fileIndex < 0) {
           continue;
         }
         const where = path.join(this.#root, infoHash, held.name);
         try {
           const { size } = await fs.stat(where);
-          const expected = lengthOf(infoHash, fileIndex);
+          const key = this.#keyOf(infoHash, fileIndex);
+          // Kept by this life since the directory was listed.
+          if (this.#held.has(key) || this.#writing.has(key)) continue;
+          const stated = manifest.get(held.name);
+          const expected = lengthOf(infoHash, fileIndex) ?? stated?.length ?? null;
           if (expected !== null && size !== expected) {
+            sayWrongLength(key, size, expected);
             await fs.rm(where, REMOVAL);
             continue;
           }
-          this.#held.set(this.#keyOf(infoHash, fileIndex), {
-            path: where,
-            length: size,
-            name: String(manifest?.[String(fileIndex)]?.name ?? fileIndex)
-          });
-          this.#touch(this.#keyOf(infoHash, fileIndex));
-          adopted += 1;
+          this.#held.set(key, { path: where, length: size, name: stated?.name ?? held.name });
+          if (expected === null) this.#unconfirmed.set(key, false);
+          else adopted += 1;
+          this.#touch(key);
+          this.#onChange();
         } catch {
           // Gone between the listing and the reading: not ours to worry about.
         }
       }
-      await this.#pruneTorrentDirectory(infoHash);
+      await this.#withAdmission(() => this.#pruneTorrentDirectory(infoHash));
     }
     return adopted;
   }
@@ -445,9 +602,9 @@ export class CompletedFiles {
    */
   async keep({ infoHash, fileIndex, length, name, open }) {
     const key = this.#keyOf(infoHash, fileIndex);
-    const held = this.#held.get(key);
-    if (held && !this.#removing.has(key)) {
-      return held;
+    if (this.#held.has(key)) await this.#settle(key, length);
+    if (this.#held.has(key) && !this.#removing.has(key)) {
+      return this.peek(infoHash, fileIndex);
     }
     if (this.#removing.has(key)) return null;
     if (this.#writing.has(key)) {
@@ -486,6 +643,9 @@ export class CompletedFiles {
           await handle.write(chunk);
           written += chunk.length;
         }
+        // The rename below can reach the disk before the bytes do, and after a power cut the name that says "whole" would
+        // be on an empty file. The flush runs on a thread of libuv's pool and not on this one.
+        await handle.sync();
       } finally {
         await handle.close();
       }
@@ -502,6 +662,7 @@ export class CompletedFiles {
         this.#reservations.delete(key);
         this.#held.set(key, file);
         this.#touch(key);
+        this.#onChange();
         this.#writing.delete(key);
         await this.#trimToAllowance();
         await this.#writeManifest(infoHash);
@@ -533,12 +694,13 @@ export class CompletedFiles {
   async #writeManifest(infoHash) {
     const named = {};
     for (const [key, file] of this.#held) {
-      if (key.startsWith(`${infoHash}/`)) {
+      // Written for one that waits for its torrent, its size here would pass for its length at the next start.
+      if (key.startsWith(`${infoHash}/`) && !this.#unconfirmed.has(key)) {
         named[key.slice(infoHash.length + 1)] = { length: file.length, name: file.name };
       }
     }
     const directory = path.join(this.#root, String(infoHash));
-    if (Object.keys(named).length === 0 && ![...this.#writing].some(key => key.startsWith(`${infoHash}/`))) {
+    if (![...this.#held.keys()].some(key => key.startsWith(`${infoHash}/`)) && ![...this.#writing].some(key => key.startsWith(`${infoHash}/`))) {
       await fs.rm(directory, { ...REMOVAL, recursive: true }).catch(() => undefined);
       return;
     }

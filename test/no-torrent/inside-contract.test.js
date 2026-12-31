@@ -48,6 +48,12 @@ test("a message of each thread kind is read, and one with a wrong field or attri
   t.assert.deepEqual(wrong, []);
 });
 
+test("a reader that lets a file go says that it is gone, or nothing", async () => {
+  const { readObject } = await inside();
+  const event = threadSample("release-whole-file");
+  assert.equal(readObject({ ...event, data: { ...event.data, isGone: false } }, sideOf("release-whole-file")).path, "/data/isGone");
+});
+
 test("each field that may be left out may be left out", async (t) => {
   const { readObject, validateAnswer } = await inside();
   const { validateEvent } = await validators();

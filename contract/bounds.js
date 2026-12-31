@@ -20,6 +20,13 @@ export const MAX_OPEN = 32;
 export const MAX_SIGNAL_BYTES = 4_000;
 
 /**
+ * The fact `wholeFiles` of `thread.sync`: its text as the store sends it, JSON text inside JSON text, in bytes. Chosen: a
+ * store's first answer takes 258 048 (`replica.js`, `MAX_MESSAGE_BYTES` less `RESERVED_BYTES`), and this leaves 2 048 of
+ * them for the store's three numbers.
+ */
+export const MAX_WHOLE_FILES_BYTES = 256_000;
+
+/**
  * An offer or an answer with as many of its candidates as `MAX_SIGNAL_BYTES` takes. They are left out one after
  * another, the newest of the highest rank first; those that stay keep their order.
  *

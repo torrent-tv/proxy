@@ -1,15 +1,25 @@
 import { open } from "node:fs/promises";
 import { Readable } from "node:stream";
 
-/** Open one pinned completed file; every HTTP response owns a separate read. */
+/**
+ * Open one pinned completed file; every HTTP response owns a separate read.
+ *
+ * @param {{ path: string, length: number }} file
+ * @param {(why?: { isGone: boolean }) => unknown} release - Lets the file go; `isGone` when there was none to open, or
+ *   one of another length.
+ */
 export async function openCompletedInputFile(file, release) {
   let handle;
+  let unusable = null;
   try {
     handle = await open(file.path, "r");
-    if ((await handle.stat()).size !== file.length) throw new Error("Completed file length changed.");
-  } catch {
+    if ((await handle.stat()).size !== file.length) unusable = { isGone: true };
+  } catch (error) {
+    unusable = { isGone: error?.code === "ENOENT" };
+  }
+  if (unusable) {
     await handle?.close();
-    await release();
+    await release(unusable);
     return null;
   }
   let references = 1, released = false, closing = false;

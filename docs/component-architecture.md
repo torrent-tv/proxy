@@ -154,3 +154,14 @@ After every change check that:
    ([meta `research/metadata-enrichment-2026-09-30.md`](https://github.com/torrent-tv/meta/blob/main/research/metadata-enrichment-2026-09-30.md)), has its own route, cache
    and failure, and never travels inside the playback plan: the plan must be
    ready at once, and a missing poster never delays playback.
+9. The files held whole, what they weigh, what the spilled pieces weigh and what the pieces ask of memory have one
+   owner, the torrent thread. It alone writes them, in the store `thread.sync`
+   (`services/torrent/worker/torrent-facts.js`), when `CompletedFiles` or a piece store says that something changed. The
+   main thread reads its replica and has nothing that writes: `wholeFiles` of `services/torrent/worker/client.js` can
+   only look a file up. No answer of the torrent thread, no `file-complete` and no `holdings-changed` is sent before the
+   facts that changed before it: when the store still has a change to send, such a message waits for it, and the
+   messages after it wait behind it (`services/torrent/worker/responder.js`); a fragment does not. A file is on the list
+   only when its size is the length that its manifest or its torrent states; one of another size is removed, and one that neither
+   states goes after its idle period, or first when room is needed. When the main thread cannot open a file, it reads it
+   from the torrent. If there was no file, or one of another length, it says so in `release-whole-file`: the torrent
+   thread looks itself and takes the file off the list. After any other failure the file stays on it.

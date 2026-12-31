@@ -249,7 +249,8 @@ Implementation: `utils/client-log-file.js`, route `routes/api/client-logs/post.j
   there is none.
 - `[contract] dropped type=<type> reason=<reason> path=<path> from=<main-thread|torrent-thread>`: a message between the
   proxy's own threads was refused, and whoever waited for it got an error (`from` is the thread that sent it; the lines
-  with `main-thread` are written by the torrent thread, so they begin with `torrent-worker:`). Only a defect of the proxy writes
+  with `main-thread` are written by the torrent thread, so they begin with `torrent-worker:`). A wrong `thread.sync` or
+  `thread.fragment-done` is the exception: nobody waits for it, and nobody is told. Only a defect of the proxy writes
   one. `reason` is `json`, `type`, `source` or `schema`. At most 20 for each side in the life of the process, without a
   `more=` line.
 - `[contract] dropped more=<n> from=<session|server>`: at the end of a connection that had more than 20
@@ -259,6 +260,26 @@ Implementation: `utils/client-log-file.js`, route `routes/api/client-logs/post.j
 - `[sync] first store=<id> type=server.sync ms=<n> messages=<n> bytes=<n> rows=<n>`: the proxy has caught up with a
   server's store, which is the end of the wait for the server's facts after a connection. The server writes the same
   line with `type=proxy.sync` for the proxy's.
+- `[sync] first store=<id> type=thread.sync ms=<n> messages=<n> bytes=<n> rows=0`: once after the start of the process, the
+  main thread has the facts of the torrent thread: the whole files, their weight, the weight of the spilled pieces and
+  the pieces' claim on memory.
+- `torrent-worker: [sync] sent type=thread.sync messages=<n> bytes=<n>`: how often these facts changed. Written each
+  minute with the report about the piece stores: the messages that the torrent thread sent of them since the report
+  before, and the bytes of their `data` as JSON text. No line when it sent none. The first one has the first
+  synchronization too; after it each message is a change, and all changes of one turn of the thread's loop are one.
+- `[sync] refused type=thread.sync source=/threads/torrent fact=<fact> reason=<reason>`: one of these facts is not of the
+  contract, a defect of the proxy. Until the process ends no file is whole on the main thread and the three numbers are
+  0: films are read from the torrent, and the owner of the disk and memory counts nothing of the pieces and whole files.
+- `torrent-worker: [sync] left out type=thread.sync fact=<fact> reason=<reason>`: the torrent thread did not write such a
+  fact, and the main thread keeps the one before it.
+- `torrent-worker: [torrent] whole files left out files=<n> of=<n>`: the list of whole files is above its 256 000 bytes
+  (`MAX_WHOLE_FILES_BYTES`, `contract/bounds.js`), and those wanted longest ago are not on it. They are still held, and
+  are read through the torrent thread. Not repeated while it says the same.
+- `torrent-worker: whole files: removing <info hash>/<file index>: it has <n> byte(s) of <n>, so it is not whole; the
+  torrent answers for it`: the size of a file on the disk is not the length that its manifest or its torrent states, as
+  after a power cut, or is no longer the recorded one. The film is read from the torrent.
+- `torrent-worker: whole files: <info hash>/<file index> is gone from the disk, and not by this proxy; the torrent
+  answers for it`: the main thread could not open a file of the list, because there was none; it is off the list.
 - `[sync] question failed id=<id8> error=<message>`: computing what this host could serve of a file a server asks
   about failed; the verdict written is null, which the server reads as "cannot say". `id8` is of the question.
 - `[sync] refused type=server.sync source=<source> fact=<fact> reason=<reason>`: the server's store held a fact the

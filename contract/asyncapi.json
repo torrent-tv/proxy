@@ -80,7 +80,8 @@
         "thread.pieces-changed": { "$ref": "#/components/messages/thread.pieces-changed" },
         "thread.source-forgotten": { "$ref": "#/components/messages/thread.source-forgotten" },
         "thread.file-complete": { "$ref": "#/components/messages/thread.file-complete" },
-        "thread.holdings-changed": { "$ref": "#/components/messages/thread.holdings-changed" }
+        "thread.holdings-changed": { "$ref": "#/components/messages/thread.holdings-changed" },
+        "thread.sync": { "$ref": "#/components/messages/thread.sync" }
       }
     },
     "cacheWorker": {
@@ -1049,6 +1050,25 @@
                 "subject": false,
                 "causationid": false,
                 "data": { "$ref": "#/components/schemas/thread.holdings-changed" }
+              }
+            }
+          ]
+        }
+      },
+      "thread.sync": {
+        "name": "courses.webauth.thread.sync",
+        "summary": "What the torrent thread holds. Torrent thread writes, main thread reads.",
+        "contentType": "application/cloudevents+json",
+        "payload": {
+          "allOf": [
+            { "$ref": "#/components/schemas/envelope" },
+            {
+              "type": "object",
+              "required": ["subject"],
+              "properties": {
+                "type": { "const": "courses.webauth.thread.sync" },
+                "causationid": false,
+                "data": { "$ref": "#/components/schemas/sync" }
               }
             }
           ]
@@ -2947,7 +2967,10 @@
         "type": "object",
         "additionalProperties": false,
         "required": ["token"],
-        "properties": { "token": { "$ref": "#/components/schemas/uuid", "description": "The one of the answer that gave the file." } }
+        "properties": {
+          "token": { "$ref": "#/components/schemas/uuid", "description": "The one of the answer that gave the file." },
+          "isGone": { "const": true, "description": "There was no file to open, or one of another length." }
+        }
       },
       "thread.spill-allowance": { "type": "object", "additionalProperties": false, "required": ["bytes"], "properties": { "bytes": { "$ref": "#/components/schemas/whole" } } },
       "thread.memory-allowance": { "type": "object", "additionalProperties": false, "required": ["bytes"], "properties": { "bytes": { "$ref": "#/components/schemas/whole" } } },
@@ -3037,17 +3060,35 @@
       "thread.file-complete": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["sourceKey", "infoHash", "fileIndex", "path", "length", "name"],
-        "properties": {
-          "sourceKey": { "type": "string" },
-          "infoHash": { "type": "string" },
-          "fileIndex": { "$ref": "#/components/schemas/whole" },
-          "path": { "type": "string" },
-          "length": { "$ref": "#/components/schemas/whole" },
-          "name": { "type": "string" }
-        }
+        "required": ["sourceKey", "fileIndex"],
+        "properties": { "sourceKey": { "type": "string" }, "fileIndex": { "$ref": "#/components/schemas/whole" } }
       },
       "thread.holdings-changed": { "type": "object", "additionalProperties": false, "properties": {} },
+      "thread.sync.values": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "wholeFiles": {
+            "type": "object",
+            "description": "The files held whole that can be read from the disk, by `<infoHash>/<fileIndex>`, the hash in lower case. As the store sends it, it has at most the bytes that bounds.js states.",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["path", "length", "name"],
+              "properties": { "path": { "type": "string" }, "length": { "$ref": "#/components/schemas/whole" }, "name": { "type": "string" } }
+            }
+          },
+          "wholeFileBytes": { "$ref": "#/components/schemas/whole", "description": "What all whole files weigh, those that are being removed too." },
+          "spilledBytes": { "$ref": "#/components/schemas/whole", "description": "What the pieces of all piece stores weigh on the disk." },
+          "memoryClaim": {
+            "type": "object",
+            "description": "Bytes of memory that the piece stores hold, and that they ask for.",
+            "additionalProperties": false,
+            "required": ["held", "wanted"],
+            "properties": { "held": { "$ref": "#/components/schemas/whole" }, "wanted": { "$ref": "#/components/schemas/whole" } }
+          }
+        }
+      },
       "thread.result.answers": {
         "type": "object",
         "description": "The `result` of thread.result, by the kind of the question it answers.",
@@ -3246,32 +3287,18 @@
             "type": ["object", "null"],
             "description": "null when the file is not whole.",
             "additionalProperties": false,
-            "required": ["token", "path", "length", "name", "heldBytes"],
+            "required": ["token", "path", "length", "name"],
             "properties": {
               "token": { "$ref": "#/components/schemas/uuid" },
               "path": { "type": "string" },
               "length": { "$ref": "#/components/schemas/whole" },
-              "name": { "type": "string" },
-              "heldBytes": { "$ref": "#/components/schemas/whole", "description": "What the whole files weigh together." }
+              "name": { "type": "string" }
             }
           },
-          "release-whole-file": { "$ref": "#/components/schemas/whole", "description": "What the whole files weigh together." },
-          "spill-allowance": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "description": "What one store of pieces has on disk.",
-              "required": ["bytes"],
-              "properties": { "name": { "type": "string" }, "bytes": { "$ref": "#/components/schemas/whole" } }
-            }
-          },
-          "memory-allowance": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["held", "wanted"],
-            "properties": { "held": { "$ref": "#/components/schemas/whole" }, "wanted": { "$ref": "#/components/schemas/whole" } }
-          },
-          "whole-files-allowance": { "$ref": "#/components/schemas/whole", "description": "What they weigh together after it." },
+          "release-whole-file": { "const": true },
+          "spill-allowance": { "const": true },
+          "memory-allowance": { "const": true },
+          "whole-files-allowance": { "const": true },
           "cpu-profile": { "type": "string", "description": "The profile as JSON text." },
           "destroy-all": { "const": true }
         }

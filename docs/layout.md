@@ -128,7 +128,9 @@ The request and response fields the page relies on:
   `torrent/` the piece store's class. `client.js` is its face on the main thread, and
   `responder.js` the one place of the torrent thread that receives and sends. Every message is an
   event of the contract (`contract/inside.js`), of a kind that `protocol.js` names; one that is not is dropped with one
-  line, and whoever waits for it gets an error. `channel.js` holds the main thread's questions until they are answered. `held-bytes.js` lists which ranges of a
+  line, and whoever waits for it gets an error. `channel.js` holds the main thread's questions until they are answered. `torrent-facts.js` is the
+  one writer of what this thread holds: the files held whole, their weight, the weight of the spilled pieces and the pieces'
+  claim on memory, in a store that `client.js` reads. `held-bytes.js` lists which ranges of a
   file are held whole and reads them without fetching (an answer with nothing
   where a range is not whole). `WebTorrentTailRepeatAdapter` owns access to
   private WebTorrent state and wire request queues, including block arrival

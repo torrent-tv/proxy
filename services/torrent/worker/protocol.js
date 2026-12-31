@@ -45,6 +45,13 @@ export const MAIN_THREAD = "/threads/main";
 export const TORRENT_THREAD = "/threads/torrent";
 
 /**
+ * What the torrent thread holds, in a store that it writes and the main thread
+ * reads (`torrent-facts.js`). Both threads send it, for a store is synchronized
+ * by questions and answers of its own, and `subject` names the store.
+ */
+export const FACTS = "thread.sync";
+
+/**
  * Commands sent main thread → worker: the `type` of the event, without the prefix.
  *
  * @readonly
@@ -166,11 +173,9 @@ export const Event = {
   SOURCE_FORGOTTEN: "thread.source-forgotten",
 
   /**
-   * A file has been downloaded whole and written out as a file.
-   *
-   * The main thread serves it from disk after this, without asking this thread
-   * for anything: an ordinary read of an ordinary file, with no piece store
-   * between them and nothing that can refuse it for want of memory.
+   * A file has been downloaded whole and written out as a file. It is among
+   * the whole files of `FACTS` when this arrives; what is told here is that
+   * whoever waited for bytes of it can read on.
    */
   FILE_COMPLETE: "thread.file-complete",
   /**

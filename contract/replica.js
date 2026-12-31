@@ -47,6 +47,8 @@ const STAMP = "0".repeat(16);
 const ANSWER = 0;
 /** The library's number of the question for the hashes; those for what differs are its numbers from 4 on. */
 const HASHES_QUESTION = 1;
+/** What a save sends, by the library's number: the hashes when it begins to save by itself, and then each change. */
+const SAVES = new Set([2, 3]);
 const FIRST_DIFF_QUESTION = 4;
 /**
  * The questions about one store that a page's synchronizer can have without an answer at once. It compares its replica
@@ -228,15 +230,18 @@ function refusedChange(type, [tables, values], store, onEmpty) {
 /**
  * The library's synchronizer between a store and one connection.
  *
- * @returns {{ synchronizer: object, receive: (data: unknown[]) => void, close: () => void }}
+ * @returns {{ synchronizer: object, receive: (data: unknown[]) => void, unsent: () => Promise<unknown> | null, close: () => void }}
  */
 function bind(store, type, subject, connection, onError) {
+  /** Saves that have been sent. */
+  let sent = 0;
   let take;
   let failPending;
   const synchronizer = createCustomSynchronizer(
     store,
     (_to, requestId, message, body) => {
       if (ANSWER_FORMS.has(message)) noteQuestion(connection, requestId, message);
+      if (SAVES.has(message)) sent += 1;
       connection.send({ type, subject, data: [requestId, message, body] });
     },
     (receive, onFailure) => {
@@ -252,6 +257,9 @@ function bind(store, type, subject, connection, onError) {
   return {
     synchronizer,
     receive: ([requestId, message, body]) => take(OTHER_SIDE, requestId, message, body),
+    // The library runs one save after another, so the second change of a turn of the event loop waits for the first one's
+    // promises. What is given to its queue now runs when they are through, also when one of them failed.
+    unsent: () => (synchronizer.getStats().saves > sent ? synchronizer.schedule(() => {}) : null),
     close() {
       // Questions without an answer hold a timer and keep `destroy` waiting.
       failPending(new Error("the connection ended"));
@@ -323,6 +331,15 @@ export function createWriter({ type, log, now }) {
     },
     together(write) {
       store.transaction(() => { write(); });
+    },
+    /**
+     * Whether a change that was written has still to be sent, for who has a message that must not come before it.
+     *
+     * @returns {Promise<unknown> | null} Null when all have been sent; else it ends when they have, or have failed.
+     */
+    unsent() {
+      const waits = [...bindings.values()].map((binding) => binding.unsent()).filter(Boolean);
+      return waits.length > 0 ? Promise.all(waits) : null;
     },
     attach(connection) {
       if (bindings.has(connection)) return;

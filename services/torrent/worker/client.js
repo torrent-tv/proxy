@@ -19,14 +19,18 @@ import { open } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { createDropLog } from "../../../contract/envelope.js";
 import { readObject, writeObject } from "../../../contract/inside.js";
+import { createReader } from "../../../contract/replica.js";
 import { logger, writeAlreadyDecided } from "../../../utils/logger.js";
 import { createCaller, createReceiveStream, refusalError, workerReplyError } from "./channel.js";
-import { Command, Event, MAIN_THREAD, TORRENT_THREAD } from "./protocol.js";
+import { Command, Event, FACTS, MAIN_THREAD, TORRENT_THREAD } from "./protocol.js";
 import { openCompletedInputFile } from "./completed-input-file.js";
 
 const WORKER_URL = new URL("./worker.js", import.meta.url);
-/** What the torrent thread says: every event but the one that this thread says. */
-const RECEIVED = Object.freeze(Object.values(Event).filter((type) => type !== Event.FRAGMENT_DONE));
+/** What the torrent thread says: every event but the one that this thread says, and its facts. */
+const RECEIVED = Object.freeze([...Object.values(Event).filter((type) => type !== Event.FRAGMENT_DONE), FACTS]);
+/** Before the first facts, and after facts that were refused. */
+const NO_FILES = Object.freeze({});
+const NO_CLAIM = Object.freeze({ held: 0, wanted: 0 });
 const makeWorker = (filename, options) => new Worker(filename, options);
 /**
  * How long a shutdown waits for the thread to end by itself before forcing it.
@@ -99,18 +103,63 @@ export class TorrentWorkerClient {
    */
   #reads = new Map();
 
+  /** The end of the torrent thread's store that is here: what this thread asks of it goes to the other. */
+  #factsConnection = Object.freeze({
+    send: ({ type, subject, data }) => {
+      if (!this.#caller.closedReason) this.#worker.postMessage(writeObject(type, MAIN_THREAD, data, { subject }));
+    },
+    close() {}
+  });
   /**
-   * Files downloaded whole, by `${infoHash}/${fileIndex}`.
+   * What the torrent thread holds (`torrent-facts.js`). It alone writes it.
    *
-   * Held on THIS thread because it is this thread that serves them: a file that
-   * is whole is read with an ordinary file read, and asking the torrent thread
-   * for anything about it would put back the very hop this removes. The torrent
-   * thread writes the files and says so; this is what it says.
-   *
-   * @type {Map<string, { path: string, length: number, name: string }>}
+   * The list of files is taken out of the replica when it changes and not when it is read: the store keeps it as JSON
+   * text, and a response asks for a file between any two fragments.
    */
-  wholeFiles = new Map();
+  #facts = createReader({
+    type: FACTS,
+    log: (line) => logger.info(line),
+    onChange: (facts) => {
+      if (facts.includes("wholeFiles")) this.#listedFiles = this.#fact("wholeFiles") ?? NO_FILES;
+    },
+    onRefused: () => { this.#listedFiles = NO_FILES; }
+  });
+  #listedFiles = NO_FILES;
+
+  /**
+   * Files downloaded whole that can be read from the disk, by `${infoHash}/${fileIndex}`.
+   *
+   * On THIS thread because it is this thread that serves them: a file that is
+   * whole is read with an ordinary file read, and asking the torrent thread for
+   * anything about it would put back the very hop this removes. The list is the
+   * torrent thread's; here it can only be looked up.
+   *
+   * @type {{ get: (key: string) => { path: string, length: number, name: string } | undefined }}
+   */
+  wholeFiles = Object.freeze({
+    get: (key) => (Object.hasOwn(this.#listedFiles, key) ? this.#listedFiles[key] : undefined)
+  });
   #wholeInputPins = new Map();
+
+  /** One of the torrent thread's facts; undefined before the first of them. */
+  #fact(name) {
+    return this.#facts.replica?.getValue(name);
+  }
+
+  /** What the whole files weigh together. */
+  get wholeFileBytes() {
+    return this.#fact("wholeFileBytes") ?? 0;
+  }
+
+  /** What the spilled pieces of the torrent thread weigh on disk. */
+  get spilledBytes() {
+    return this.#fact("spilledBytes") ?? 0;
+  }
+
+  /** What the pieces of the torrent thread hold of memory, and what they ask for. */
+  get memoryClaim() {
+    return this.#fact("memoryClaim") ?? NO_CLAIM;
+  }
 
   get wholeFileRequiredBytes() {
     const files = new Map();
@@ -122,14 +171,11 @@ export class TorrentWorkerClient {
   async acquireWholeFile({ sourceKey, fileIndex }) {
     if (!this.#wholeFileOf(sourceKey, fileIndex)) return null;
     const file = await this.#caller.call(Command.ACQUIRE_WHOLE_FILE, { sourceKey, fileIndex });
-    if (!file) {
-      this.wholeFiles.delete(`${String(sourceKey).slice("torrent:".length).toLowerCase()}/${fileIndex}`);
-      return null;
-    }
+    if (!file) return null;
     this.#wholeInputPins.set(file.token, { sourceKey, fileIndex, length: file.length });
-    this.wholeFileBytes = file.heldBytes;
-    return openCompletedInputFile(file, async () => {
-      try { this.wholeFileBytes = await this.#caller.call(Command.RELEASE_WHOLE_FILE, { token: file.token }); }
+    return openCompletedInputFile(file, async ({ isGone = false } = {}) => {
+      // Something else than the proxy removed or changed it: the owner of the list looks, and takes it off.
+      try { await this.#caller.call(Command.RELEASE_WHOLE_FILE, { token: file.token, ...(isGone ? { isGone } : {}) }); }
       finally { this.#wholeInputPins.delete(file.token); }
     });
   }
@@ -160,6 +206,7 @@ export class TorrentWorkerClient {
     this.#onSourceForgotten = onSourceForgotten ?? (() => undefined);
     this.#onHoldingsChanged = onHoldingsChanged ?? (() => undefined);
     this.#onWaitTrace = onWaitTrace ?? (() => undefined);
+    this.#facts.connected(this.#factsConnection);
 
     this.#worker.on("message", (message) => {
       if (!this.#caller.closedReason) this.#receive(message);
@@ -233,9 +280,7 @@ export class TorrentWorkerClient {
         this.#onWaitTrace(data);
         break;
       case Event.FILE_COMPLETE:
-        // Recorded here so the stream route can answer from the file without
-        // going near the torrent thread at all.
-        this.wholeFiles.set(`${data.infoHash}/${data.fileIndex}`, { path: data.path, length: data.length, name: data.name });
+        // The file is on the list by now, so whoever waited for its bytes reads them from the disk.
         this.#onPiecesArrived({ sourceKey: data.sourceKey, fileIndexes: [data.fileIndex], reason: "file-complete" });
         break;
       case Event.SOURCE_FORGOTTEN:
@@ -248,6 +293,9 @@ export class TorrentWorkerClient {
         // ANNOUNCED by the thread that owns the swarm, acted on here: the
         // subtitle walk is this thread's and needs to know a piece arrived.
         this.#onPiecesArrived(data);
+        break;
+      case FACTS:
+        this.#facts.receive(this.#factsConnection, read.event);
         break;
       default:
         break;
@@ -360,6 +408,7 @@ export class TorrentWorkerClient {
    */
   #failEverythingOutstanding(reason) {
     this.#caller.close(reason);
+    this.#facts.disconnected(this.#factsConnection);
     for (const [, read] of this.#reads) {
       read.fail(reason);
     }
@@ -425,18 +474,8 @@ export class TorrentWorkerClient {
   async readHeld({ sourceKey, fileIndex, start, end }) {
     const whole = this.#wholeFileOf(sourceKey, fileIndex);
     if (whole) {
-      try {
-        return await readWholeFile(whole, start, end);
-      } catch (error) {
-        // The file is gone — removed for space, as the stream route also finds.
-        // Forgotten here too, so the torrent answers from now on.
-        const key = `${String(sourceKey).slice("torrent:".length).toLowerCase()}/${fileIndex}`;
-        if (this.wholeFiles.get(key) === whole) {
-          this.wholeFiles.delete(key);
-        }
-        logger.info(`whole files: "${whole.name}" could not be read (${error?.code ?? error?.message ?? error}); the torrent answers for it now`);
-        return null;
-      }
+      const bytes = await this.#fromWholeFile(whole, () => readWholeFile(whole, start, end));
+      if (bytes) return bytes;
     }
     const answer = await this.#caller.call(Command.READ_HELD, { sourceKey, fileIndex, start, end });
     const bytes = answer?.bytes;
@@ -445,17 +484,32 @@ export class TorrentWorkerClient {
     return bytes ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength) : null;
   }
 
+  /**
+   * What a file of the list gives, or null with a line. The file can be gone or cut short: its removal is on its way
+   * here, or something else than the proxy did it.
+   *
+   * @template T
+   * @param {{ name: string }} whole
+   * @param {() => Promise<T | null>} read
+   * @returns {Promise<T | null>}
+   */
+  async #fromWholeFile(whole, read) {
+    let why = "it does not have these bytes";
+    try {
+      const bytes = await read();
+      if (bytes) return bytes;
+    } catch (error) {
+      why = String(error?.code ?? error?.message ?? error);
+    }
+    logger.info(`whole files: "${whole.name}" could not be read (${why}); the torrent answers for it`);
+    return null;
+  }
+
   async readHeldRanges({ sourceKey, fileIndex, ranges, maxBytes }) {
     const whole = this.#wholeFileOf(sourceKey, fileIndex);
     if (whole) {
-      try {
-        return await readWholeFileRanges(whole, ranges, maxBytes);
-      } catch (error) {
-        const key = `${String(sourceKey).slice("torrent:".length).toLowerCase()}/${fileIndex}`;
-        if (this.wholeFiles.get(key) === whole) this.wholeFiles.delete(key);
-        logger.info(`whole-file input ${sourceKey}:${fileIndex} is unavailable: ${error?.code ?? error?.message ?? error}`);
-        return null;
-      }
+      const buffers = await this.#fromWholeFile(whole, () => readWholeFileRanges(whole, ranges, maxBytes));
+      if (buffers) return buffers;
     }
     const answer = await this.#caller.call(Command.READ_HELD_RANGES, { sourceKey, fileIndex, ranges, maxBytes });
     return answer?.buffers ? answer.buffers.map(bytes => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)) : null;
@@ -476,7 +530,7 @@ export class TorrentWorkerClient {
    * @returns {{ path: string, length: number, name: string } | null}
    */
   #wholeFileOf(sourceKey, fileIndex) {
-    if (this.wholeFiles.size === 0 || !String(sourceKey).startsWith("torrent:")) {
+    if (!String(sourceKey).startsWith("torrent:")) {
       return null;
     }
     const infoHash = String(sourceKey).slice("torrent:".length).toLowerCase();
@@ -751,14 +805,6 @@ export class TorrentWorkerClient {
    * @returns {Promise<void>}
    */
   /**
-   * What the spilled pieces weigh, as of the last revision. Zero until one has
-   * happened, which is what "we have not asked yet" means.
-   *
-   * @type {number}
-   */
-  spilledBytes = 0;
-
-  /**
    * Tell the piece stores on the torrent thread their share of MEMORY.
    *
    * The same owner divides memory and disk, because the two trade: pieces that
@@ -766,19 +812,15 @@ export class TorrentWorkerClient {
    * decides how much disk they need there.
    *
    * @param {number} bytes
-   * @returns {Promise<{ held: number, wanted: number }>}
+   * @returns {Promise<{ held: number, wanted: number }>} What they hold and ask for after it.
    */
   async allowMemoryBytes(bytes) {
     try {
-      const claim = await this.#caller.call(Command.MEMORY_ALLOWANCE, { bytes });
-      this.memoryClaim = {
-        held: Number(claim?.held) || 0,
-        wanted: Number(claim?.wanted) || 0
-      };
+      await this.#caller.call(Command.MEMORY_ALLOWANCE, { bytes });
     } catch {
       // The thread is gone or busy; the next revision says it again.
     }
-    return this.memoryClaim ?? { held: 0, wanted: 0 };
+    return this.memoryClaim;
   }
 
   /**
@@ -792,11 +834,11 @@ export class TorrentWorkerClient {
    */
   async allowWholeFileBytes(bytes) {
     try {
-      this.wholeFileBytes = Number(await this.#caller.call(Command.WHOLE_FILES_ALLOWANCE, { bytes })) || 0;
+      await this.#caller.call(Command.WHOLE_FILES_ALLOWANCE, { bytes });
     } catch {
       // The thread is gone or busy; the next revision says it again.
     }
-    return this.wholeFileBytes ?? 0;
+    return this.wholeFileBytes;
   }
 
   /**
@@ -818,16 +860,11 @@ export class TorrentWorkerClient {
    * minute away.
    *
    * @param {number} bytes
-   * @returns {Promise<void>}
+   * @returns {Promise<number>} What they weigh after it.
    */
   async allowSpillBytes(bytes) {
     try {
-      const revised = await this.#caller.call(Command.SPILL_ALLOWANCE, { bytes });
-      // The reply says what those stores actually hold, which is what the owner
-      // of the disk needs for the next division. One exchange, both directions.
-      this.spilledBytes = Array.isArray(revised)
-        ? revised.reduce((sum, store) => sum + (Number(store?.bytes) || 0), 0)
-        : this.spilledBytes;
+      await this.#caller.call(Command.SPILL_ALLOWANCE, { bytes });
     } catch {
       // The thread is gone or busy; the next revision says it again.
     }

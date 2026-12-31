@@ -323,20 +323,49 @@ test("an announced file removed before opening falls back to the torrent before 
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "stream-removed-"));
   try {
     const { req, reply, sent, opened, deps } = harness({ method: "GET", range: "bytes=2-6" });
-    deps.torrentPool.wholeFiles = new Map([
-      ["abc/0", { path: path.join(root, "missing"), length: 10, name: "gone.mkv" }]
-    ]);
-    deps.torrentPool.acquireWholeFile = async () => null;
+    // The list is the torrent thread's: the route can look a file up and nothing else.
+    const gone = { path: path.join(root, "missing"), length: 10, name: "gone.mkv" };
+    deps.torrentPool.wholeFiles = Object.freeze({ get: (key) => (key === "abc/0" ? gone : undefined) });
+    let acquired = 0;
+    deps.torrentPool.acquireWholeFile = async () => { acquired += 1; return null; };
     deps.sourceRegistry = { get: () => ({ sourceType: "magnet", source: "magnet:?xt=urn:btih:abc" }) };
     req.query = { sourceKey: "torrent:abc", fileIndex: "0" };
     await handleStreamGet(req, reply, deps);
+    assert.equal(acquired, 1, "the list was not asked");
     assert.deepEqual(opened, ["2-6"]);
-    assert.equal(deps.torrentPool.wholeFiles.size, 0);
     assert.equal(sent.headers["content-range"], "bytes 2-6/5869669065");
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test("HEAD of an announced file that has just gone is answered from the torrent", async () => {
+  const { reply, req, sent, opened, deps } = harness({ method: "HEAD" });
+  const gone = { path: path.join(os.tmpdir(), "stream-head-gone", "missing"), length: 10, name: "gone.mkv" };
+  let looked = 0;
+  deps.torrentPool.wholeFiles = Object.freeze({ get: () => { looked += 1; return gone; } });
+  deps.sourceRegistry = { get: () => ({ sourceType: "magnet", source: "magnet:?xt=urn:btih:abc" }) };
+  req.query = { sourceKey: "torrent:abc", fileIndex: "0" };
+  await handleStreamGet(req, reply, deps);
+  assert.ok(looked > 0, "the list was not asked");
+  assert.deepEqual([sent.code, sent.headers["content-length"], opened], [200, "5869669065", []]);
+});
+
+for (const [what, lease] of [["a lease that fails", () => { throw new Error("Torrent worker ended unexpectedly."); }], ["a file of another length", (released) => ({ length: 9, release: async () => { released.push(1); } })]]) {
+  test(`GET of an announced file with ${what} is answered from the torrent`, async () => {
+    const { reply, req, sent, opened, deps } = harness({ method: "GET", range: "bytes=2-6" });
+    const looked = [];
+    const released = [];
+    deps.torrentPool.wholeFiles = Object.freeze({ get: (key) => { looked.push(key); return { path: "/nowhere", length: 10, name: "film.mkv" }; } });
+    deps.torrentPool.acquireWholeFile = async () => lease(released);
+    deps.sourceRegistry = { get: () => ({ sourceType: "magnet", source: "magnet:?xt=urn:btih:abc" }) };
+    req.query = { sourceKey: "torrent:ABC", fileIndex: "0" };
+    await handleStreamGet(req, reply, deps);
+    assert.deepEqual([opened, sent.headers["content-range"]], [["2-6"], "bytes 2-6/5869669065"]);
+    assert.equal(looked[0], "abc/0", "the list has the hash in lower case");
+    assert.equal(released.length, what === "a file of another length" ? 1 : 0, "the lease does not stay");
+  });
+}
 
 test("a file this proxy does not have whole still goes to the torrent", async () => {
   const { req, reply, state, deps } = harness({ method: "GET", range: "bytes=0-99" });

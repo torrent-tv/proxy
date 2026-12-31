@@ -17,7 +17,7 @@ const optional = (record, field, validate) => record[field] === undefined || val
 const base = words("version producer incarnation sequence at event");
 export const DELIVERY_SCOPE_FIELDS = Object.freeze(words("page action revision consumer seekId generation"));
 export const DELIVERY_COORDINATES = Object.freeze(words("change request wire player selection stream track output item sn level part cc chunk buffer trackType attempt"));
-export const DELIVERY_ROW_IDS = Object.freeze(words("B1 B2 B3 B4.alloc B5 B6.v B6.a.p B6.a.i B7.v B7.a B8.v B8.a B9 B10.v B10.a B11 B12.v B12.a C2 R6 P13.v P13.a P12.v P12.a AudioList AudioChange Quality SessionRetry PlaylistRetry Demand HTTP FileRead Rewrite Drain HlsCancel MediaList MasterList AudioClock"));
+export const DELIVERY_ROW_IDS = Object.freeze(words("B1 B2 B3 B4.alloc B5 B6.v B6.a.p B6.a.i B7.v B7.a B8.v B8.a B9 B10.v B10.a B11 B12.v B12.a C2 R6 P13.v P13.a P12.v P12.a AudioList AudioChange Quality PlaylistRetry Demand HTTP FileRead Rewrite Drain HlsCancel MediaList MasterList AudioClock"));
 const scopeValid = value => object(value) && only(value, DELIVERY_SCOPE_FIELDS) && id(value.page) && id(value.action) &&
   ordinal(value.revision) && id(value.consumer) && (value.seekId === null || id(value.seekId)) && locator(value.generation);
 export const hasDeliveryScope = scopeValid;
@@ -56,7 +56,7 @@ register("browser", "R6", "long-task");
 register("browser", "AudioList", "inventory");
 register("browser", "AudioChange", "soundtrack");
 register("browser", "Quality", "picture-quality");
-register("browser", "SessionRetry PlaylistRetry HlsCancel", "retry-timer retry-dispatch loader-cancel loader-refusal");
+register("browser", "PlaylistRetry HlsCancel", "retry-timer retry-dispatch loader-cancel loader-refusal");
 register("browser proxy", "Demand", "demand-snapshot demand-release");
 register("proxy", "P13.v P13.a", "init-lookup init-file init-derived init-retained");
 register("proxy", "P12.v P12.a", "fragment-route fragment-held fragment-ready file-released");

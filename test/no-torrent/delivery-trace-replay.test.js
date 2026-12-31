@@ -11,7 +11,7 @@ import * as contract from "../../contract/envelope.js";
 
 const ROWS = ["B1", "B2", "B3", "B4.alloc", "B5", "B6.v", "B6.a.p", "B6.a.i", "B7.v", "B7.a", "B8.v", "B8.a",
   "B9", "B10.v", "B10.a", "B11", "B12.v", "B12.a", "C2", "R6", "P13.v", "P13.a", "P12.v", "P12.a", "AudioList",
-  "AudioChange", "Quality", "SessionRetry", "PlaylistRetry", "Demand", "HTTP", "FileRead", "Rewrite", "Drain", "HlsCancel",
+  "AudioChange", "Quality", "PlaylistRetry", "Demand", "HTTP", "FileRead", "Rewrite", "Drain", "HlsCancel",
   "MediaList", "MasterList", "AudioClock"];
 const common = { page: "page-replay", action: "open", revision: 1, consumer: "viewer-a", seekId: "seek-a", generation: 0 };
 const bPath = { association: "browser-association", lane: "browser-media" };
@@ -3084,3 +3084,12 @@ test("an ordinary receipt cannot borrow a conflicting proof-only admitted counte
     assert.ok(peer(first), "the non-conflicting admission certifies the exact receipt");
     bounded(first, dispatch.sequence, "neither the proof-only counter nor any later send reaches the early cut");
   });
+
+test("a trace that names the row SessionRetry is refused as one that names an unknown row", () => {
+  const t = tape();
+  const retry = row => t.be(10, row, "retry-a", "retry-timer", "begin");
+  for (const row of ["PlaylistRetry", "HlsCancel"]) assert.equal(contract.validateActualTrace(retry(row)), null, row);
+  const unknown = contract.validateActualTrace(retry("NoSuchRow"));
+  assert.notEqual(unknown, null);
+  assert.deepEqual(contract.validateActualTrace(retry("SessionRetry")), unknown);
+});

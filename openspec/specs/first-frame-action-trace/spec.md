@@ -501,3 +501,15 @@ evidence SHALL NOT inflate work. Replay SHALL NOT invent opaque future work.
 - **THEN** the attachment SHALL witness the new logical selection on that physical buffer even when the earlier logical selection differs
 - **AND** the new selection SHALL require its own exact transfer, parse, append and range evidence; the prior selection's bytes or media range SHALL NOT become credit for the new selection
 - **AND** cross-scope native attachments, retained pages and muxed logical membership SHALL preserve their strict logical selection requirements.
+
+### Requirement: The delivery trace has no row for a retry of a session
+
+The rows of the delivery trace SHALL NOT include `SessionRetry`. A record that names it SHALL be refused as a record that names an unknown row. `PlaylistRetry` and `HlsCancel` SHALL be accepted as before.
+
+#### Scenario: The removed row (AC 6)
+- **WHEN** a `delivery-edge` record names the row `SessionRetry`
+- **THEN** it is refused with the reason of an unknown row
+
+#### Scenario: A reconstructed cut (AC 6)
+- **WHEN** a delivery cut is reconstructed
+- **THEN** its rows do not include `SessionRetry`

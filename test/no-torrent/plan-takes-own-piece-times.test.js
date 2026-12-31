@@ -168,10 +168,18 @@ const DECISIONS = [
     runs: [{ head: 1, speedX: 4, ageSec: 0.5, from: 0, to: 2, fixedEnd: true }],
     maxRuns: 3, speedX: 1, firstByteWaitSec: 5, killCostSec: 0,
     refetchSecPerFilmSecond: 0.25, secondCosts: 2, road: Infinity }],
+  // The viewer is at #3. The encoder closes #4 to #6 sooner than one started among them would.
   ["a second encoder is not bought where the one on the stretch gets there, its pieces unequal", "start 3..3 | keep 0:4..6", {
     lengths: [10, 1, 1, 1, 10, 1, 10, 10], ready: [0, 2],
-    windows: [[2, 2, 1000], [3, 7, 0]],
-    runs: [{ head: 4, speedX: 0.5, ageSec: 0.5, from: 0, to: 6, fixedEnd: true }],
+    windows: [[3, 7, 0]],
+    runs: [{ head: 4, speedX: 2, ageSec: 22, from: 0, to: 6, fixedEnd: true }],
+    maxRuns: 3, speedX: 1, firstByteWaitSec: 20, killCostSec: 0,
+    refetchSecPerFilmSecond: 1, secondCosts: 2, road: 2 }],
+  // At a quarter of that speed #6 would come 40 s after #5. Played on, the viewer waits 40 s in all; with #4 to #6 left to one, 61 s.
+  ["a stretch is shared where the one on it would be late, its pieces unequal", "move 0:4..5 | start 3..3 | start 6..7", {
+    lengths: [10, 1, 1, 1, 10, 1, 10, 10], ready: [0, 2],
+    windows: [[3, 7, 0]],
+    runs: [{ head: 4, speedX: 0.5, ageSec: 26.5, from: 0, to: 6, fixedEnd: true }],
     maxRuns: 3, speedX: 1, firstByteWaitSec: 20, killCostSec: 0,
     refetchSecPerFilmSecond: 1, secondCosts: 2, road: 2 }],
   ["an encoder standing before made film is stopped for one placed past it", "stop 0:.. | start 1..2", {
@@ -180,9 +188,12 @@ const DECISIONS = [
     runs: [{ head: 0, speedX: 1, ageSec: 2, from: 0 }],
     maxRuns: 3, speedX: 1, firstByteWaitSec: 5, killCostSec: 1,
     refetchSecPerFilmSecond: 0.25, secondCosts: 1, road: Infinity }],
-  ["a moved encoder owes the piece it moves to, and the piece nobody reaches is later than it", "start 4..5 | keep 0:6..-1", {
+  // The viewer is in #6, which is made, and #7 is due in 4 s. Moved to #7 the encoder owes 1 s for its end and 10 s for the piece;
+  // left on #6 it makes 4 s of film again and fetches it again, 1 s each, and then the same piece. #4 is wanted in 1000 s, and a
+  // second encoder would slow #7.
+  ["a moved encoder owes the piece it moves to, less than the made film before it", "move 0:7..9", {
     lengths: [4, 4, 4, 40, 4, 4, 4, 40, 40, 40], ready: [2, 6],
-    windows: [[1, 3, null], [4, 5, 1000], [6, 9, 0]],
+    windows: [[6, 9, 0], [4, 5, 1000], [1, 3, null]],
     runs: [{ head: 6, speedX: 4, ageSec: 0.5, from: 6 }],
     maxRuns: 3, speedX: 128, firstByteWaitSec: 5, killCostSec: 1,
     refetchSecPerFilmSecond: 0.25, secondCosts: 2, road: 0 }],
@@ -210,11 +221,19 @@ const DECISIONS = [
     runs: [],
     maxRuns: 1, speedX: 0.125, firstByteWaitSec: 20, killCostSec: 5,
     refetchSecPerFilmSecond: 0.25, secondCosts: 1, road: Infinity }],
-  ["a second encoder begins no further than the end of the stretch", "move 0:2..2 | start 0..1", {
+  // The one at #1 has made nothing and its first piece is due by now; the viewer at #0 is stopped 2.5 s whatever becomes of
+  // it. Moved to #2 it was thrown away, and #1 came after 5 s instead of at once (torrent-tv/meta#574).
+  ["an encoder about to make the next piece is not taken past it for the end of the stretch", "start 0..0 | keep 0:1..1", {
     lengths: [10, 10, 4], ready: [],
     windows: [[0, 2, 0]],
     runs: [{ head: 1, speedX: 4, ageSec: 2, from: 1, to: 1, fixedEnd: true }],
     maxRuns: 2, speedX: 0, firstByteWaitSec: 1, killCostSec: 1,
+    refetchSecPerFilmSecond: 0, secondCosts: 1, road: 2 }],
+  ["a second encoder begins no further than the end of the stretch", "start 0..0 | start 2..2 | keep 0:1..1", {
+    lengths: [10, 10, 4], ready: [],
+    windows: [[0, 2, 0]],
+    runs: [{ head: 1, speedX: 4, ageSec: 2, from: 1, to: 1, fixedEnd: true }],
+    maxRuns: 3, speedX: 0, firstByteWaitSec: 1, killCostSec: 1,
     refetchSecPerFilmSecond: 0, secondCosts: 1, road: 2 }],
   ["an encoder behind the wanted film is left, the film from it being counted", "keep 0:1..-1", {
     lengths: [1, 20, 1, 1], ready: [],
@@ -222,13 +241,15 @@ const DECISIONS = [
     runs: [{ head: 1, speedX: 0.5, ageSec: 2, from: 0 }],
     maxRuns: 2, speedX: 4, firstByteWaitSec: 1, killCostSec: 0,
     refetchSecPerFilmSecond: 0, secondCosts: 1, road: 0 }],
-  ["which of two encoders stays is decided by the seconds fetched again", "stop 1:.. | move 0:2..2", {
+  // Only #2 is missing. The second encoder is on it and closes it in 0.25 s; the first would be started anew for it, 20 s.
+  ["of two encoders the one on the only missing piece stays", "stop 0:.. | keep 1:2..3", {
     lengths: [10, 2, 1, 2, 1], ready: [0, 1, 3, 4],
     windows: [[0, 2, 20], [3, 4, 60]],
     runs: [{ head: 1, speedX: 4, ageSec: 2, from: 0, to: 2, fixedEnd: true }, { head: 2, speedX: 0.5, ageSec: 0.5, from: 0, to: 3, fixedEnd: true }],
     maxRuns: 1, speedX: 128, firstByteWaitSec: 20, killCostSec: 0,
     refetchSecPerFilmSecond: 1, secondCosts: 1, road: Infinity }],
-  ["of two stretches of equal film the earlier is shared", "start 0..2 | start 6..8", {
+  // #0 to #2 and #4 to #6 are 30 s each. Played on, the viewer waits 285 s in all; with one encoder at #0 and one at #6, 425 s.
+  ["of two stretches of equal film the earlier is shared", "start 0..1 | start 2..2", {
     lengths: [10, 10, 10, 10, 10, 10, 10, 10, 10], ready: [3],
     windows: [[0, 5, 5], [6, 8, 1000]],
     runs: [],
@@ -246,8 +267,16 @@ const DECISIONS = [
     runs: [],
     maxRuns: 2, speedX: 0.57, firstByteWaitSec: 0, killCostSec: 0.4,
     refetchSecPerFilmSecond: 0, secondCosts: 1.5, road: Infinity }],
-  ["never-made counts the film before the last wanted piece by its seconds", "start 0..2 | start 3..3", {
+  // #3 is due after 5 s and the 41 s of film before it. The input ends at #2, 20.4 s from now, and one started then has #3 in time.
+  ["the piece past an input's end is due after the seconds of the film before it", "start 0..3", {
     lengths: [20, 20, 1, 20], ready: [],
+    windows: [[0, 3, 5]],
+    runs: [],
+    maxRuns: 2, speedX: 128, firstByteWaitSec: 20, killCostSec: 1,
+    refetchSecPerFilmSecond: 0, secondCosts: 2, road: 2 }],
+  // The same with 3 s before it: #3 is due in 8 s, and one started when the input ends has it after 40 s.
+  ["the piece past an input's end gets its own encoder where the film before it is short", "start 0..2 | start 3..3", {
+    lengths: [1, 1, 1, 20], ready: [],
     windows: [[0, 3, 5]],
     runs: [],
     maxRuns: 2, speedX: 128, firstByteWaitSec: 20, killCostSec: 1,

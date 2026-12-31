@@ -1664,9 +1664,21 @@ export class EncodeRuns {
         noteCopyBoundary(admittedInput, safeIndex);
       }
       const nextIndex = startIndex + 1;
-      const canAppend = index => this.isLive(session) && run.isAlive &&
+      // Its input goes on past `to`, which follows what is appended, up to the end
+      // it was ordered or to the next piece another live run holds. Read here by
+      // what appends and by the plan, and worked out at each reading: kept from the
+      // start, it still named the ordered end when an encoder had begun on this
+      // road, and that one was stopped as covered with nothing made
+      // (torrent-tv/meta#574).
+      const orderedEnd = ordered?.to ?? startIndex;
+      run.fixedEnd = false;
+      Object.defineProperty(run, "orderedTo", { get: () => {
+        const next = run.to + 1;
+        return Math.min(orderedEnd, ...this.liveRunsOf(session).filter(other => other !== run && other.to >= next)
+          .map(other => Math.max(other.from, next) - 1));
+      } });
+      const canAppend = index => index <= run.orderedTo && this.isLive(session) && run.isAlive &&
         this.#host.encodeOrchestrator.wantedSegmentsOn(session.outputKey).some(window => index >= window.from && index <= window.to) &&
-        !this.liveRunsOf(session).some(other => other !== run && index >= other.from && index <= other.to) &&
         !this.#host.producedNumbers(session).includes(index);
       // Only an input already prepared is appended, and the one after it is
       // begun at once (`next-packet-input.js`). The inputs it holds, the one
@@ -1675,7 +1687,7 @@ export class EncodeRuns {
       const held = new Map();
       run.heldInputs = () => [...held].map(([input, piece]) => ({ piece, hold: input.hold ?? null }));
       const following = nextPacketInputs({ take: index => heldBy(held, this.#host.encodeInputs.take(session, index, index), index),
-        canAppend, first: nextIndex, last: ordered?.to ?? startIndex });
+        canAppend, first: nextIndex, last: orderedEnd });
       // THE OPEN OF A SOUND NO SAMPLE HAS is measured on this input, beside
       // the run: the host's audio readings write it to one measurement when
       // the codec has no reading, and let go of it at once otherwise. Each of

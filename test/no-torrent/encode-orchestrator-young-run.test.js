@@ -226,30 +226,36 @@ test("the plan line prints road end for a start whose road is unbounded", () => 
   assert.ok(said.some((line) => line.includes("start #154..#876 road end")), said.join("\n"));
 });
 
-test("only a start and a move carry a road in the plan line", { timeout: 20_000 }, () => {
-  // The road is not wired, so the plan stops and moves young runs: a line
-  // holding a stop, a keep and a move.
-  const { lines, runs, plan } = orchestratorOver({ withRoad: false });
-  for (let planned = 0; planned < 12 && !runs.some((run) => run.stops.length > 0); planned += 1) plan();
-  const said = lines.filter((line) => line.startsWith(`encode-plan on ${PICTURE}: `) && /\b(stop|move)\b/.test(line));
-  assert.ok(said.length > 0, "the fixture must say a stop or a move");
-  for (const line of said) {
-    assert.doesNotMatch(line, /(?:stop|keep) #\S+ road/, line);
-    assert.match(line, /(?:start|move) #\d+\.\.#\d+ road (?:#\d+|end)/, line);
-  }
+/** What viewers standing at each of these numbers want: one encoder each, none of them on another's way. */
+const waitedAt = (...numbers) => numbers.map((from) =>
+  ({ from, to: from + 10, priority: 100, withinSeconds: 0, urgent: true, behind: false }));
+
+test("only a start and a move carry a road in the plan line", () => {
+  // Three viewers get an encoder each, two of them lose theirs with the limit, and the last one's moves with its viewer.
+  const { made, lines, state, plan } = orchestratorOver({ windows: waitedAt(20, 120, 220), withRoad: false });
+  plan();
+  state.maxRuns = 1;
+  plan();
+  made.notePriorityMap(PICTURE, waitedAt(800));
+  plan();
+  const said = lines.filter((line) => line.startsWith(`encode-plan on ${PICTURE}: `)).join("\n");
+  for (const action of ["start", "stop", "keep", "move"]) assert.match(said, new RegExp(`\\b${action} #`), `the fixture must say a ${action}`);
+  assert.doesNotMatch(said, /(?:stop|keep) #\S+ road/);
+  assert.equal(said.match(/(?:start|move) #/g).length, said.match(/(?:start|move) #\d+\.\.#\d+ road (?:#\d+|end)/g)?.length, said);
 });
 
-test("a run the plan stopped with every input unchanged says so", { timeout: 20_000 }, () => {
-  // The road is not wired here, so the plan still prices a start as reaching
-  // the film's end and stops young runs: the stop is the fault, and what is
-  // checked is that its reason names the unchanged inputs.
-  const { runs, plan } = orchestratorOver({ withRoad: false });
-  for (let planned = 0; planned < 12 && !runs.some((run) => run.stops.length > 0); planned += 1) plan();
-  const stopped = runs.filter((run) => run.stops.length > 0);
-  assert.ok(stopped.length > 0, "the fixture must stop a run");
-  for (const run of stopped) {
-    assert.match(run.stops[0], /; it wrote nothing in \d+ms, and the plan's inputs since it started are unchanged$/);
-  }
+test("a run the plan stopped with every input unchanged says so", () => {
+  // One encoder is allowed, and one adopted from elsewhere has the piece sooner: the plan keeps that one.
+  const { made, runs, plan } = orchestratorOver({ windows: waitedAt(20), maxRuns: 1 });
+  plan();
+  assert.equal(runs.length, 1, "the fixture must start one run");
+  const adopted = new FakeRun({ address: PICTURE, from: 18, startedAt: START_MS - 60_000, writesAfterMs: 1e9,
+    onEnded: (ended) => made.noteEnded(ended) });
+  Object.assign(adopted, { to: SEGMENT_COUNT - 1, head: 20, speedX: SPEED_X });
+  made.adopt(PICTURE, adopted);
+  plan();
+  assert.equal(runs[0].stops.length, 1, "the plan must stop it");
+  assert.match(runs[0].stops[0], /; it wrote nothing in \d+ms, and the plan's inputs since it started are unchanged$/);
 });
 
 test("a run the plan did not start says so when it is stopped", () => {
@@ -290,8 +296,9 @@ test("a run stopped after the ready set changed names it", { timeout: 20_000 }, 
 });
 
 test("a run stopped after the machine afforded fewer encoders names it", { timeout: 20_000 }, () => {
-  const { runs, state, plan } = orchestratorOver();
-  while (runs.length < 3) plan();
+  const { runs, state, plan } = orchestratorOver({ windows: waitedAt(20, 120, 220) });
+  plan();
+  assert.equal(runs.length, 3, "the fixture must start three runs");
   state.maxRuns = 1;
   plan();
   const stopped = runs.filter((run) => run.stops.length > 0);

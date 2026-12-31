@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.121.3
+
+### Patch Changes
+
+- An MP4 file cut short in the middle of its index is now reported as damaged, and the player no longer offers to try it again.
+
 ## 2.121.2
 
 ### Patch Changes

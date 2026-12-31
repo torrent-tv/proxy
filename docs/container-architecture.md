@@ -217,6 +217,10 @@ machine budget. Concurrent retained declaration reads share one owned buffer.
 Temporary presentation-time sorting reserves its allocation and releases it
 when the calculation ends. Retiring a source disposes all registered owners.
 
+The readers of an MP4's `moov` take its numbers through one view of its bytes
+(`mp4-movie-bytes.js`), which refuses a number past the last byte held with the
+reader's own statement: a `moov` cut short is a damaged file, not an unexpected error.
+
 An MP4 states its samples in runs, and they are kept and read as runs: a stated
 count costs neither work nor memory. `mp4-sample-table.js` is the one reader of the
 sample table. It checks each count against the entries held, the other tables and the

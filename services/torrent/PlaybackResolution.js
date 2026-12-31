@@ -634,8 +634,8 @@ export class PlaybackResolution {
           if (found.kind === "needs-ranges" || found.kind === "needs-memory") waiting.add(zone.outputKey);
           continue;
         }
-        // Memory refused, or packets that could not be read for no reason of the file: the output's other segments
-        // would be answered the same.
+        // Memory refused, or a packet read that ended in an error no reader stated of the file (`isUnexpected`): the
+        // output's other segments would be answered the same.
         if (found.kind === "needs-memory" || (found.step === "packets" && found.answer?.isUnexpected)) waiting.add(zone.outputKey);
         resolution.outcome = found.step === "packets" ? `source-packets-${found.kind}` : `segment-input-${found.kind}`;
       } catch (error) {

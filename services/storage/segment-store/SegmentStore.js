@@ -157,6 +157,18 @@ export class SegmentStore {
 
   /** Output key → what its directory holds. @type {Map<string, HeldContents>} */
   #held = new Map();
+
+  /**
+   * Output key → what was read of each piece's bytes, by number. A reading
+   * belongs to the bytes it was made of: it names the file's stamp (inode,
+   * size, modification and change times) and answers only while the piece held
+   * under that number has the same one. So nothing has to discard it when a
+   * directory is read again, and only the piece's own leaving removes it.
+   * `ranges` is undefined where the bytes gave none; `headed` says whether the
+   * output's header was there to read them with.
+   *
+   * @type {Map<string, Map<number, { ranges: object | undefined, media: string | null, headed: boolean }>>}
+   */
   #mediaRanges = new Map();
 
   /** Output key → how to read its file names. @type {Map<string, object>} */
@@ -406,13 +418,16 @@ export class SegmentStore {
       for (const name of names) {
         if (format.isSegmentFileName(name)) {
           const index = format.segmentIndexFromName(name);
-          if (this.#heldArrived(key, index, path.join(dir, name), known?.physical.get(index)?.size ?? 0) &&
+          if (this.#heldArrived(key, index, path.join(dir, name), known) &&
               index !== publishingIndex && !known?.byNumber.has(index) && (known || watched)) arrived.push(index);
         }
       }
     } catch {
       this.#held.delete(key);
       return empty;
+    }
+    for (const index of this.#mediaRanges.get(key)?.keys() ?? []) {
+      if (!contents.physical.has(index)) this.#mediaRanges.get(key).delete(index);
     }
     // A listener may ask about another piece. Notify only when the entire
     // reading is installed, comparing against the previous available paths.
@@ -437,10 +452,18 @@ export class SegmentStore {
     else held.metadata.delete(index);
   }
 
-  #keepRanges(key, index, ranges) {
+  /** Keep what was read of a piece with the stamp of the bytes it was read of,
+   * or with none while a publication has not looked at its file yet. */
+  #keepRanges(key, index, ranges, { media = this.#held.get(key)?.physical.get(index)?.media, headed = true } = {}) {
     const byIndex = this.#mediaRanges.get(key) ?? new Map();
-    byIndex.set(index, { ranges });
+    byIndex.set(index, { ranges, media: media ?? null, headed });
     this.#mediaRanges.set(key, byIndex);
+  }
+
+  /** What was read of the bytes held under this number now, or null. */
+  #readingOf(key, index) {
+    const reading = this.#mediaRanges.get(key)?.get(index);
+    return reading && reading.media === this.#held.get(key)?.physical.get(index)?.media ? reading : null;
   }
 
   /** Current physical identity and strict proof validation, owned by the
@@ -504,9 +527,13 @@ export class SegmentStore {
    *
    * @param {string} key
    * @param {number} index
+   * @param {string | null} [file]
+   * @param {HeldContents | null} [last] - The reading this one replaces: a
+   *   piece available in it, whose file and proof are the same ones, stays so
+   *   without being validated again.
    * @returns {boolean} Whether this piece became available in the reading.
    */
-  #heldArrived(key, index, file = null, lastSize = 0) {
+  #heldArrived(key, index, file = null, last = null) {
     const contents = this.#held.get(key);
     const format = this.#formats.get(key);
     if (!contents || !format || !Number.isInteger(index) || index < 0) return false;
@@ -522,13 +549,15 @@ export class SegmentStore {
       this.#heldGone(key, index);
       return false;
     }
-    const actualSize = size ?? previous?.size ?? lastSize;
+    const actualSize = size ?? previous?.size ?? last?.physical.get(index)?.size ?? 0;
     contents.bytes += actualSize - (previous?.size ?? 0);
     contents.revision = ++this.#revisions;
-    const kept = this.#mediaRanges.get(key)?.get(index)?.ranges;
-    this.#mediaRanges.get(key)?.delete(index);
-    const valid = size > 0 ? this.#storedMedia(key, index, full, size, media, proof, kept) : null;
-    contents.physical.set(index, { file: full, size: actualSize, media, proof, required: !valid || valid.required });
+    const kept = this.#mediaRanges.get(key)?.get(index);
+    const before = last?.byNumber.has(index) ? last.physical.get(index) : null;
+    const same = before && before.media === media && before.proof === proof && (!before.required || kept?.media === media);
+    const valid = same ? { size: last.sizes.get(index), required: before.required } :
+      size > 0 ? this.#storedMedia(key, index, full, size, media, proof, kept?.ranges) : null;
+    contents.physical.set(index, same ? before : { file: full, size: actualSize, media, proof, required: !valid || valid.required });
     if (media === undefined || proof === undefined) contents.unread.add(index);
     else contents.unread.delete(index);
     if (valid) {
@@ -861,7 +890,7 @@ export class SegmentStore {
         throw new Error("An ordinary publication cannot carry a proof envelope.");
       renameSync(path.join(dir, makingName), path.join(dir, served));
       renamed = true;
-      if (hasProof && index >= 0) this.#keepRanges(key, index, mediaRanges);
+      if (hasProof && index >= 0) this.#keepRanges(key, index, mediaRanges, { media: null });
       // Until the media rename succeeds the old exceptional bytes still
       // need their proof. After it, a surviving mismatched proof is invalid
       // rather than absent, including if this process stops here.
@@ -889,7 +918,7 @@ export class SegmentStore {
       this.#touched.set(key, this.#now());
       if (!this.#availablePath(key, index, index)) return null;
       if (mediaRanges) {
-        const strict = hasProof ? this.#mediaRanges.get(key)?.get(index)?.ranges : null;
+        const strict = hasProof ? this.#readingOf(key, index)?.ranges : null;
         if (hasProof && !strict) return null;
         this.#keepRanges(key, index, strict ? { ...mediaRanges, ...strict } : mediaRanges);
       }
@@ -940,6 +969,25 @@ export class SegmentStore {
     return atOnce(this.mediaRangeSteps(key, index, where));
   }
 
+  /**
+   * What was read of a piece's present bytes, without reading them: null while
+   * they have not been read, else the ranges, undefined where they gave none.
+   * Bytes read before the output had a header are to be read again with it.
+   *
+   * @param {string} key
+   * @param {number} index
+   * @returns {{ ranges: object | undefined } | null}
+   */
+  keptRangesOf(key, index) {
+    if (!this.#formats.get(key)?.mediaRangeSteps) return { ranges: undefined };
+    this.#watch(key);
+    this.#touched.set(key, this.#now());
+    if (!this.#refresh(key).byNumber.has(index)) return null;
+    const reading = this.#readingOf(key, index);
+    if (!reading || (!reading.ranges && !reading.headed && this.initOf(key))) return null;
+    return { ranges: reading.ranges };
+  }
+
   /** {@link mediaRangesOf} in steps between which the thread may be handed back. */
   *mediaRangeSteps(key, index, { startSeconds = 0 } = {}) {
     const format = this.#formats.get(key);
@@ -947,26 +995,39 @@ export class SegmentStore {
     this.#watch(key);
     const filePath = this.pathOf(key, index);
     if (!filePath) return undefined;
-    const known = this.#mediaRanges.get(key)?.get(index);
-    if (known) return known.ranges;
+    const known = this.#readingOf(key, index);
+    if (known?.ranges) return known.ranges;
+    const media = this.#held.get(key)?.physical.get(index)?.media;
+    const unchanged = () => this.pathOf(key, index) === filePath && this.#held.get(key)?.physical.get(index)?.media === media;
+    // "It gives nothing" is what the format says of bytes that were read. A
+    // read that failed says nothing of them: it is logged and nothing is kept,
+    // so whoever asks next reads again.
+    const failed = (what, error) => this.#logger?.warn?.(`segment store: could not read ${what} of ` +
+      `${key.slice(0, 60)}: ${error instanceof Error ? error.message : String(error)}`);
+    let bytes = null;
+    let headerFailed = false;
     try {
       let initBytes = this.initOf(key);
       if (!initBytes && format.initFileName) {
         try {
           initBytes = readFileSync(path.join(this.pathFor(key), format.initFileName));
-        } catch {
+        } catch (error) {
           // A header not yet produced is not an empty media interval.
+          headerFailed = error?.code !== "ENOENT";
+          if (headerFailed) failed("the header", error);
         }
       }
-      const identity = this.#held.get(key)?.physical.get(index);
-      const bytes = readFileSync(filePath);
-      if (format.copyProofEnvelope?.(bytes) || this.pathOf(key, index) !== filePath ||
-        this.#held.get(key)?.physical.get(index) !== identity) return undefined;
+      bytes = readFileSync(filePath);
+      if (format.copyProofEnvelope?.(bytes) || !unchanged()) return undefined;
       const ranges = yield* format.mediaRangeSteps(bytes, { initBytes, startSeconds });
-      if (!ranges || this.pathOf(key, index) !== filePath || this.#held.get(key)?.physical.get(index) !== identity) return undefined;
-      this.#keepRanges(key, index, ranges);
-      return ranges;
-    } catch {
+      if (!unchanged()) return undefined;
+      if (ranges || !headerFailed) this.#keepRanges(key, index, ranges || undefined, { headed: Boolean(initBytes) });
+      return ranges || undefined;
+    } catch (error) {
+      if (bytes === null || /^E[A-Z]+$/.test(error?.code ?? "")) failed(`piece ${index}`, error);
+      // Kept as read, so that the forecast does not ask for these bytes again;
+      // whoever judges the piece reads them again, as nothing is kept to give.
+      else if (!headerFailed && unchanged()) this.#keepRanges(key, index, undefined);
       return [];
     }
   }
@@ -983,7 +1044,7 @@ export class SegmentStore {
     if (this.pathOf(key, index) !== full || this.#held.get(key)?.physical.get(index) !== identity) return null;
     const envelope = this.#formats.get(key)?.copyProofEnvelope?.(bytes);
     if (identity?.required ? !envelope?.checksum : envelope !== null && envelope !== undefined) return null;
-    if (envelope && envelope.checksum !== this.#mediaRanges.get(key)?.get(index)?.ranges?.copyBoundaryProof?.checksum) return null;
+    if (envelope && envelope.checksum !== this.#readingOf(key, index)?.ranges?.copyBoundaryProof?.checksum) return null;
     return envelope ? envelope.bytes : bytes;
   }
 
@@ -1150,7 +1211,6 @@ export class SegmentStore {
     // directory's millisecond modification time has not moved. Keep the old
     // available paths for comparison, rather than forgetting the transitions.
     const held = this.#held.get(key);
-    if (name === null) this.#mediaRanges.delete(key);
     if (held && (!held.followed || name === null)) {
       held.followed = false;
       held.readAt = -1;
@@ -1336,14 +1396,14 @@ export class SegmentStore {
    * is how a quiet request costs one `stat`. A caller that has just removed a
    * file and asks again in the same tick would otherwise be told it is still
    * there — the time has moved, but only by as much as the clock's own
-   * granularity, and that is not something to depend on.
+   * granularity, and that is not something to depend on. What was read of the
+   * pieces stays: it answers for the same bytes only.
    *
    * @param {string} key
    * @returns {void}
    */
   forget(key) {
     this.#held.delete(key);
-    this.#mediaRanges.delete(key);
   }
 
   /**

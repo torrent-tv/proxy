@@ -174,7 +174,10 @@ The request and response fields the page relies on:
   ([`encode-architecture.md`](encode-architecture.md)).
 - `OutputOpening` (which output answers a request, made if absent, without
   knowing who asked), `EncodeRuns` (build a run where the plan places it,
-  follow it, account for its end and its input), `copied-picture-evidence.js`
+  follow it, account for its end and its input), `StoredPieceRanges` (the media
+  ranges of stored pieces for the forecast: what the store keeps, and one at a
+  time, in turns with other work, the reading of a piece it keeps nothing of),
+  `copied-picture-evidence.js`
   (the digest and records of an exceptional copied video slice, taken as it is
   written to the encoder), `copy-boundary-proof.js`
   (compare the closed piece's samples with that evidence), `EncoderSelection` (encoder in

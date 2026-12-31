@@ -65,6 +65,17 @@ readers and notifies publication listeners, whether discovered by a query
 or by a watch event. The unchanged follow-up watch has no new arrival to
 report. A directory reading is completed before these notifications;
 successful explicit publication notifies after retaining its ranges.
+What was read of a piece (its media ranges) belongs to its bytes: it is kept
+with the stamp of the file it was read of (inode, size, modification and
+change times) and answers only while the held piece has that stamp. Clearing
+up after a run, an unnamed notice, a lost watch and another reading of the
+directory therefore leave it, and it goes with the piece. In another reading
+of the directory an available piece whose file and proof have the stamps they
+had is not validated again. The forecast is answered from what is kept
+(`keptRangesOf`) and reads no piece; one with nothing kept is read after the
+answer (`encode/StoredPieceRanges.js`). That bytes give no ranges is kept too,
+but only as the format's word on bytes that were read: a failed read keeps
+nothing and is made again after the next answer.
 The format strips the private prefix before any serving or media parsing,
 so the original media bytes, offsets and trailing index are unchanged.
 

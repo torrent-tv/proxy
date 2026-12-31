@@ -3118,3 +3118,15 @@ for (const [part, offset] of [["version", 4], ["identifier", 8], ["checksum", -3
     }
   });
 }
+
+test("a proof stamp that moves over the same record and bytes is not validated again", { timeout: LIMIT }, async t => {
+  const { store, sidecar, notify, mediaRanges } = await watchedReplacement(t);
+  const kept = store.mediaRangesOf(KEY, 1);
+  const validated = t.mock.method(fieldFormat, "validateCopyBoundaryProof");
+  fs.utimesSync(sidecar, new Date(1000), new Date(1000));
+  notify(sidecar, "change");
+  assert.deepEqual(store.provenNumbers(KEY), [1]);
+  assert.equal(validated.mock.callCount(), 0);
+  assert.equal(store.mediaRangesOf(KEY, 1), kept);
+  assert.deepEqual(kept.copyBoundaryProof, mediaRanges.copyBoundaryProof);
+});

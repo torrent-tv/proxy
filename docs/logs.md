@@ -515,6 +515,13 @@ Written by the proxy while a viewer's session opens and its files are served
   next seek does. Once for each address (torrent-tv/meta#574).
 - `segment store: header of <key> kept from #<n> (<tracks> track(s))`: the output's header was derived from
   that one published piece and kept, once per output, before any file was asked for.
+- `encode: read <n> stored piece(s) for the forecast in <ms>ms, in turns with other work`: pieces with no media
+  ranges kept (left by an earlier process, or named by the `hls` muxer) were read after the progress answer that asked
+  for them. `<n>` counts the pieces whose ranges were read and kept: not one that gave none, could not be read, or was
+  removed or replaced meanwhile. `<ms>` is the wall time of the whole walk (torrent-tv/meta#574).
+- `segment store: could not read piece <n> of <key>: <reason>` and `segment store: could not read the header of <key>: <reason>`:
+  a read of a stored file failed (`EMFILE`, `EIO`). Nothing is kept of it, and the piece is read again when the next
+  progress answer asks for it (torrent-tv/meta#574).
 
 ## Copied-video boundary proof
 

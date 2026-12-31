@@ -572,6 +572,96 @@ test("a record read before its watch began is followed after one more reading", 
   } finally { observed.restore(); }
 });
 
+test("what was read of a piece at its closing outlasts the clearing up after a run", async (t) => {
+  const { store, dir, format, ranges, walks } = publishedPieces(t);
+  await settle(5);
+  const answered = () => ranges.map((kept, index) => store.mediaRangesOf(KEY, index) === kept);
+  writeFileSync(path.join(dir, "making-2-00003.mp4"), "left open");
+  assert.equal(store.clearUpAfter(KEY, 2), 1);
+  assert.deepEqual(answered(), [true, true, true]);
+  // A later run's publication and its own clean-up leave them as well.
+  assert.ok(store.publish(KEY, "making-3-00003.mp4", format, { bytes: Buffer.from("piece 3"), mediaRanges: { tracks: [] } }));
+  writeFileSync(path.join(dir, "making-3-00004.mp4"), "left open");
+  assert.equal(store.clearUpAfter(KEY, 3), 1);
+  assert.deepEqual(answered(), [true, true, true]);
+  assert.deepEqual(walks, [], "no published piece was read again");
+  // Other bytes under the name of a piece are not answered by what was read of the old ones.
+  writeFileSync(path.join(dir, format.segmentFileName(0)), "other bytes under the same name");
+  await until(() => store.mediaRangesOf(KEY, 0) !== ranges[0], "the replaced piece is read again", { limitMs: 2000 });
+  assert.deepEqual(walks, ["other bytes under the same name"]);
+});
+
+test("what was read of a piece stays with its bytes, however the directory is read again", async (t) => {
+  const watches = heldWatches(t);
+  const { store, dir, format, ranges, walks } = publishedPieces(t);
+  const answered = () => ranges.map((kept, index) => store.mediaRangesOf(KEY, index) === kept);
+  const identity = store.observedPublicationOf(KEY, 1);
+  watches.at(-1).tell("rename", null);
+  assert.deepEqual(store.provenNumbers(KEY), [0, 1, 2]);
+  assert.deepEqual(answered(), [true, true, true], "after an unnamed notice");
+  assert.equal(store.observedPublicationOf(KEY, 1), identity, "the same bytes are the same publication");
+  watches.at(-1).emit("error", new Error("the watch is lost"));
+  assert.ok(store.keptRangesOf(KEY, 1), "what is kept is still told");
+  assert.equal(watches.length, 2, "and the directory is watched again");
+  assert.deepEqual(answered(), [true, true, true], "after a lost watch and a new reading");
+  store.forget(KEY);
+  assert.deepEqual(answered(), [true, true, true], "after the record was forgotten");
+  assert.deepEqual(walks, []);
+
+  writeFileSync(path.join(dir, format.segmentFileName(0)), "other bytes under the same name");
+  watches.at(-1).tell("rename", null);
+  assert.deepEqual(store.mediaRangesOf(KEY, 0), { tracks: [] });
+  store.mediaRangesOf(KEY, 0);
+  store.forget(KEY);
+  store.mediaRangesOf(KEY, 0);
+  assert.deepEqual(walks, ["other bytes under the same name"], "other bytes are read again, once");
+});
+
+test("a new reading under the watch answers what is on disk now", (t) => {
+  const watches = heldWatches(t);
+  const { store, dir, format } = publishedPieces(t);
+  writeFileSync(path.join(dir, format.segmentFileName(0)), "other, longer bytes under the same name");
+  writeFileSync(path.join(dir, `${format.segmentFileName(1)}.copy-proof.json`), "{}");
+  watches.at(-1).tell("rename", null);
+  assert.deepEqual(store.provenNumbers(KEY), [0, 2]);
+  assert.equal(store.sizesOf(KEY).get(0), 39);
+  // Read once more with nothing changed: the piece that was not available stays so.
+  watches.at(-1).tell("rename", null);
+  assert.deepEqual(store.provenNumbers(KEY), [0, 2]);
+  assert.equal(store.keptRangesOf(KEY, 1), null, "nothing is told of a piece that is not available");
+});
+
+test("a piece whose stamp cannot be read at a new reading keeps its bytes counted", (t) => {
+  const watches = heldWatches(t);
+  const { store, dir, format } = publishedPieces(t);
+  const bytes = store.stats().bytes;
+  const unreadable = path.join(dir, format.segmentFileName(0));
+  const actual = fs.statSync;
+  const mocked = t.mock.method(fs, "statSync", (target, ...options) => {
+    if (target === unreadable) throw Object.assign(new Error("no stamp"), { code: "EIO" });
+    return actual(target, ...options);
+  });
+  syncBuiltinESMExports();
+  try {
+    watches.at(-1).tell("rename", null);
+    assert.equal(store.stats().bytes, bytes);
+  } finally {
+    mocked.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("asking what is kept of a piece counts as a read of its output", (t) => {
+  const { root, format } = publishedPieces(t);
+  let clock = 1000;
+  const store = new SegmentStore({ root, now: () => clock });
+  t.after(() => store.dropAll("the check is over"));
+  store.directoryFor(KEY, format);
+  clock = 5000;
+  store.keptRangesOf(KEY, 0);
+  assert.equal(store.lastReadAt(KEY), 5000);
+});
+
 for (const [what, suffix] of [["media", ""], ["proof", ".copy-proof.json"]]) {
   test(`a bulk answer looks again only at the piece whose ${what} stamp could not be read`, (t) => {
     heldWatches(t);

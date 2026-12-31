@@ -1,0 +1,314 @@
+import { buildGraph } from './physical-graph.js';
+export { MAX_TRAVERSAL } from './physical-graph.js';
+import { projectResources, projectWork } from './physical-work.js';
+import { actionFields, actionIdentity, choose, clockEpochs, compatible, diagnostic, emptyBounds, entryKey, eventState, group,
+  interval, locators, ownerSequence, same, tuple } from './physical-utils.js';
+
+const MAX_GRAPH_NODES = 50_000;
+const MAX_LINK_EXPANSION = 100_000;
+const openingKey = record => tuple(record.incarnation, record.row, record.op, record.resource);
+const genericKey = record => tuple(record.incarnation, record.job);
+const scopeKey = record => tuple(...actionFields.map(field => (record.scope ?? {})[field]));
+
+const parseAttempt = record => ['B8.v', 'B8.a'].includes(record.row) ? record.attempt : undefined;
+
+const deliveryKey = record => parseAttempt(record) === undefined ? tuple(record.incarnation, record.op, scopeKey(record), record.row) :
+  tuple(record.incarnation, record.op, scopeKey(record), record.row, parseAttempt(record));
+const deliveryBinding = record => tuple(record.incarnation, record.op, scopeKey(record));
+const lifecycleStart = new Set(['start', 'begin', 'dispatch', 'acquire']);
+const lifecycleFinish = new Set(['end', 'discard']);
+const modelState = (record, kind) => kind === 'opening' && record.phase === 'release' ? 'executing' : eventState(record);
+
+function makeModel(kind, owner, job, resource, qualifier = null) {
+  return { id: tuple(kind, owner, job, resource, qualifier), owner, job, resource, kind, dependants: [], scopeWitnesses: [],
+    satisfied: [], entries: [], lifecycle: [], lifecycleValid: true, start: null, end: null, state: 'unknown',
+    intervals: [], work: null, service: null, evidence: [], reason: null };
+}
+
+function lifecycle(model, epochs, diagnostics) {
+  const isGeneric = model.kind === 'job';
+  const events = model.entries.filter(({ record }) => record.event === (isGeneric ? 'job' : 'opening-op'));
+  let phase = null;
+  let previousState = 'unknown';
+  for (const entry of events) {
+    const record = entry.record;
+    if (model.end || record.phase === 'suspend' && (isGeneric && !model.start || previousState === 'paused') ||
+        record.phase === 'resume' && previousState !== 'paused' ||
+        isGeneric && lifecycleStart.has(record.phase) && model.start ||
+        lifecycleFinish.has(record.phase) && !model.start && !phase && record.phase !== 'discard') {
+      diagnostics.push(diagnostic('invalid-order', entry, { field: 'phase' }));
+      model.lifecycleValid = false;
+      continue;
+    }
+    if (record.phase === 'milestone') continue;
+    const state = modelState(record, model.kind);
+    if (state === 'unknown') continue;
+    if (!model.start && (lifecycleStart.has(record.phase) || !isGeneric && record.phase === 'suspend')) model.start = entry;
+    const epoch = epochs.of(entry);
+    const changedEpoch = phase && epochs.of(phase) !== epoch;
+    if (changedEpoch) {
+      model.intervals.push(interval(phase.record.at, null, previousState, [model.id], [phase.source], { epoch: epochs.of(phase) }));
+      diagnostics.push(diagnostic('clock-epoch', entry, { field: 'at', affects: ['measurement', 'integration'] }));
+    } else if (phase && state !== previousState && record.at >= phase.record.at) {
+      model.intervals.push(interval(phase.record.at, record.at, previousState, [model.id], [phase.source, entry.source], { epoch }));
+    }
+    if (phase && !changedEpoch && record.at < phase.record.at) {
+      diagnostics.push(diagnostic('invalid-order', entry, { field: 'at' }));
+      model.lifecycleValid = false;
+    }
+    if (state !== previousState || !phase || changedEpoch) phase = entry;
+    previousState = state;
+    model.state = state;
+    model.lifecycle.push(entry);
+    if (lifecycleFinish.has(record.phase)) {
+      model.end = entry;
+      phase = null;
+    }
+    if (record.reason) model.reason = record.reason;
+  }
+  if (phase && !['completed', 'cached', 'cancelled', 'failed'].includes(previousState)) {
+    model.intervals.push(interval(phase.record.at, null, previousState, [model.id], [phase.source], { epoch: epochs.of(phase) }));
+  }
+  if (!model.lifecycleValid) {
+    model.intervals = [];
+    model.state = 'unknown';
+    model.reason = 'invalid-order';
+  }
+}
+
+function dependants(model, terminals, diagnostics) {
+  const attached = new Map();
+  const allScopes = new Map();
+  const demandEntries = model.entries.filter(({ record }) => record.event === (model.kind === 'job' ? 'dependency' : 'opening-link'));
+  for (const entry of demandEntries) {
+    const record = entry.record;
+    const scope = actionIdentity(record);
+    const id = tuple(...actionFields.map(field => scope[field]), record.edge, record.attempt);
+    const coordinates = { ...scope, ...choose(record, ['attempt', 'request', 'track', 'item', 'selection', 'output', 'segment']) };
+    const key = tuple(scope.page, scope.action, scope.revision, scope.generation, scope.consumer, scope.seekId,
+      record.attempt, record.request, record.edge);
+    const prior = attached.get(id);
+    if (record.incarnation !== model.owner) {
+      diagnostics.push(diagnostic('stale-identity', entry, { field: 'jobOwner' }));
+      continue;
+    }
+    if (record.phase === 'attach' || record.phase === 'retain') {
+      if (prior || model.end && model.end.record.sequence < record.sequence && record.phase !== 'retain') {
+        diagnostics.push(diagnostic('invalid-order', entry, { field: 'phase' }));
+        continue;
+      }
+      attached.set(id, { active: true, coordinates, key, source: entry });
+      allScopes.set(key, coordinates);
+    } else if (['detach', 'satisfy'].includes(record.phase)) {
+      if (!prior?.active || record.phase === 'satisfy' && (!model.end || model.end.record.sequence >= record.sequence ||
+          model.end.record.outcome !== 'success')) {
+        diagnostics.push(diagnostic('missing-dependency', entry, { field: 'phase' }));
+        continue;
+      }
+      if (record.phase === 'detach') attached.delete(id);
+      else {
+        prior.active = false;
+        model.satisfied.push(entry);
+      }
+    }
+  }
+  for (const { record } of model.entries) if (record.event === 'opening-witness' && record.scope) {
+    const scope = { ...record.scope, ...choose(record, ['request', 'attempt']) };
+    allScopes.set(tuple(...actionFields.map(field => scope[field]), scope.attempt, scope.request), scope);
+  }
+  if (model.start && !model.end) for (const demand of attached.values()) {
+    const { source, coordinates } = demand;
+    if (!demand.active || ['optional', 'competing', 'envelope', 'external'].includes(source.record.role)) continue;
+    if (!terminals.has(tuple(coordinates.page, coordinates.action, coordinates.revision))) continue;
+    diagnostics.push(diagnostic('missing-terminal', source, { field: 'phase',
+      identity: { ...coordinates, owner: model.owner, resource: model.resource,
+        ...(model.kind === 'opening' ? { op: model.job, row: source.record.row } : { job: model.job }) } }));
+  }
+  model.dependants = [...new Map([...attached.values()].map(item => [item.key, item.coordinates])).values()];
+  model.scopeWitnesses = [...allScopes.values()];
+}
+
+const pageEnvelope = record => record.row.startsWith('B8.') || record.row === 'B9' || record.kind.startsWith('append-');
+function deliveryResource(rows) {
+  const first = rows[0].record;
+  if (first.row === 'Drain') return rows.find(({ record }) => record.association)?.record.association ??
+    rows.find(({ record }) => record.lane)?.record.lane ?? 'link-observed';
+  if (pageEnvelope(first)) return 'page-envelope';
+  if (first.row === 'R6') return 'contention';
+  if (['FileRead', 'Rewrite', 'MediaList', 'MasterList'].includes(first.row)) return 'local-work';
+  return 'request-envelope';
+}
+const mediaFields = ['player', 'selection', 'request', 'wire', 'item', 'track', 'output', 'sn', 'cc', 'part', 'chunk', 'buffer', 'attempt'];
+function deliveryLifecycle(model, epochs, diagnostics) {
+  const rows = model.entries.filter(({ record }) => record.event === 'delivery-edge');
+  if (!rows.length) return;
+  const first = rows[0].record;
+  const last = rows.at(-1).record;
+  model.state = eventState(last);
+  model.reason = rows.findLast(({ record }) => record.reason)?.record.reason ?? 'not-measured';
+  model.scopeWitnesses = first.scope ? [first.scope] : [];
+  model.dependants = model.scopeWitnesses;
+  const spans = new Map();
+  const finishes = rows.filter(({ record }) => record.endedAt !== undefined);
+  const startsByKind = group(rows.filter(({ record }) => record.phase === 'begin' || record.phase === 'queue' || record.phase === 'dispatch'),
+    ({ record }) => record.kind);
+  for (const end of finishes) {
+    const record = end.record;
+    // Use only an independently reported interval. Queue/parse envelopes
+    // do not supply CPU service. Drain's received done marker reports the
+    // whole transfer once, not every nested response callback.
+    if (record.row === 'Drain' && record.kind !== 'done-marker' || record.row === 'HTTP' && record.kind === 'local-eof' &&
+        finishes.some(({ record: other }) => other.kind !== 'local-eof' && other.startedAt === record.startedAt && other.endedAt === record.endedAt)) continue;
+    const matching = (startsByKind.get(record.kind) ?? []).filter(({ record: start }) => start.sequence < record.sequence &&
+      (start.startedAt ?? start.at) === record.startedAt && compatible(start, record, mediaFields));
+    const start = matching.length === 1 ? matching[0] : null;
+    const epoch = epochs.of(end);
+    const boundary = epochs.boundary(record.incarnation, epoch);
+    if (start && epochs.of(start) !== epoch || !start && boundary && record.startedAt < boundary.at) {
+      diagnostics.push(diagnostic('clock-epoch', end, { field: 'startedAt', affects: ['measurement', 'integration'] }));
+      continue;
+    }
+    const state = record.reason === 'native-internals' || record.kind === 'parse-bound' ? 'unknown' :
+      record.kind.startsWith('append-') ? 'unknown' : 'executing';
+    const id = tuple(epoch, record.startedAt, record.endedAt, record.kind);
+    if (spans.has(id)) {
+      diagnostics.push(diagnostic('duplicate-counter', end, { field: 'endedAt', affects: ['measurement', 'integration'] }));
+      continue;
+    }
+    spans.set(id, interval(record.startedAt, record.endedAt, state, [model.id], [start?.source, end.source], { epoch }));
+  }
+  for (const start of rows.filter(({ record }) => record.startedAt !== undefined && record.endedAt === undefined)) {
+    const epoch = epochs.of(start);
+    if (finishes.some(entry => epochs.of(entry) === epoch &&
+        entry.record.kind === start.record.kind && entry.record.startedAt === start.record.startedAt)) continue;
+    if (start.record.row === 'Drain' && start.record.kind !== 'done-marker') continue;
+    const id = tuple(epoch, start.record.startedAt, null, start.record.kind);
+    if (!spans.has(id)) spans.set(id, interval(start.record.startedAt, null, 'unknown', [model.id], [start.source], { epoch }));
+  }
+  model.intervals = [...spans.values()].sort((a, b) => a.start - b.start || (a.end ?? Infinity) - (b.end ?? Infinity));
+  model.start = rows.find(({ record }) => ['begin', 'dispatch', 'queue'].includes(record.phase)) ?? null;
+  model.end = rows.findLast(({ record }) => ['end', 'ack', 'discard'].includes(record.phase) || record.endedAt !== undefined) ?? null;
+}
+
+export function buildPhysical(input, opts = {}) {
+  const entries = input.filter(({ record }) => record.version === 2).sort(ownerSequence);
+  const diagnostics = [];
+  if (entries.length > MAX_GRAPH_NODES) {
+    diagnostics.push(diagnostic('limit-exceeded', null, { field: 'nodes' }));
+    return { physical: { jobs: [], edges: [], nodes: [], resources: [] }, diagnostics,
+      operationFacts: () => ({ work: null, service: null, bounds: { start: emptyBounds(), end: emptyBounds() }, reason: 'limit-exceeded' }),
+      criticalPath: ({ originAt, terminal }) => ({ edges: [], alternatives: [], unexplained: [], elapsedMs: terminal && originAt !== null ? terminal.at - originAt : null,
+        coveredMs: emptyBounds(), unexplainedMs: emptyBounds() }) };
+  }
+  const epochs = clockEpochs(entries);
+  const terminals = new Set(entries.filter(({ record }) => record.event === 'action' && record.phase === 'end')
+    .map(({ record }) => tuple(record.page, record.action, record.revision)));
+  const models = new Map();
+  const entryModels = new Map();
+  const genericJobs = new Map();
+  const openingJobs = new Map();
+  const openingModels = new Map();
+  const deliveryModels = new Map();
+  const attach = (model, entry) => {
+    model.entries.push(entry);
+    entryModels.set(entryKey(entry), model);
+  };
+  for (const [key, rows] of group(entries.filter(({ record }) => record.event === 'job'), ({ record }) => genericKey(record)).entries()) {
+    const { record } = rows[0];
+    if (!rows.every(({ record: other }) => same(record, other, ['producer', 'process', 'resource']) &&
+        (other.jobOwner ?? other.incarnation) === other.incarnation)) {
+      diagnostics.push(diagnostic('stale-identity', rows.find(({ record: other }) => !same(record, other, ['producer', 'process', 'resource']) ||
+        (other.jobOwner ?? other.incarnation) !== other.incarnation) ?? rows[0], { field: 'jobOwner' }));
+      continue;
+    }
+    const model = makeModel('job', record.incarnation, record.job, record.resource);
+    genericJobs.set(key, model);
+    models.set(model.id, model);
+  }
+  for (const [key, rows] of group(entries.filter(({ record }) => ['opening-op', 'opening-work'].includes(record.event)), ({ record }) => openingKey(record)).entries()) {
+    const { record } = rows[0];
+    const model = makeModel('opening', record.incarnation, record.op, record.resource, record.row);
+    openingModels.set(key, model);
+    const short = tuple(record.incarnation, record.op);
+    if (openingJobs.has(short)) openingJobs.set(short, null);
+    else openingJobs.set(short, model);
+    models.set(model.id, model);
+  }
+  for (const [key, rows] of group(entries.filter(({ record }) => record.event === 'delivery-edge'), ({ record }) => deliveryKey(record)).entries()) {
+    const { record } = rows[0];
+    // A parse's explicit attempt is part of its physical occurrence; never
+    // attach a stale attempt's terminal or service to the current dispatch.
+    const model = makeModel('delivery', record.incarnation, record.op, deliveryResource(rows),
+      parseAttempt(record) === undefined ? tuple(record.row, scopeKey(record)) : tuple(record.row, scopeKey(record), parseAttempt(record)));
+    deliveryModels.set(key, model);
+    models.set(model.id, model);
+  }
+  // Bind exact operation coordinates from the accepted wire. Unscoped
+  // transport counters remain auditable but never attach to a guessed job.
+  const deliveryIndex = new Map();
+  for (const entry of entries) if (entry.record.event === 'delivery-edge') {
+    const key = deliveryBinding(entry.record);
+    const model = deliveryModels.get(deliveryKey(entry.record));
+    if (!deliveryIndex.has(key)) deliveryIndex.set(key, new Map());
+    deliveryIndex.get(key).set(model.id, model);
+  }
+  let expansion = 0;
+  for (const entry of entries) {
+    const { record } = entry;
+    let model;
+    if (record.event === 'dependency') {
+      model = genericJobs.get(tuple(record.jobOwner, record.job));
+      if (!model) diagnostics.push(diagnostic('missing-dependency', entry, { field: 'job' }));
+    } else if (record.event === 'job' || record.event.startsWith('work-') && record.job !== undefined || record.event === 'quantity') {
+      model = genericJobs.get(genericKey(record));
+      if (!model && record.event !== 'job') diagnostics.push(diagnostic('missing-dependency', entry, { field: 'job' }));
+    } else if (record.event.startsWith('opening-') && record.op && record.resource) {
+      model = openingModels.get(openingKey(record));
+      if (!model && record.event === 'opening-link') diagnostics.push(diagnostic('missing-dependency', entry, { field: 'op' }));
+    } else if (record.event === 'delivery-edge') {
+      model = deliveryModels.get(deliveryKey(record));
+    } else if (['delivery-counter', 'delivery-range'].includes(record.event)) {
+      const candidates = [...(deliveryIndex.get(deliveryBinding(record))?.values() ?? [])];
+      expansion += candidates.length;
+      if (expansion > MAX_LINK_EXPANSION) {
+        diagnostics.push(diagnostic('limit-exceeded', entry, { field: 'operation-bindings' }));
+        break;
+      }
+      const filtered = candidates.filter(item => record.event === 'delivery-counter' ? item.resource !== 'page-envelope' : item.resource === 'page-envelope');
+      if (filtered.length === 1) model = filtered[0];
+    }
+    if (model) attach(model, entry);
+  }
+  for (const model of models.values()) {
+    if (model.kind === 'delivery') deliveryLifecycle(model, epochs, diagnostics);
+    else {
+      lifecycle(model, epochs, diagnostics);
+      dependants(model, terminals, diagnostics);
+    }
+    model.evidence = locators(model.entries.map(entry => entry.source));
+  }
+  const shared = projectWork(entries, models, genericJobs, entryModels, epochs, diagnostics);
+  const resources = projectResources(entries, models, genericJobs, shared, epochs, diagnostics);
+  const graph = buildGraph(entries, models, entryModels, genericJobs, openingJobs, opts, epochs, diagnostics);
+  const jobs = [...models.values()].map(model => ({ id: model.id, owner: model.owner, job: model.job, resource: model.resource,
+    dependants: model.dependants, state: model.state, intervals: model.intervals, work: model.work, service: model.service,
+    evidence: model.evidence, ...(model.ranges ? { ranges: model.ranges } : {}) })).sort((a, b) => a.id.localeCompare(b.id));
+  const physical = { jobs, edges: graph.edges, nodes: graph.nodes, resources };
+  function operationFacts(evidence) {
+    const relevant = new Map();
+    for (const source of evidence) {
+      const model = entryModels.get(tuple(source.owner, source.sequence));
+      if (model) relevant.set(model.id, model);
+    }
+    const values = [...relevant.values()];
+    const model = values.length === 1 ? values[0] : null;
+    if (!model) return { work: null, service: null, reason: values.length ? 'ambiguous-physical-identity' : 'not-measured',
+      bounds: { start: emptyBounds(), end: emptyBounds() } };
+    const startAt = model.kind === 'delivery' ? model.intervals[0]?.start : undefined;
+    const endAt = model.kind === 'delivery' ? model.intervals.findLast(span => span.end !== null)?.end : undefined;
+    const start = model.start ? graph.bounds(model.start, startAt) : emptyBounds();
+    const end = model.end ? graph.bounds(model.end, endAt) : emptyBounds();
+    return { work: model.work, service: model.service, bounds: { start, end }, reason: model.reason };
+  }
+  return { physical, diagnostics, operationFacts, criticalPath: graph.criticalPath };
+}

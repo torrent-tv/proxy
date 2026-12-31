@@ -1,0 +1,180 @@
+set	baseline_id	inventory_key	baseline_type	issue	issue_body_line	audit_line	october_line	audit_section
+original	A0	A0	E	596	38	282	318	Open, select, connect and plan
+original	A0.0	A0.0	W	597	35	283	319	Open, select, connect and plan
+original	A0.1	A0.1	W	597	36	284	320	Open, select, connect and plan
+original	A0.2	A0.2	W	597	37	285	321	Open, select, connect and plan
+original	A1	A1	W	597	38	286	322	Open, select, connect and plan
+original	A2	A2	H	597	39	287	323	Open, select, connect and plan
+original	A2.1	A2.1	W	597	40	288	324	Open, select, connect and plan
+original	A2.2	A2.2	H	597	41	289	325	Open, select, connect and plan
+original	A2.2.1	A2.2.1	W	597	42	290	326	Open, select, connect and plan
+original	A2.2.2	A2.2.2	W	597	43	291	327	Open, select, connect and plan
+original	A2.2.3	A2.2.3	W	597	44	292	328	Open, select, connect and plan
+original	A2.2.4	A2.2.4	W	597	45	293	329	Open, select, connect and plan
+original	A2.2.5	A2.2.5	H	597	46	294	330	Open, select, connect and plan
+original	A2.2m	A2.2m	W	597	47	295	331	Open, select, connect and plan
+original	A2.2c	A2.2c	W	597	48	296	332	Open, select, connect and plan
+original	A2.J	A2.J	D	597	49	297	333	Open, select, connect and plan
+original	A2.3	A2.3	W	597	50	298	334	Open, select, connect and plan
+original	A2.4	A2.4	H	597	51	299	335	Open, select, connect and plan
+original	A2.4.1	A2.4.1	W	597	52	300	336	Open, select, connect and plan
+original	A2.4.2	A2.4.2	W	597	53	301	337	Open, select, connect and plan
+original	A2.4.3	A2.4.3	X	597	54	302	338	Open, select, connect and plan
+original	A2.4.4	A2.4.4	X	597	55	303	339	Open, select, connect and plan
+original	A2.4.5	A2.4.5	X	597	56	304	340	Open, select, connect and plan
+original	A2.5	A2.5	W	597	57	305	341	Open, select, connect and plan
+original	A3	A3	W	597	58	306	342	Open, select, connect and plan
+original	A3r	A3r	H	597	59	307	343	Open, select, connect and plan
+original	A4	A4	W	597	60	308	344	Open, select, connect and plan
+original	A5	A5	W	597	61	309	345	Open, select, connect and plan
+original	A6	A6	H	597	62	310	346	Open, select, connect and plan
+original	A7	A7	X	597	63	311	347	Open, select, connect and plan
+original	A8	A8	W	597	64	312	348	Open, select, connect and plan
+original	A9	A9	W	597	65	313	349	Open, select, connect and plan
+original	A9r	A9r	H	597	66	314	350	Open, select, connect and plan
+original	A10	A10	H	597	67	315	351	Open, select, connect and plan
+original	A11	A11	H	597	68	316	352	Open, select, connect and plan
+original	A12	A12	W	597	69	317	353	Open, select, connect and plan
+original	A13	A13	W	597	70	318	354	Open, select, connect and plan
+original	A14	A14	W	597	71	319	355	Open, select, connect and plan
+original	A15	A15	W	597	72	320	356	Open, select, connect and plan
+original	A16	A16	H	597	73	321	357	Open, select, connect and plan
+original	A17	A17	W	597	74	322	358	Open, select, connect and plan
+original	B1	B1	W	600	36	328	359	Session, playlists, requests and browser media work
+original	B2	B2	H	600	37	329	360	Session, playlists, requests and browser media work
+original	B3	B3	H	600	38	330	361	Session, playlists, requests and browser media work
+original	B4	B4.alloc	W	600	39	331	362	Session, playlists, requests and browser media work
+original	B5	B5	W	600	40	332	363	Session, playlists, requests and browser media work
+original	B6.v	B6.v	W	600	41	333	364	Session, playlists, requests and browser media work
+original	B6.a.p	B6.a.p	W	600	42	334	365	Session, playlists, requests and browser media work
+original	B6.a.i	B6.a.i	W	600	43	335	366	Session, playlists, requests and browser media work
+original	B7.v	B7.v	W	600	44	336	367	Session, playlists, requests and browser media work
+original	B7.a	B7.a	W	600	45	337	368	Session, playlists, requests and browser media work
+original	B8.v	B8.v	W	600	46	338	369	Session, playlists, requests and browser media work
+original	B8.a	B8.a	W	600	47	339	370	Session, playlists, requests and browser media work
+original	B9	B9	W	600	48	340	371	Session, playlists, requests and browser media work
+original	B10.v	B10.v	W	600	49	341	372	Session, playlists, requests and browser media work
+original	B10.a	B10.a	W	600	50	342	373	Session, playlists, requests and browser media work
+original	B11	B11	D	600	51	343	374	Session, playlists, requests and browser media work
+original	B12.v	B12.v	W	600	52	344	375	Session, playlists, requests and browser media work
+original	B12.a	B12.a	W	600	53	345	376	Session, playlists, requests and browser media work
+original	C1	C1	H	601	37	351	377	Start and reports
+original	C1.1	C1.1	W	601	38	352	378	Start and reports
+original	C1.2	C1.2	D	601	39	353	379	Start and reports
+original	C1.3	C1.3	E	601	40	354	380	Start and reports
+original	C1.4	C1.4	W	601	41	355	381	Start and reports
+original	C1.5	C1.5	E	601	42	356	382	Start and reports
+original	C1.6	C1.6	W	601	43	357	383	Start and reports
+original	C2	C2	W	600	54	358	384	Start and reports
+original	C3	C3	D	601	44	359	385	Start and reports
+original	S1.1	S1.1	E	601	45	365	386	Seek, release and presentation
+original	S1.2	S1.2	W	601	46	366	387	Seek, release and presentation
+original	S1.3	S1.3	E	601	47	367	388	Seek, release and presentation
+original	S1.4	S1.4	E	601	48	368	389	Seek, release and presentation
+original	S1.5	S1.5	W	601	49	369	390	Seek, release and presentation
+original	B4	B4.seek	W	601	50	370	391	Seek, release and presentation
+original	S1.6	S1.6	W	601	51	371	392	Seek, release and presentation
+original	S2.1	S2.1	W	601	52	372	393	Seek, release and presentation
+original	S2.2	S2.2	D	601	53	373	394	Seek, release and presentation
+original	S2.3	S2.3	W	601	54	374	395	Seek, release and presentation
+original	S2.4	S2.4	E	601	55	375	396	Seek, release and presentation
+original	S2.5	S2.5	E	601	56	376	397	Seek, release and presentation
+original	S2.6	S2.6	W	601	57	377	398	Seek, release and presentation
+original	S2.7	S2.7	E	601	58	378	399	Seek, release and presentation
+original	C4	C4	E	601	59	379	400	Seek, release and presentation
+original	C5	C5	W	601	60	380	401	Seek, release and presentation
+original	C6	C6	H	601	61	381	402	Seek, release and presentation
+original	C7	C7	D	601	62	382	403	Seek, release and presentation
+original	R6	R6	E	600	55	383	404	Seek, release and presentation
+original	P1	P1	H	597	75	389	405	Proxy and encoder
+original	P2	P2	W	597	76	390	406	Proxy and encoder
+original	P3	P3	W	597	77	391	407	Proxy and encoder
+original	P4	P4	H	597	78	392	408	Proxy and encoder
+original	P5	P5	W	597	79	393	409	Proxy and encoder
+original	P6.v	P6.v	W	598	35	394	410	Proxy and encoder
+original	P6.a	P6.a	W	598	36	395	411	Proxy and encoder
+original	P7.v	P7.v	W	598	37	396	412	Proxy and encoder
+original	P7.a	P7.a	H	598	38	397	413	Proxy and encoder
+original	P8.v	P8.v	W	598	39	398	414	Proxy and encoder
+original	P8.a	P8.a	W	598	40	399	415	Proxy and encoder
+original	P11.v	P11.v	W	598	41	400	416	Proxy and encoder
+original	P11.a	P11.a	W	598	42	401	417	Proxy and encoder
+original	P13.v	P13.v	W	600	56	402	418	Proxy and encoder
+original	P13.a	P13.a	W	600	57	403	419	Proxy and encoder
+original	P12.v	P12.v	W	600	58	404	420	Proxy and encoder
+original	P12.a	P12.a	W	600	59	405	421	Proxy and encoder
+original	P14	P14	W	601	63	406	422	Proxy and encoder
+original	P15	P15	R	596	39	407	423	Proxy and encoder
+original	X1	X1	W	597	80	408	424	Proxy and encoder
+original	F1.v	F1.v	W	598	43	409	425	Proxy and encoder
+original	F1.a	F1.a	W	598	44	410	426	Proxy and encoder
+original	F2.v	F2.v	W	598	45	411	427	Proxy and encoder
+original	F2.a	F2.a	W	598	46	412	428	Proxy and encoder
+original	W1	W1	H	597	81	418	429	Torrent worker
+original	W2	W2	W	597	82	419	430	Torrent worker
+original	W3	W3	X	597	83	420	431	Torrent worker
+original	W4	W4	X	597	84	421	432	Torrent worker
+original	W5	W5	W	597	85	422	433	Torrent worker
+original	W6	W6	W	597	86	423	434	Torrent worker
+original	W7	W7	W	598	47	424	435	Torrent worker
+original	W8	W8	W	598	48	425	436	Torrent worker
+original	W9	W9	W	598	49	426	437	Torrent worker
+original	W10	W10	W	598	50	427	438	Torrent worker
+supplement	S0	S0	W	601	64	433		Earlier supplemental records
+supplement	P4.1	P4.1	W	597	87	434		Earlier supplemental records
+supplement	C6a	C6a	W	601	65	435		Earlier supplemental records
+supplement	Magnet	Magnet	W	597	88	441		Entry paths, changes and retries
+supplement	Signal	Signal	W	597	89	442		Entry paths, changes and retries
+supplement	FilesRetry	FilesRetry	W	597	90	443		Entry paths, changes and retries
+supplement	PlanWait	PlanWait	W	597	91	444		Entry paths, changes and retries
+supplement	AudioList	AudioList	W	600	60	445		Entry paths, changes and retries
+supplement	AudioChange	AudioChange	W	600	61	446		Entry paths, changes and retries
+supplement	Quality	Quality	W	600	62	447		Entry paths, changes and retries
+supplement	Recovery	Recovery	H	597	92	448		Entry paths, changes and retries
+supplement	SessionRetry	SessionRetry	W	600	63	449		Entry paths, changes and retries
+supplement	PlaylistRetry	PlaylistRetry	W	600	64	450		Entry paths, changes and retries
+supplement	Demand	Demand	W	600	65	451		Entry paths, changes and retries
+supplement	Abort	Abort	E	596	40	452		Entry paths, changes and retries
+supplement	HTTP	HTTP	W	600	66	458		Demand, proxy resources and delivery
+supplement	ReadQueue	ReadQueue	W	597	93	459		Demand, proxy resources and delivery
+supplement	P4.2	P4.2	E	597	94	460		Demand, proxy resources and delivery
+supplement	Merge	Merge	W	597	95	461		Demand, proxy resources and delivery
+supplement	Memory	Memory	D	598	51	462		Demand, proxy resources and delivery
+supplement	Header	Header	W	598	52	463		Demand, proxy resources and delivery
+supplement	Stretch	Stretch	W	598	53	464		Demand, proxy resources and delivery
+supplement	Open	Open	W	598	54	465		Demand, proxy resources and delivery
+supplement	Stopped	Stopped	D	598	55	466		Demand, proxy resources and delivery
+supplement	FileRead	FileRead	W	600	67	467		Demand, proxy resources and delivery
+supplement	Rewrite	Rewrite	W	600	68	468		Demand, proxy resources and delivery
+supplement	Drain	Drain	W	600	69	469		Demand, proxy resources and delivery
+supplement	SubPackets	SubPackets	W	601	66	475		Subtitles, control and forecast state
+supplement	SubCues	SubCues	W	601	67	476		Subtitles, control and forecast state
+supplement	SubDelivery	SubDelivery	W	601	68	477		Subtitles, control and forecast state
+supplement	SubVeto	SubVeto	D	601	69	478		Subtitles, control and forecast state
+supplement	ProgressPoll	ProgressPoll	W	601	70	479		Subtitles, control and forecast state
+supplement	Stored	Stored	D	601	71	480		Subtitles, control and forecast state
+supplement	Busy	Busy	E	601	72	481		Subtitles, control and forecast state
+supplement	Age	Age	D	596	41	482		Subtitles, control and forecast state
+supplement	Observe	Observe	W	601	73	483		Subtitles, control and forecast state
+supplement	Safe	Safe	D	601	74	484		Subtitles, control and forecast state
+supplement	Support	Support	E	601	75	485		Subtitles, control and forecast state
+supplement	Permission	Permission	X	601	76	491		Frame, display and remaining conditional paths
+supplement	Decode	Decode	W	601	77	492		Frame, display and remaining conditional paths
+supplement	Present	Present	W	601	78	493		Frame, display and remaining conditional paths
+supplement	Confirm	Confirm	D	601	79	494		Frame, display and remaining conditional paths
+supplement	Compose	Compose	D	601	80	495		Frame, display and remaining conditional paths
+supplement	Render	Render	W	601	81	496		Frame, display and remaining conditional paths
+supplement	Outcome	Outcome	E	601	82	497		Frame, display and remaining conditional paths
+supplement	Webseed	Webseed	W	597	96	498		Frame, display and remaining conditional paths
+supplement	FileChoice	FileChoice	E	596	42	499		Frame, display and remaining conditional paths
+supplement	HlsCancel	HlsCancel	W	600	70	500		Frame, display and remaining conditional paths
+supplement	SeekHold	SeekHold	H	601	83	501		Frame, display and remaining conditional paths
+supplement	StartReport	StartReport	W	601	84	502		Frame, display and remaining conditional paths
+supplement	SeekSupply	SeekSupply	W	601	85	503		Frame, display and remaining conditional paths
+supplement	PacketWalk	PacketWalk	W	598	56	504		Frame, display and remaining conditional paths
+supplement	SeekCommand	SeekCommand	H	601	86	505		Frame, display and remaining conditional paths
+supplement	Visibility	Visibility	W	601	87	506		Frame, display and remaining conditional paths
+supplement	MediaList	MediaList	W	600	71	512		Playlist construction, audio dependency and proxy action scope
+supplement	MasterList	MasterList	W	600	72	513		Playlist construction, audio dependency and proxy action scope
+supplement	AudioClock	AudioClock	D	600	73	514		Playlist construction, audio dependency and proxy action scope
+supplement	FrameScope	FrameScope	E	596	43	515		Playlist construction, audio dependency and proxy action scope

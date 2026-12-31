@@ -1,0 +1,513 @@
+/** Bounded, local, role-preserving intake of first-frame observations. */
+import { constants } from "node:fs";
+import { open } from "node:fs/promises";
+import { actualTraceRecordKey, isOpeningId, MAX_ACTUAL_TRACE_BYTES, validateActualTrace } from "../../contract/actual-trace.js";
+
+// Typed captures retain their smaller cap; archived pairs retain up to
+// 12,000 physical lines and 8 MiB each (retained evidence provenance).
+export const MAX_RECORDS = 36_000;
+const MAX_TYPED_RECORDS = 4096;
+const MAX_CAPTURE_BYTES = 24 * 1024 * 1024;
+const MAX_FILE_BYTES = 8 * 1024 * 1024;
+const MAX_MANIFEST_BYTES = 128 * 1024;
+const MAX_TYPED_LINES = MAX_TYPED_RECORDS * 4;
+const MAX_TYPED_LINE_BYTES = 2 * MAX_ACTUAL_TRACE_BYTES;
+const MAX_LEGACY_LINES = 12_000;
+const MAX_LEGACY_LINE_BYTES = 65_536;
+const LEGACY_BROWSER = /^\[Mac\/Chrome batch=\d+\] \d\d:\d\d:\d\d\.\d{3} debug: /;
+const LEGACY_PROXY = /^\[proxy-client\] \[\d\d:\d\d:\d\d\.\d{3}\] /;
+const LEGACY_ENDPOINT = /^\[evt\] \d\d:\d\d:\d\d\.\d{3} \[frame-endpoint\] /;
+const archiveBasename = value => typeof value === "string" && value.length <= 160 &&
+  /^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.log$/.test(value);
+const MAX_ACTIONS = 64;
+const MARKER = "[wait-trace] ";
+const OWNERS = { browser: new Set(["browser"]), proxy: new Set(["proxy", "worker"]), relay: new Set(["relay"]) };
+const ROLES = Object.keys(OWNERS);
+const MODES = ["stream", "window", "partial"];
+const KINDS = ["open", "playlist", "seek", "switch", "unknown"];
+const CONTROLS = ["select-file", "pause", "resume", "cancel", "retry", "reconnect", "switch", "seek"];
+const CHOICES = {
+  inputKind: ["torrent", "magnet", "unknown"], inputRoute: ["address-payload", "local-file", "magnet-url", "unknown"], connection: ["new", "retained", "unknown"],
+  source: ["cold", "retained", "unknown"], route: ["hls", "direct", "webseed", "unknown"],
+  audio: ["none", "muxed", "separate", "unknown"], subtitles: ["off", "required", "unknown"],
+  seek: ["buffered", "unbuffered", "unknown"]
+};
+const MAGIC_FIELDS = new Set(["__proto__", "prototype", "constructor"]);
+const number = value => typeof value === "number" && Number.isFinite(value) && value >= 0;
+const positive = value => Number.isSafeInteger(value) && value > 0;
+const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
+const only = (value, fields) => object(value) && Object.keys(value).every(key => fields.includes(key));
+const absent = value => value === undefined || value === null;
+const version = value => value === null || typeof value === "string" && /^\d{1,5}\.\d{1,5}\.\d{1,5}$/.test(value);
+const compareText = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+const location = (role, line = null, owner = null, sequence = null) => ({ role, line, owner, sequence });
+
+export function diagnostic(code, details = {}) {
+  return { code, row: null, identity: null, source: null, field: null, edge: null, affects: ["logging"], ...details };
+}
+
+export class InputError extends Error {
+  constructor(code = "invalid-input", details = {}, additional = []) {
+    super(code);
+    this.diagnostics = [diagnostic(code, details), ...additional];
+  }
+}
+
+function ensure(condition, details = {}) {
+  if (!condition) throw new InputError("invalid-input", details);
+}
+
+function safeFieldNames(value, source) {
+  // JSON.parse does not execute keys but the parsed object is still untrusted.
+  // Inspect by iteration rather than recursion, including nested arrays.
+  const pending = [value];
+  while (pending.length) {
+    const item = pending.pop();
+    if (item === null || typeof item !== "object") continue;
+    for (const [key, child] of Object.entries(item)) {
+      ensure(!MAGIC_FIELDS.has(key), { source, field: MAGIC_FIELDS.has(key) ? key : null });
+      if (child !== null && typeof child === "object") pending.push(child);
+    }
+  }
+}
+
+function validateLocator(value) {
+  return only(value, ["role", "line", "owner", "sequence"]) && ROLES.includes(value.role) &&
+    positive(value.line) && (absent(value.owner) || isOpeningId(value.owner)) &&
+    (absent(value.sequence) || positive(value.sequence));
+}
+
+function validateOwner(owner) {
+  ensure(only(owner, ["incarnation", "fromSequence", "throughSequence", "start", "end"]) && isOpeningId(owner.incarnation),
+    { field: "owners" });
+  ensure(["fromSequence", "throughSequence"].every(field => absent(owner[field]) || positive(owner[field])),
+    { field: "owners" });
+  ensure(["start", "end"].every(field => absent(owner[field]) || validateLocator(owner[field])),
+    { field: "owners" });
+}
+
+export function contractAdapter(value) {
+  // Published contract-v0.16.0..0.18.0 share the same actual-trace and delivery-trace source.
+  // contract-v0.10.0..0.15.0 differ only by the SessionRetry producer registry entries.
+  const match = /^0\.(\d{1,2})\.(\d{1,2})$/.exec(value ?? "");
+  if (!match) return null;
+  const minor = Number(match[1]);
+  const patch = Number(match[2]);
+  if ((minor >= 10 && minor <= 18) && (patch === 0 || minor === 14 && patch <= 4 || minor === 10 && patch === 1)) {
+    return minor < 16 ? "session-retry" : "current";
+  }
+  return null;
+}
+
+function manifest(value, args) {
+  safeFieldNames(value, null);
+  ensure(only(value, ["version", "producerVersions", "captures", "actions"]), { field: "scenario" });
+  ensure(value.version === 1, { field: "version" });
+  const published = value.producerVersions;
+  ensure(only(published, ["proxy", "contract", "server", "addon"]) &&
+    ["proxy", "contract", "server"].every(role => version(published[role])) &&
+    (published.addon === undefined || version(published.addon)), { field: "producerVersions" });
+  const captures = value.captures;
+  ensure(only(captures, ROLES) && object(captures.browser) && object(captures.proxy), { field: "captures" });
+  const allOwners = new Set();
+  for (const role of ROLES) {
+    const capture = captures[role];
+    if (capture === undefined) {
+      ensure(args[role] === undefined, { field: "captures" });
+      continue;
+    }
+    ensure(only(capture, ["format", "mode", "owners"]) && ["typed-v2", "legacy"].includes(capture.format) &&
+      MODES.includes(capture.mode) && Array.isArray(capture.owners), { field: "captures" });
+    if (capture.format === "typed-v2") ensure(contractAdapter(published.contract), { field: "contract" });
+    if (capture.owners.length > MAX_RECORDS - allOwners.size) throw new InputError("limit-exceeded", { field: "owners" });
+    for (const owner of capture.owners) {
+      validateOwner(owner);
+      ensure(!allOwners.has(owner.incarnation), { field: "incarnation" });
+      allOwners.add(owner.incarnation);
+    }
+  }
+  ensure(Array.isArray(value.actions) && value.actions.length > 0, { field: "actions" });
+  if (value.actions.length > MAX_ACTIONS) throw new InputError("limit-exceeded", { field: "actions" });
+  const selected = new Set();
+  const legacy = captures.browser.format === "legacy";
+  const localPages = new Set();
+  for (const action of value.actions) {
+    ensure(only(action, ["page", "action", "kind", "setup"]) && (legacy ? archiveBasename(action.page) : isOpeningId(action.page)) &&
+      isOpeningId(action.action) && KINDS.includes(action.kind), { field: "actions" });
+    const key = JSON.stringify([action.page, action.action]);
+    ensure(!selected.has(key), { field: "actions" });
+    selected.add(key);
+    localPages.add(action.page);
+    const setup = action.setup;
+    ensure(only(setup, [...Object.keys(CHOICES), "fileCount", "targetSeconds", "controls"]), { field: "setup" });
+    for (const [field, choices] of Object.entries(CHOICES)) ensure(setup[field] === undefined || choices.includes(setup[field]), { field });
+    ensure(setup.fileCount === undefined || positive(setup.fileCount), { field: "fileCount" });
+    ensure(setup.targetSeconds === undefined || number(setup.targetSeconds), { field: "targetSeconds" });
+    ensure(setup.controls === undefined || Array.isArray(setup.controls) && setup.controls.every(control => CONTROLS.includes(control)),
+      { field: "controls" });
+  }
+  // There is just one local browser member in this invocation. Assigning its
+  // observations to multiple caller-chosen basenames would manufacture joins.
+  if (legacy) ensure(localPages.size === 1, { field: "page" });
+  return value;
+}
+
+async function regularFile(path, limit, source, consume) {
+  let handle;
+  try {
+    // O_NONBLOCK prevents waiting on a substituted FIFO. Check the opened
+    // descriptor, not a path checked separately from the actual read.
+    handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
+    const stat = await handle.stat();
+    ensure(stat.isFile(), { source });
+    if (stat.size > limit) throw new InputError("limit-exceeded", { source });
+    const buffer = Buffer.alloc(64 * 1024);
+    let read = 0;
+    for (;;) {
+      const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, limit - read + 1), null);
+      if (!bytesRead) break;
+      read += bytesRead;
+      if (read > limit) throw new InputError("limit-exceeded", { source });
+      consume(buffer.subarray(0, bytesRead));
+    }
+    return read;
+  } catch (error) {
+    if (error instanceof InputError) throw error;
+    throw new InputError("invalid-input", { source });
+  } finally {
+    await handle?.close();
+  }
+}
+
+async function readManifest(args) {
+  const parts = [];
+  await regularFile(args.scenario, MAX_MANIFEST_BYTES, null, chunk => parts.push(Buffer.from(chunk)));
+  let value;
+  try {
+    value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(parts)));
+  } catch {
+    throw new InputError("invalid-input", { field: "scenario" });
+  }
+  return manifest(value, args);
+}
+
+function parseLine(bytes, source) {
+  try {
+    const clean = new TextDecoder("utf-8", { fatal: true }).decode(bytes).trim();
+    if (!clean) return null;
+    const wrapped = clean.startsWith(MARKER);
+    let record = JSON.parse(wrapped ? clean.slice(MARKER.length) : clean);
+    if (!wrapped && typeof record?.msg === "string" && record.msg.startsWith(MARKER)) {
+      record = JSON.parse(record.msg.slice(MARKER.length));
+    }
+    ensure(object(record), { source });
+    safeFieldNames(record, source);
+    return record;
+  } catch (error) {
+    if (error instanceof InputError) throw error;
+    throw new InputError("invalid-input", { source });
+  }
+}
+
+function validateTyped(record, source, adapter) {
+  const { producer, incarnation, sequence } = record;
+  const safeSource = { ...source, owner: isOpeningId(incarnation) ? incarnation : null,
+    sequence: positive(sequence) ? sequence : null };
+  ensure(record.version === 2, { source, field: "version" });
+  ensure(OWNERS[source.role].has(producer), { source, field: "producer" });
+  const bytes = Buffer.byteLength(JSON.stringify(record));
+  if (bytes > MAX_ACTUAL_TRACE_BYTES) throw new InputError("limit-exceeded", { source: safeSource });
+  const historicalRetry = adapter === "session-retry" && record.event === "delivery-edge" && record.row === "SessionRetry";
+  // This changes only the validator input: both row names shared exactly
+  // the same producer/kind registry on the published historical validator.
+  const error = validateActualTrace(historicalRetry ? { ...record, row: "PlaylistRetry" } : record);
+  if (error && !(historicalRetry && error.reason === "size")) {
+    const extra = [];
+    if (["work-service", "quantity", "opening-work"].includes(record.event) && record.unit === undefined) {
+      extra.push(diagnostic("missing-unit", { source: safeSource, field: "unit", affects: ["logging", "measurement", "calculation"] }));
+    }
+    if (["work-service", "job", "opening-op", "opening-work", "opening-link"].includes(record.event) && record.resource === undefined) {
+      extra.push(diagnostic("missing-resource", { source: safeSource, field: "resource", affects: ["logging", "measurement", "calculation", "integration"] }));
+    }
+    throw new InputError("invalid-input", { source: safeSource, field: error.reason === "invalid-envelope" ? "envelope" : "event" }, extra);
+  }
+  return { record, source: safeSource };
+}
+
+function decodeLine(bytes, source) {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes).trim();
+  } catch {
+    throw new InputError("invalid-input", { source });
+  }
+}
+
+function legacyPayload(value, source) {
+  ensure(object(value) && value.version === 1, { source, field: "version" });
+  safeFieldNames(value, source);
+  ensure(source.role === "browser" ? value.clock === "browser" :
+    source.role === "proxy" && ["proxy-main", "torrent-worker"].includes(value.clock),
+  { source, field: "clock" });
+  ensure(number(value.at) && Number.isSafeInteger(value.attempt) && value.attempt >= 0 &&
+    typeof value.wait === "string" && value.wait.length <= 128 &&
+    /^[A-Za-z0-9_-]+(?::[A-Za-z0-9_-]+)?$/.test(value.wait) && typeof value.event === "string",
+  { source, field: "legacy" });
+  // Only nested, source-recorded browser action coordinates can select an
+  // archived action. The wait UUID, action ID and source basename are not
+  // process incarnations. Proxy/worker records without that scoped identity
+  // do not certify a browser action or share its monotonic clock.
+  const action = value.action;
+  if (source.role !== "browser" || !object(action) || !isOpeningId(action.id) ||
+    !Number.isSafeInteger(action.revision) || action.revision < 0 ||
+    typeof value.process !== "string" || !/^[A-Za-z0-9_.-]{1,40}$/.test(value.process) ||
+    typeof value.phase !== "string" || !["begin", "end", "event"].includes(value.phase)) return null;
+  const safe = { version: 1, clock: "browser", action: action.id, revision: action.revision,
+    row: value.process, event: value.phase, at: value.at };
+  if (number(action.startedAt)) safe.originAt = action.startedAt;
+  // C6/C6a presentation end, C7 readiness, and A0 outcome have different
+  // fields. Keep only the reported numbers, never infer missing endpoints.
+  for (const field of ["startedAt", "endedAt", "duration", "frameAt", "confirmedAt", "elapsedMs", "firstAdvancingFrameAt", "mediaTime", "presentedFrames"]) {
+    if (number(value[field])) safe[field] = value[field];
+  }
+  for (const field of ["audioReady", "audioRequired"]) if (typeof value[field] === "boolean") safe[field] = value[field];
+  if (["ok", "advancing-with-decoded-audio"].includes(value.outcome)) safe.outcome = value.outcome;
+  return safe;
+}
+
+function legacyFrameEndpoint(text) {
+  // Published server loading.js emits these observation fields in this order;
+  // "state=pending" diagnostics carry no physical frame mark.
+  const field = "([0-9]+(?:\\.[0-9]+)?)";
+  const result = new RegExp(`^action=([A-Za-z0-9_-]+) revision=([0-9]+) frameAt=${field} confirmedAt=${field} elapsedMs=${field} mediaTime=${field} audioReady=true$`).exec(text);
+  if (!result || !isOpeningId(result[1])) return null;
+  const [revision, frameAt, confirmedAt, elapsedMs, mediaTime] = result.slice(2).map(Number);
+  if (!Number.isSafeInteger(revision) || ![frameAt, confirmedAt, elapsedMs, mediaTime].every(number) ||
+    confirmedAt < frameAt || elapsedMs > frameAt) return null;
+  return { version: 1, clock: "browser", action: result[1], revision, row: "C7", event: "frame-endpoint", at: frameAt,
+    frameAt, confirmedAt, elapsedMs, mediaTime, audioReady: true };
+}
+
+function readLegacyLine(bytes, source, accumulator, page) {
+  const clean = decodeLine(bytes, source);
+  if (!clean) return;
+  const prefix = source.role === "browser" ? LEGACY_BROWSER : LEGACY_PROXY;
+  const text = clean.replace(prefix, "");
+  const hasPrefix = text !== clean;
+  let observed = null;
+  if (hasPrefix && text.startsWith(MARKER) || clean.startsWith(MARKER) || clean.startsWith("{")) {
+    if (++accumulator.count > accumulator.maxRecords) throw new InputError("limit-exceeded", { source });
+    let row;
+    try {
+      const payload = hasPrefix ? text : clean;
+      row = JSON.parse(payload.startsWith(MARKER) ? payload.slice(MARKER.length) : payload);
+      if (typeof row?.msg === "string" && row.msg.startsWith(MARKER)) row = JSON.parse(row.msg.slice(MARKER.length));
+    } catch {
+      // The #262 selected archive exports contain physically truncated
+      // wrappers. Keep their original blanked-out neighbors and each exact
+      // failure locator; do not repair JSON or discard the surviving tape.
+      accumulator.diagnostics.push(diagnostic("truncated-historical-record", { source, affects: ["capture", "logging"] }));
+      return;
+    }
+    observed = legacyPayload(row, source);
+  } else if (hasPrefix) {
+    if (source.role === "browser" && LEGACY_ENDPOINT.test(text)) {
+      if (++accumulator.count > accumulator.maxRecords) throw new InputError("limit-exceeded", { source });
+      observed = legacyFrameEndpoint(text.replace(LEGACY_ENDPOINT, ""));
+    }
+  } else {
+    throw new InputError("invalid-input", { source });
+  }
+  if (observed) accumulator.legacy.push({ page, record: observed, source });
+}
+
+async function readTape(path, role, capture, adapter, accumulator, page) {
+  let lineNo = 0;
+  let line = Buffer.alloc(0);
+  const legacy = capture.format === "legacy";
+  const lineLimit = legacy ? MAX_LEGACY_LINE_BYTES : MAX_TYPED_LINE_BYTES;
+  const linesLimit = legacy ? MAX_LEGACY_LINES : MAX_TYPED_LINES;
+  const append = part => {
+    if (line.length + part.length > lineLimit) {
+      throw new InputError("limit-exceeded", { source: location(role, lineNo + 1) });
+    }
+    line = Buffer.concat([line, part]);
+  };
+  const emit = () => {
+    if (lineNo >= linesLimit) throw new InputError("limit-exceeded", { source: location(role, lineNo + 1) });
+    const source = location(role, ++lineNo);
+    if (legacy) {
+      readLegacyLine(line, source, accumulator, page);
+      line = Buffer.alloc(0);
+      return;
+    }
+    const row = parseLine(line, source);
+    line = Buffer.alloc(0);
+    if (row === null) return;
+    if (++accumulator.count > accumulator.maxRecords || ++accumulator.typedCount > MAX_TYPED_RECORDS) {
+      throw new InputError("limit-exceeded", { source });
+    }
+    accumulator.records.push(validateTyped(row, source, adapter));
+  };
+  accumulator.bytes += await regularFile(path, Math.min(MAX_FILE_BYTES, MAX_CAPTURE_BYTES - accumulator.bytes), location(role), chunk => {
+    let start = 0;
+    for (let end = chunk.indexOf(10); end !== -1; end = chunk.indexOf(10, start)) {
+      append(chunk.subarray(start, end));
+      emit();
+      start = end + 1;
+    }
+    append(chunk.subarray(start));
+  });
+  if (line.length) emit();
+}
+
+function ownerFinding(code, role, owner, source, details = {}) {
+  return diagnostic(code, { identity: owner === null ? null : { owner }, source: source ?? location(role, null, owner),
+    affects: ["capture", "logging"], ...details });
+}
+
+export function canonicalRecords(records, diagnostics = []) {
+  const slots = new Map();
+  const disputed = new Set();
+  for (const entry of records) {
+    const { record, source } = entry;
+    const key = JSON.stringify([record.incarnation, record.sequence]);
+    const prior = slots.get(key);
+    if (!prior) slots.set(key, entry);
+    else if (actualTraceRecordKey(record) !== actualTraceRecordKey(prior.record)) {
+      disputed.add(key);
+      diagnostics.push(ownerFinding("conflicting-duplicate", source.role, record.incarnation, source,
+        { affects: ["capture", "logging", "integration"] }));
+    } else {
+      diagnostics.push(ownerFinding("duplicate-record", source.role, record.incarnation, source, { affects: [] }));
+    }
+  }
+  return [...slots].filter(([key]) => !disputed.has(key)).map(([, entry]) => entry)
+    .sort((a, b) => compareText(a.record.incarnation, b.record.incarnation) || a.record.sequence - b.record.sequence);
+}
+
+function validateStream(role, owner, rows, capture, diagnostics, observations) {
+  const mark = (code, entry, details = {}) => diagnostics.push(ownerFinding(code, role, owner.incarnation, entry?.source, details));
+  if (!rows.length) {
+    mark("missing-stream");
+    return null;
+  }
+  const first = rows[0], last = rows.at(-1);
+  let continuous = true;
+  let prior = first;
+  for (const entry of rows) {
+    const { record } = entry;
+    if (record.producer !== first.record.producer) {
+      mark("invalid-order", entry, { field: "producer" });
+      continuous = false;
+    }
+    if (entry !== first && record.sequence !== prior.record.sequence + 1) {
+      mark("truncated-stream", entry, { field: "sequence" });
+      continuous = false;
+    }
+    if ((record.observedAt ?? record.at) < (prior.record.observedAt ?? prior.record.at)) {
+      mark("invalid-order", entry, { field: "observedAt" });
+      continuous = false;
+    }
+    if (record.event === "loss" || record.event === "discontinuity") {
+      mark(record.event === "loss" ? "truncated-stream" : "clock-epoch", entry);
+      continuous = false;
+    }
+    prior = entry;
+  }
+  if (capture.format === "legacy" || capture.mode === "partial") {
+    mark("missing-capture-boundary", first, { field: "mode" });
+    return null;
+  }
+  if (capture.mode === "stream") {
+    const begin = first.record.event === "stream" && first.record.phase === "begin" && first.record.sequence === 1;
+    const end = last.record.event === "stream" && last.record.phase === "end" && last.record.highWater === last.record.sequence;
+    const stray = rows.find(entry => entry.record.event === "stream" &&
+      (entry.record.phase === "begin" && entry !== first || entry.record.phase === "end" && entry !== last));
+    if (!begin) mark("missing-capture-boundary", first, { field: "begin" });
+    if (!end) mark("truncated-stream", last, { field: "end" });
+    if (stray) mark("invalid-order", stray, { field: "stream" });
+    if (begin && end && continuous && !stray) return {
+      role, mode: capture.mode, fromSequence: first.record.sequence, throughSequence: last.record.sequence,
+      start: first.source, end: last.source
+    };
+    return null;
+  }
+  const { fromSequence, throughSequence, start, end } = owner;
+  // The target's own first/last rows only show which rows were supplied.
+  // Both external receipt locators must independently name the exact
+  // original endpoints and match the actual native delivery scope/identity.
+  const beginWitness = windowWitness(start, role, owner.incarnation, fromSequence, first, observations);
+  const endWitness = windowWitness(end, role, owner.incarnation, throughSequence, last, observations);
+  if (!beginWitness || !endWitness || beginWitness.incarnation !== endWitness.incarnation ||
+      beginWitness.sequence > endWitness.sequence || !positive(fromSequence) || !positive(throughSequence) ||
+      throughSequence < fromSequence || first.record.sequence !== fromSequence || last.record.sequence !== throughSequence) {
+    mark("missing-capture-boundary", first, { field: "window" });
+    return null;
+  }
+  if (!continuous) return null;
+  return { role, mode: capture.mode, fromSequence, throughSequence, start, end };
+}
+
+export function windowWitness(bound, role, incarnation, sequence, target, observations) {
+  if (!bound || bound.role === role || !bound.owner || !positive(bound.sequence) || !positive(sequence)) return null;
+  const entry = observations.get(JSON.stringify([bound.role, bound.line]));
+  if (!entry || entry.source.owner !== bound.owner || entry.source.sequence !== bound.sequence) return null;
+  const witness = entry.record;
+  const record = target.record;
+  const predecessor = witness.predecessor;
+  if (witness.producer !== "browser" || witness.event !== "delivery-edge" ||
+    witness.phase !== "receive" || witness.row !== "Drain" || witness.kind !== "done-marker" ||
+    witness.reason !== undefined || witness.outcome !== undefined && witness.outcome !== "success" ||
+    witness.direction !== "down" || record.event !== "delivery-edge" || record.producer !== "proxy" ||
+    record.row !== "Drain" || record.kind !== "done-marker" || record.phase !== "dispatch" ||
+    record.direction !== "down" || record.outcome !== undefined && record.outcome !== "success" || record.reason !== undefined ||
+    !record.scope || !witness.scope || record.request === undefined || record.wire === undefined ||
+    !predecessor || predecessor.owner !== incarnation || predecessor.sequence !== sequence ||
+    predecessor.op !== record.op || predecessor.phase !== record.phase ||
+    record.incarnation !== incarnation || record.sequence !== sequence ||
+    !["request", "wire", "traffic"].every(field => record[field] === witness[field]) ||
+    !["page", "action", "revision", "consumer", "generation", "seekId"].every(field => record.scope[field] === witness.scope[field])) return null;
+  return witness;
+}
+
+function captureBounds(scenario, records, diagnostics) {
+  const groups = new Map();
+  for (const entry of records) {
+    const key = JSON.stringify([entry.source.role, entry.record.incarnation]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(entry);
+  }
+  const observations = new Map(records.map(entry => [JSON.stringify([entry.source.role, entry.source.line]), entry]));
+  const boundedOwners = new Map();
+  for (const role of ROLES) {
+    const capture = scenario.captures[role];
+    if (!capture) continue;
+    if (!capture.owners.length) diagnostics.push(ownerFinding("missing-stream", role, null, null));
+    for (const owner of capture.owners) {
+      const key = JSON.stringify([role, owner.incarnation]);
+      const bounds = validateStream(role, owner, groups.get(key) ?? [], capture, diagnostics, observations);
+      if (bounds) boundedOwners.set(owner.incarnation, bounds);
+      groups.delete(key);
+    }
+  }
+  for (const rows of groups.values()) {
+    const { record, source } = rows[0];
+    diagnostics.push(ownerFinding("missing-capture-boundary", source.role, record.incarnation, source, { field: "owners" }));
+  }
+  return boundedOwners;
+}
+
+export async function readInputs(args) {
+  const maxRecords = args.maxRecords ?? MAX_RECORDS;
+  ensure(positive(maxRecords) && maxRecords <= MAX_RECORDS, { field: "max-records" });
+  ensure(args.scenario && args.browser && args.proxy, { field: "files" });
+  const scenario = await readManifest(args);
+  const accumulator = { bytes: 0, count: 0, typedCount: 0, maxRecords, records: [], legacy: [], diagnostics: [] };
+  const adapter = contractAdapter(scenario.producerVersions.contract);
+  for (const role of ROLES) {
+    if (args[role] !== undefined) await readTape(args[role], role, scenario.captures[role], adapter, accumulator, scenario.actions[0].page);
+  }
+  const records = canonicalRecords(accumulator.records, accumulator.diagnostics);
+  const boundedOwners = captureBounds(scenario, records, accumulator.diagnostics);
+  return { scenario, records, candidates: accumulator.records, legacy: accumulator.legacy, diagnostics: accumulator.diagnostics, boundedOwners };
+}

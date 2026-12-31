@@ -23,7 +23,7 @@ that `services/torrent/worker/protocol.js` names and those that are sent SHALL b
 ### Requirement: A refused message ends the wait for it and changes nothing else
 
 A message that is not an event of the contract from the other thread SHALL be dropped with one line `[contract] dropped type= reason= path= from=main-thread|torrent-thread`, at most 20 for each side. The torrent
-thread SHALL run nothing for it, and SHALL answer it with `thread.error` when its `id` is a UUID, unless it is `fragment-done`. On the main thread the question or the read that its `causationid` names SHALL end
+thread SHALL run nothing for it, and SHALL answer it with `thread.error` when its `id` is a UUID, unless it is `fragment-done` or `sync`. On the main thread the question or the read that its `causationid` names SHALL end
 with an error; for a read the main thread SHALL also send `fragment-done` and `cancel-read`.
 
 #### Scenario: A question with a wrong field (AC 2.2)
@@ -66,3 +66,23 @@ SHALL stay in place until the main thread sends `fragment-done`.
 #### Scenario: A fragment (AC 2.1)
 - **WHEN** the shared memory of a fragment changes after the fragment was sent
 - **THEN** the main thread sees the change, and it sends `fragment-done` only when the reader lets the fragment go
+
+### Requirement: No answer overtakes a fact
+
+The torrent thread SHALL write what has changed of its facts before it sends an answer, `file-complete` or `holdings-changed`.
+
+#### Scenario: After an allowance (AC 7)
+- **WHEN** the main thread gives the torrent thread a share of the disk or of memory and the answer has come
+- **THEN** the number it reads is the one after that share
+
+#### Scenario: A complete file (AC 7)
+- **WHEN** the main thread is told that a file is complete
+- **THEN** the file is on its list
+
+### Requirement: A wrong message of the store is answered to nobody
+
+A `thread.sync` message that is not of the contract SHALL be dropped with one line, and no `thread.error` SHALL be sent for it.
+
+#### Scenario: Without a store (AC 2.2)
+- **WHEN** a `thread.sync` message has no `subject`
+- **THEN** one line is written, nothing is sent and the facts stay

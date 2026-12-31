@@ -32,6 +32,7 @@ async function responderOf({ run = () => true, links, port } = {}) {
     port: port ?? { postMessage: (message, transfer = []) => { posted.push(message); transferred.push(transfer); } },
     run: (event, opening) => { ran.push({ event, opening }); return run(event, opening); },
     links,
+    facts: { receive() {}, flush() {} },
     fragmentDone: (id) => { settled.push(id); },
     warn: (line) => { lines.push(line); }
   });
@@ -214,6 +215,13 @@ test("the nonce of an opening is taken from the question that adds a source and 
     assert.ok(!Object.hasOwn(side.posted.at(-1).data, "openingLink"), "another question has none");
   }
   assert.deepEqual(taken, [openingLink, openingLink]);
+  // What is returned cannot cross to the other thread.
+  const posted = [];
+  const port = { postMessage: (message) => { structuredClone(message); posted.push(message); } };
+  const side = await responderOf({ run: () => () => {}, links, port });
+  await side.receive(question);
+  await side.receive(threadSample("held-torrents"));
+  assert.deepEqual(posted.map((message) => [typeOf(message), message.data.openingLink, Object.hasOwn(message.data, "openingLink")]), [["thread.error", openingLink, true], ["thread.error", undefined, false]]);
 });
 
 test("the torrent thread has one way to send and one to receive", () => {

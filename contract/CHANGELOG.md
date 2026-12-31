@@ -1,5 +1,11 @@
 # @torrent-tv/contract
 
+## 0.18.0
+
+### Minor Changes
+
+- The contract describes what the proxy's torrent thread holds as facts that it alone writes, and the answers between the proxy's threads that carried copies of them are shorter.
+
 ## 0.17.0
 
 ### Minor Changes

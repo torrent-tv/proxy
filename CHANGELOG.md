@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.123.0
+
+### Minor Changes
+
+- A film whose finished file was removed from the disk or cut short by a power cut is read from the torrent at once, where playback could fail before.
+
 ## 2.122.0
 
 ### Minor Changes

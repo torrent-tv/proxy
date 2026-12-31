@@ -97,28 +97,27 @@ async function waitForTorrent(torrentPool, sourceType, source, req, reply) {
  * told us is needed to find the file, which is the point — asking the torrent
  * would add it back.
  *
- * @param {{ wholeFiles?: Map<string, { path: string, length: number, name: string }> }} torrentPool
+ * @param {{ wholeFiles?: { get: (key: string) => { path: string, length: number, name: string } | undefined } }} torrentPool
  * @param {string} sourceKey
  * @param {number} fileIndex
  * @returns {{ path: string, length: number, name: string } | null}
  */
 function wholeFileFor(torrentPool, sourceKey, fileIndex) {
-  const held = torrentPool?.wholeFiles;
-  if (!(held instanceof Map) || held.size === 0 || !sourceKey.startsWith("torrent:")) {
+  if (!sourceKey.startsWith("torrent:")) {
     return null;
   }
   const infoHash = sourceKey.slice("torrent:".length).toLowerCase();
-  return held.get(`${infoHash}/${fileIndex}`) ?? null;
+  return torrentPool?.wholeFiles?.get(`${infoHash}/${fileIndex}`) ?? null;
 }
 
 /**
  * Acquire the whole file a response can continue from, if there is one.
  *
  * Any failure to acquire it leaves the response on the torrent, which can still
- * answer; a file the disk owner removed is also forgotten here, as the route
- * does before headers.
+ * answer. A file that is gone leaves the list when the torrent thread, whose list
+ * it is, takes it off.
  *
- * @param {{ wholeFiles?: Map<string, { path: string, length: number, name: string }>, acquireWholeFile: (source: { sourceKey: string, fileIndex: number }) => Promise<{ length: number, stream: (start: number, end: number, onRead: (length: number) => void) => import("node:stream").Readable | null, release: () => Promise<unknown> } | null> }} torrentPool
+ * @param {{ wholeFiles?: { get: (key: string) => { path: string, length: number, name: string } | undefined }, acquireWholeFile: (source: { sourceKey: string, fileIndex: number }) => Promise<{ length: number, stream: (start: number, end: number, onRead: (length: number) => void) => import("node:stream").Readable | null, release: () => Promise<unknown> } | null> }} torrentPool
  * @param {string} sourceKey
  * @param {number} fileIndex
  * @param {number} length - The length the response was promised for.
@@ -132,26 +131,16 @@ async function acquireWholeFileRead(torrentPool, sourceKey, fileIndex, length) {
   try {
     const read = await torrentPool.acquireWholeFile({ sourceKey, fileIndex });
     if (!read) {
-      forgetWholeFile(torrentPool, sourceKey, fileIndex, whole);
       return null;
     }
     if (read.length !== length) {
       await read.release();
-      forgetWholeFile(torrentPool, sourceKey, fileIndex, whole);
       return null;
     }
     return read;
-  } catch (error) {
-    if (error.code === "ENOENT") {
-      forgetWholeFile(torrentPool, sourceKey, fileIndex, whole);
-    }
+  } catch {
     return null;
   }
-}
-
-function forgetWholeFile(torrentPool, sourceKey, fileIndex, whole) {
-  const key = `${sourceKey.slice("torrent:".length).toLowerCase()}/${fileIndex}`;
-  if (torrentPool.wholeFiles?.get(key) === whole) torrentPool.wholeFiles.delete(key);
 }
 
 /**
@@ -254,8 +243,8 @@ export async function handleStreamGet(req, reply, { sourceRegistry, torrentPool,
       try {
         handle = await open(whole.path, "r");
       } catch (error) {
+        // It has just been removed: the torrent answers.
         if (error.code !== "ENOENT") throw error;
-        forgetWholeFile(torrentPool, sourceKey, fileIndex, whole);
       }
       if (handle) {
         await handle.close();

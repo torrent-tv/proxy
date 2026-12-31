@@ -42,7 +42,9 @@ the rate. The target used by the download map retains its full-input meaning.
 
 Completed files are leased from their existing worker-side store without
 opening a torrent. The main thread opens the leased file, checks its length,
-and streams requested offsets in bounded portions. The disk budget counts the
+and streams requested offsets in bounded portions. When there is no file, or
+one of another length, it says so as it releases the lease, and the worker looks
+itself and takes the file off its list. The disk budget counts the
 whole file once as required while any lease exists, and eviction skips it.
 Closing a run leaves its HTTP reads alive; the last response closes the file
 descriptor, releases the worker lease and reapplies the last disk allowance.

@@ -38,6 +38,7 @@ import { CompletedFiles, completedFilesRoot } from "../../storage/files/Complete
 import { pieceFromWholeFiles, pieceIsInWholeFiles } from "../../storage/files/piece-from-whole-file.js";
 import { Command, Event } from "./protocol.js";
 import { createResponder } from "./responder.js";
+import { createTorrentFacts } from "./torrent-facts.js";
 import { filesInUse, filesToKeep, mayRemoveWholeTorrent, readWhileInUse } from "./files-in-use.js";
 import { createWholeSources } from "./whole-sources.js";
 import { wholeFileStats } from "./whole-file-stats.js";
@@ -62,6 +63,7 @@ const { receive, say } = createResponder({
   port: parentPort,
   run: (event, opening) => runCommand(event, opening),
   links: { ipc: (params) => sourceAddJobs.ipc(params), reply: (opening) => sourceAddJobs.reply(opening) },
+  facts: { receive: (event) => facts.receive(event), flush: () => facts.flush() },
   fragmentDone: (readId) => settleFragment(readId),
   warn: (line) => logger.warn(line)
 });
@@ -95,7 +97,7 @@ forwardLogsTo((level, message) => {
 // the hook above had a chance to register. Verified the hard way: with a static
 // import the process still aborted, and the stack named the genuine polyfill.
 const { TorrentPool, connectionsDialledForDestroyedPeer, isMergedMapDemand, resolveDhtBootstrap } = await import("../torrent-pool.js");
-const { SharedPieceStore, collectStoreStats, findSharedStore, machineReserveBytes, memoryClaim, pieceBufferCollection, reviseSpillBudgets, reviseStoreBudgets } =
+const { SharedPieceStore, collectStoreStats, findSharedStore, machineReserveBytes, memoryClaim, onStoresChanged, pieceBufferCollection, reviseSpillBudgets, reviseStoreBudgets, spilledBytes } =
   await import("../../storage/piece-store/shared-piece-store.js");
 
 // Resolved before the client exists, because the client builds its DHT in its
@@ -726,14 +728,15 @@ async function runCommand({ type: command, id, causationid, data: params }, open
       // The disk has one owner and it is on the main thread, where the segments
       // are. What arrives is this thread’s whole share; the stores divide it
       // between themselves.
-      return reviseSpillBudgets(Number(params.bytes));
+      reviseSpillBudgets(Number(params.bytes));
+      return true;
     }
 
     case Command.MEMORY_ALLOWANCE: {
       // Memory has one owner, on the main thread, and it is the same owner the
       // disk has — the two resources trade, so they cannot be divided apart.
       reviseStoreBudgets(Number(params.bytes));
-      return memoryClaim();
+      return true;
     }
 
     case Command.ACQUIRE_WHOLE_FILE: {
@@ -741,24 +744,24 @@ async function runCommand({ type: command, id, causationid, data: params }, open
       const lease = hash === null ? null : completedFiles.acquire(hash, params.fileIndex);
       if (!lease) return null;
       wholeFileReaders.set(id, lease);
-      return { token: id, path: lease.path, length: lease.length, name: lease.name, heldBytes: completedFiles.bytes };
+      return { token: id, path: lease.path, length: lease.length, name: lease.name };
     }
 
     case Command.RELEASE_WHOLE_FILE: {
       const lease = wholeFileReaders.get(params.token);
       wholeFileReaders.delete(params.token);
-      const after = await lease?.release();
+      const after = await lease?.release({ isGone: params.isGone });
       if (after?.removed) holdingsChanged();
-      return completedFiles.bytes;
+      return true;
     }
 
     case Command.WHOLE_FILES_ALLOWANCE: {
       // Whole files are held on this thread and the disk has one owner, on the
-      // other. What arrives is their share; what goes back is what they hold
-      // after it, which is what the owner divides by next time.
+      // other. What arrives is their share; what they hold after it is a fact
+      // (`torrent-facts.js`) that reaches the owner before this answer.
       const after = await completedFiles.allow(Number(params.bytes));
       if (after.removed > 0) holdingsChanged();
-      return after.bytes;
+      return true;
     }
 
     case Command.CPU_PROFILE: {
@@ -998,6 +1001,9 @@ setInterval(() => {
       );
     }
   }
+  // How often the facts change (`torrent-facts.js`), which only a real download shows.
+  const factsSent = facts.report();
+  if (factsSent !== null) logger.info(factsSent);
 }, STORE_REPORT_INTERVAL_MS).unref();
 
 /**
@@ -1115,17 +1121,42 @@ function holdingsChanged() {
  * Files this proxy has downloaded whole. One directory, two readers of it: this
  * thread writes them, the main thread serves them without asking anybody.
  */
-const completedFiles = new CompletedFiles({ root: completedFilesRoot() });
+const completedFiles = new CompletedFiles({ root: completedFilesRoot(), onChange: () => facts.changed() });
+/** What this thread holds, for the main thread to read. */
+const facts = createTorrentFacts({
+  readings: {
+    wholeFiles: () => completedFiles.servable(),
+    wholeFileBytes: () => completedFiles.bytes,
+    spilledBytes,
+    memoryClaim
+  },
+  send: ({ type, subject, data }) => say(type, data, { subject }),
+  log: (line) => logger.warn(line)
+});
+onStoresChanged(facts.changed);
 const wholeFileReaders = new Map();
 const wholeSources = createWholeSources({ find: (infoHash, fileIndex) => completedFiles.find(infoHash, fileIndex) });
 
-/** Adopted files and newly completed files state the same availability event. */
+/**
+ * Adopted files and newly completed files state the same availability event. Called where the lengths of a torrent's
+ * files become known, which a file of an earlier life may wait for.
+ */
 function announceWholeFiles(sourceKey, description) {
+  sayWholeFiles(sourceKey, description);
+  void completedFiles.adopt((infoHash, fileIndex) =>
+    (infoHash === description?.infoHash ? description.files?.[fileIndex]?.length ?? null : null)
+  ).then((adopted) => {
+    if (adopted === 0) return;
+    sayWholeFiles(sourceKey, description);
+    holdingsChanged();
+  });
+}
+
+function sayWholeFiles(sourceKey, description) {
   for (const file of description?.files ?? []) {
     const held = completedFiles.peek(description.infoHash, file.index);
     if (!held || held.length !== file.length) continue;
-    say(Event.FILE_COMPLETE, { sourceKey, infoHash: description.infoHash,
-      fileIndex: file.index, path: held.path, length: held.length, name: file.name });
+    say(Event.FILE_COMPLETE, { sourceKey, fileIndex: file.index });
   }
 }
 
@@ -1258,14 +1289,7 @@ async function keepWholeFiles() {
               "the film was on this disk twice and is not any more"
             );
           }
-          say(Event.FILE_COMPLETE, {
-            sourceKey,
-            infoHash,
-            fileIndex,
-            path: kept.path,
-            length: kept.length,
-            name: kept.name
-          });
+          say(Event.FILE_COMPLETE, { sourceKey, fileIndex });
           announcedNow = true;
           holdingsChanged();
         }

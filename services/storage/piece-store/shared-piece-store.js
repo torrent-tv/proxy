@@ -53,7 +53,26 @@ import { PieceDiskStore } from "./piece-disk-store.js";
  * @type {Set<SharedPieceStore>}
  */
 const liveStores = new Set();
+/** Told that `memoryClaim()` or `spilledBytes()` may say something else now. @type {Set<() => void>} */
+const changeListeners = new Set();
 let assignedMemoryAllowance = null;
+
+/**
+ * Hear of every change of `memoryClaim()` and of `spilledBytes()`. The call says
+ * that something moved and not what: whoever wants the sums takes them once for
+ * many calls.
+ *
+ * @param {() => void} listener - Called in the middle of the store's own work, so it only takes a note.
+ * @returns {() => void} Ends it.
+ */
+export function onStoresChanged(listener) {
+  changeListeners.add(listener);
+  return () => { changeListeners.delete(listener); };
+}
+
+function storesChanged() {
+  for (const listener of changeListeners) listener();
+}
 
 export function collectStoreStats() {
   return [...liveStores].map((store) => store.stats());
@@ -543,9 +562,13 @@ export class SharedPieceStore {
       // heads, over the allowance, dropped as a duplicate, or forgotten while a
       // spill finished. One listener instead of a list of call sites to
       // remember, which is what let the announcement be missed at three of them.
-      onForgotten: (index) => this.#announceGoneIfNowhere(index)
+      onForgotten: (index) => {
+        storesChanged();
+        this.#announceGoneIfNowhere(index);
+      }
     });
     liveStores.add(this);
+    storesChanged();
   }
 
   stats() {
@@ -770,6 +793,7 @@ export class SharedPieceStore {
     // up. The allowance falling is the moment to ask, because that is when the
     // machine has been shown to need the memory.
     const releasedBlocks = this.sweepFreeBlocks();
+    storesChanged();
     return {
       name: this.#name,
       ceilingBytes: this.#growthCeiling * this.#chunkLength,
@@ -853,6 +877,7 @@ export class SharedPieceStore {
       return null;
     }
     for (const index of unique) this.#lru.pin(index);
+    storesChanged();
     let held = true;
     return () => {
       if (!held) return;
@@ -877,6 +902,7 @@ export class SharedPieceStore {
       this.#beyondTheMachine = true;
       this.#wake();
     }
+    storesChanged();
   }
 
   unpin(index) {
@@ -1066,9 +1092,13 @@ export class SharedPieceStore {
     return spill;
   }
 
-  /** Something actually moved: wake whoever is waiting and restart the clock. */
+  /**
+   * Something actually moved: wake whoever is waiting and restart the clock. A
+   * piece that came into memory, was written out or was let go says so here.
+   */
   #noteProgress() {
     this.#lastProgressAt = Date.now();
+    storesChanged();
     this.#wake();
   }
 
@@ -1093,6 +1123,8 @@ export class SharedPieceStore {
       || (this.#admittedAt.length > 0 && now - this.#admittedAt[0] > ARRIVAL_WINDOW_MS)) {
       this.#admittedAt.shift();
     }
+    // The rate is part of what the store asks for (`slackPieces`).
+    storesChanged();
   }
 
   /**
@@ -1432,6 +1464,7 @@ export class SharedPieceStore {
     this.#buffers.delete(victim);
     this.#lru.remove(victim);
     this.#outstandingPieces += 1;
+    storesChanged();
     this.#noteEviction(protectionYielded, distance);
 
     try {
@@ -1920,6 +1953,7 @@ export class SharedPieceStore {
    */
   protectRange(readerId, from, to, urgency, deadlineAt, priority, memoryRequired = true) {
     this.#lru.protect(readerId, from, to, urgency, deadlineAt, priority, memoryRequired);
+    storesChanged();
     // A READER DECLARES ITSELF IN A MOMENT; the allowance was re-derived once a
     // minute. Between the two a read met whatever the store had shrunk to while
     // nobody was reading, and a claim gives up after five seconds — twelve
@@ -1940,6 +1974,7 @@ export class SharedPieceStore {
 
   releaseProtection(readerId) {
     this.#lru.unprotect(readerId);
+    storesChanged();
   }
 
   warmRange(from, to, limit = Math.max(1, Math.floor(this.#growthCeiling / 4))) {
@@ -1984,6 +2019,7 @@ export class SharedPieceStore {
   close(callback = () => undefined) {
     this.#closed = true;
     liveStores.delete(this);
+    storesChanged();
     this.#buffers.clear();
     this.#spilledAt.clear();
     this.#counters.blocksReleased += this.#blocksAllocated;
@@ -1998,6 +2034,7 @@ export class SharedPieceStore {
   destroy(callback = () => undefined) {
     this.#closed = true;
     liveStores.delete(this);
+    storesChanged();
     this.#buffers.clear();
     this.#spilledAt.clear();
     this.#counters.blocksReleased += this.#blocksAllocated;
@@ -2019,4 +2056,9 @@ export function memoryClaim() {
     held: stores.reduce((sum, store) => sum + store.residentBytes, 0),
     wanted: stores.reduce((sum, store) => sum + store.wantedBytes, 0)
   };
+}
+
+/** What the spilled pieces of all stores in this thread weigh on disk, for the owner of the disk. */
+export function spilledBytes() {
+  return [...liveStores].reduce((sum, store) => sum + store.spilledBytes, 0);
 }

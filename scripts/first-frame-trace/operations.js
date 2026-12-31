@@ -1,8 +1,9 @@
 import { activation, buildDecisions } from "./activation.js";
 import { choose, currentOccurrenceScope, scoped, slot } from "./action.js";
-import { diagnostic, OBSERVATION_EVENTS } from "./intake.js";
+import { diagnostic, InputError, OBSERVATION_EVENTS } from "./intake.js";
 import { hasObservationRequest, observationRequestKey, observationRequests, sameObservationScope } from "./evidence.js";
 import { inventoryForContract, recordRows } from "./inventory.js";
+import { MAX_LINK_EXPANSION } from "./physical.js";
 
 const coords = ["revision", "attempt", "generation", "consumer", "request", "seekId", "job", "op", "resource", "epoch",
   "track", "output", "selection", "run", "segment", "item", "buffer", "result", "gate", "overlaySequence", "forecastRevision"];
@@ -57,13 +58,82 @@ function identityFor(selected, record, witness = {}) {
   return { page: selected.page, action: selected.action, ...values, owner: record.jobOwner ?? record.incarnation };
 }
 
-function addBinding(bindings, id, entry) {
+export function createAuditBindingBudget() {
+  let used = 0;
+  return { get used() { return used; }, charge(count, source, field = "binding-expansion") {
+    if (used + count > MAX_LINK_EXPANSION) throw new InputError("limit-exceeded", {
+      field, source, limit: MAX_LINK_EXPANSION, attempted: used + count
+    });
+    used += count;
+  } };
+}
+
+function addBinding(bindings, id, entry, audit) {
   const list = bindings.get(id) ?? [];
-  if (!list.some(({ record }) => record.incarnation === entry.record.incarnation && record.sequence === entry.record.sequence)) list.push(entry);
+  // Audit admission has already canonicalized each owner/sequence slot and
+  // the traversal visits it once. Do not compare it with all earlier slots.
+  if (audit || !list.some(({ record }) => record.incarnation === entry.record.incarnation && record.sequence === entry.record.sequence)) list.push(entry);
   bindings.set(id, list);
 }
 
-function collect(entries, selected, lifecycle, focused, contractVersion) {
+function auditOpeningIndex(opening) {
+  const result = new Map();
+  for (const [key, links] of opening) {
+    const scopes = new Map(), all = [];
+    for (const link of links) {
+      const scope = deliveryScopeKey(link.record.scope);
+      if (!scopes.has(scope)) scopes.set(scope, { all: [], attempts: new Map() });
+      const group = scopes.get(scope);
+      if (group.attempts.has(link.record.attempt)) continue;
+      group.attempts.set(link.record.attempt, { link, order: all.length });
+      group.all.push(link);
+      all.push(link);
+    }
+    result.set(key, { all, scopes });
+  }
+  return result;
+}
+
+function auditOpeningBindings(index, record) {
+  const group = index.get(openKey(record));
+  if (!group) return [];
+  if (!record.scope) return group.all;
+  const scope = group.scopes.get(deliveryScopeKey(record.scope));
+  if (!scope) return [];
+  if (record.attempt === undefined) return scope.all;
+  // Preserve the original first-link rule and sequence order for the only
+  // two possible exact matches: the named attempt and an absent attempt.
+  return [scope.attempts.get(record.attempt), scope.attempts.get(undefined)].filter(Boolean)
+    .sort((a, b) => a.order - b.order).map(value => value.link);
+}
+
+function auditWorkIndex(work) {
+  const result = new Map();
+  for (const [key, bindings] of work) {
+    const revisions = new Map();
+    for (const binding of bindings) {
+      const revision = binding.record.revision;
+      if (!revisions.has(revision)) revisions.set(revision, []);
+      revisions.get(revision).push(binding);
+    }
+    result.set(key, revisions);
+  }
+  return result;
+}
+
+function auditDeliveryIndex(delivery) {
+  const result = new Map();
+  for (const [key, entries] of delivery) {
+    const attempts = new Map();
+    for (const entry of entries) if (["buffer-attached", "append-media"].includes(entry.record.kind) && !attempts.has(entry.record.attempt)) {
+      attempts.set(entry.record.attempt, entry);
+    }
+    result.set(key, attempts);
+  }
+  return result;
+}
+
+function collect(entries, selected, lifecycle, focused, contractVersion, budget = null) {
   const opening = new Map();
   const work = new Map();
   const delivery = new Map();
@@ -75,14 +145,18 @@ function collect(entries, selected, lifecycle, focused, contractVersion) {
     const { record } = entry;
     if (!scoped(record, selected)) continue;
     if (record.event === "opening-link" || record.event === "opening-witness" && record.op && record.resource) {
-      if (record.phase === "attach" || record.phase === "retain" || record.event === "opening-witness") addBinding(opening, openKey(record), entry);
+      if (record.phase === "attach" || record.phase === "retain" || record.event === "opening-witness") addBinding(opening, openKey(record), entry, budget);
     } else if (record.event === "dependency" && record.phase === "attach") {
-      addBinding(work, jobKey(record), entry);
+      addBinding(work, jobKey(record), entry, budget);
     } else if (record.event === "delivery-edge") {
 
-      addBinding(delivery, deliveryOperationKey(record), entry);
+      addBinding(delivery, deliveryOperationKey(record), entry, budget);
     }
   }
+
+  const openingIndex = budget ? auditOpeningIndex(opening) : null;
+  const workIndex = budget ? auditWorkIndex(work) : null;
+  const deliveryIndex = budget ? auditDeliveryIndex(delivery) : null;
 
   for (const { event, marker, proof } of focused) {
     for (const [key, row] of Object.entries(proof.rows)) for (const op of row.operations ?? []) {
@@ -122,36 +196,57 @@ function collect(entries, selected, lifecycle, focused, contractVersion) {
     const direct = scoped(record, selected) && record.event !== "dependency";
     if (record.event === "delivery-range" && direct) {
 
-      const candidates = (delivery.get(deliveryOperationKey(record)) ?? []).filter(({ record: fact }) =>
-        (fact.kind === "buffer-attached" || fact.kind === "append-media") &&
-        (record.attempt === undefined || fact.attempt === record.attempt));
-      const attempts = new Set(candidates.map(({ record: fact }) => fact.attempt));
-      const edge = attempts.size === 1 ? candidates[0] : null;
-      if (edge) add(edge.record.row, entry, edge, edge.record);
+      let edge;
+      if (budget) {
+        const attempts = deliveryIndex.get(deliveryOperationKey(record));
+        edge = record.attempt !== undefined ? attempts?.get(record.attempt) : attempts?.size === 1 ? attempts.values().next().value : null;
+      } else {
+        const candidates = (delivery.get(deliveryOperationKey(record)) ?? []).filter(({ record: fact }) =>
+          (fact.kind === "buffer-attached" || fact.kind === "append-media") &&
+          (record.attempt === undefined || fact.attempt === record.attempt));
+        const attempts = new Set(candidates.map(({ record: fact }) => fact.attempt));
+        edge = attempts.size === 1 ? candidates[0] : null;
+      }
+      if (edge) {
+        budget?.charge(1, entry.source);
+        add(edge.record.row, entry, edge, edge.record);
+      }
       continue;
     }
     if (record.event.startsWith("opening-") && record.op && record.resource) {
       const bindings = opening.get(openKey(record));
       if (bindings?.length) {
-        const scopes = new Map();
-        for (const link of bindings) {
-          const s = link.record.scope;
-
-          const id = keyOf(deliveryScopeKey(s), link.record.attempt);
-          if (!scopes.has(id)) scopes.set(id, link);
-        }
-        for (const binding of scopes.values()) {
-
-          if (record.scope && (deliveryScopeKey(record.scope) !== deliveryScopeKey(binding.record.scope) ||
-            record.attempt !== undefined && binding.record.attempt !== undefined && record.attempt !== binding.record.attempt)) continue;
-          for (const key of keys ?? []) add(key, entry, binding);
+        if (budget) {
+          if (keys?.length) {
+            const matches = auditOpeningBindings(openingIndex, record);
+            budget.charge(matches.length * keys.length, entry.source);
+            for (const binding of matches) for (const key of keys) add(key, entry, binding);
+          }
+        } else {
+          const scopes = new Map();
+          for (const link of bindings) {
+            const s = link.record.scope;
+            const id = keyOf(deliveryScopeKey(s), link.record.attempt);
+            if (!scopes.has(id)) scopes.set(id, link);
+          }
+          for (const binding of scopes.values()) {
+            if (record.scope && (deliveryScopeKey(record.scope) !== deliveryScopeKey(binding.record.scope) ||
+              record.attempt !== undefined && binding.record.attempt !== undefined && record.attempt !== binding.record.attempt)) continue;
+            for (const key of keys ?? []) add(key, entry, binding);
+          }
         }
         continue;
       }
     }
     const job = record.job === undefined ? undefined : jobKey(record);
     if (job && work.has(job)) {
-      for (const binding of work.get(job)) {
+      if (budget) {
+        const named = namedJobs.get(job);
+        const rows = keys?.length ? keys : named?.keys ?? [];
+        const matches = record.event === "dependency" ? scoped(record, selected) ? workIndex.get(job).get(record.revision) ?? [] : [] : work.get(job);
+        budget.charge(matches.length * rows.length, entry.source);
+        for (const binding of matches) for (const key of rows) add(key, entry, binding, { ...record, resource: named?.resource });
+      } else for (const binding of work.get(job)) {
         if (record.event === "dependency" && (!direct && !scoped(record, selected) || record.revision !== binding.record.revision)) continue;
         for (const key of keys?.length ? keys : namedJobs.get(job)?.keys ?? []) {
           add(key, entry, binding, { ...record, resource: namedJobs.get(job)?.resource });
@@ -160,7 +255,9 @@ function collect(entries, selected, lifecycle, focused, contractVersion) {
       continue;
     }
     if (!direct && !inputRecords.has(record) && !(record.event === "input" && record.page === selected.page && record.input === selected.action)) continue;
-    for (const key of keys ?? []) if (key !== "FrameScope") add(key, entry);
+    const rows = (keys ?? []).filter(key => key !== "FrameScope");
+    budget?.charge(rows.length, entry.source);
+    for (const key of rows) add(key, entry);
   }
   return represented;
 }
@@ -644,9 +741,24 @@ function operation(item, rule, decisions, facts) {
   const evidence = entries.map(({ source }) => source);
   const own = entries.map(({ record }) => record).filter(record => record.incarnation === item.identity.owner);
   const retained = own.some(record => record.event === "delivery-range" && record.phase === "retained");
-  const provedRetention = decisions.buffer?.entries.some(entry => entries.includes(entry));
+  const budget = decisions.auditBudget;
+  const evidenceSet = budget ? new Set(evidence.map(reference => slot(reference.owner, reference.sequence))) : null;
+  const provedRetention = budget ? retained && entries.some(entry => decisions.auditBufferEntries.has(entry)) :
+    decisions.buffer?.entries.some(entry => entries.includes(entry));
+  const addEvidence = reference => {
+    if (!budget) {
+      if (!evidence.some(loc => loc.owner === reference.owner && loc.sequence === reference.sequence)) evidence.push(reference);
+      return;
+    }
+    const id = slot(reference.owner, reference.sequence);
+    if (evidenceSet.has(id)) return;
+    budget.charge(1, reference, "evidence-link-expansion");
+    evidenceSet.add(id);
+    evidence.push(reference);
+  };
   if (provedRetention && retained) for (const entry of decisions.buffer.entries) {
-    if (!evidence.includes(entry.source)) evidence.push(entry.source);
+    if (budget) addEvidence(entry.source);
+    else if (!evidence.includes(entry.source)) evidence.push(entry.source);
   }
   evidence.sort(locOrder);
   const typed = own.filter(isObservation);
@@ -684,9 +796,7 @@ function operation(item, rule, decisions, facts) {
   // physical sample from its original measured operation.
   const numbers = facts.operationFacts(evidence);
   if (check?.invalid) { numbers.work = null; numbers.service = null; numbers.bounds = emptyBounds(); }
-  for (const reference of [...check?.evidence ?? [], ...span?.evidence ?? []]) {
-    if (!evidence.some(loc => loc.owner === reference.owner && loc.sequence === reference.sequence)) evidence.push(reference);
-  }
+  for (const reference of [...check?.evidence ?? [], ...span?.evidence ?? []]) addEvidence(reference);
   evidence.sort(locOrder);
   const unavailable = own.findLast(record => record.provenance === "unavailable" ||
     ["native-internals", "unsupported", "size-unknown"].includes(record.reason));
@@ -700,9 +810,12 @@ function operation(item, rule, decisions, facts) {
     "excluded" : rule.applicability === "required" || scopedDemand || state !== "unknown" && state !== "eligible" ?
       "required" : rule.applicability;
   const demandReleased = own.some(record => ["opening-link", "dependency"].includes(record.event) && record.phase === "detach");
-  const otherDemand = demandReleased && facts.physical?.jobs?.some(job => job.owner === item.identity.owner &&
-    job.job === (item.identity.job ?? item.identity.op) && job.dependants.some(dependant =>
-      dependant.page !== item.identity.page || dependant.action !== item.identity.action));
+  const knownDemand = budget ? decisions.auditDemands.get(keyOf(item.identity.owner, item.identity.job ?? item.identity.op)) : null;
+  const otherDemand = demandReleased && (budget ? knownDemand && (knownDemand.size > 1 ||
+    knownDemand.size === 1 && !knownDemand.has(keyOf(item.identity.page, item.identity.action))) :
+    facts.physical?.jobs?.some(job => job.owner === item.identity.owner &&
+      job.job === (item.identity.job ?? item.identity.op) && job.dependants.some(dependant =>
+        dependant.page !== item.identity.page || dependant.action !== item.identity.action)));
   const awaitingTerminal = Boolean(startedWithoutTerminal && !otherDemand);
   const settled = !awaitingTerminal && !check?.invalid && (terminal.has(state) || explicitUnknown.has(reason) && own.some(record =>
     ["opening-state", "opening-work", "delivery-edge", "work-service"].includes(record.event)));
@@ -744,13 +857,24 @@ function frameScopeOperations(queries, terminalDue, diagnostics) {
   return results;
 }
 
-export function projectOperations(entries, selected, lifecycle, facts, focused, { marker = null, producerVersions } = {}) {
+export function projectOperations(entries, selected, lifecycle, facts, focused, { marker = null, producerVersions, audit = false, bindingBudget = null } = {}) {
   const contractVersion = producerVersions?.contract;
   const inventory = inventoryForContract(contractVersion);
-  const represented = collect(entries, selected, lifecycle, focused, contractVersion);
+  const budget = audit ? bindingBudget ?? createAuditBindingBudget() : null;
+  const represented = collect(entries, selected, lifecycle, focused, contractVersion, budget);
   const observation = observationAnalysis(entries, selected, lifecycle, marker, contractVersion === "0.18.1");
   const decisions = buildDecisions(entries, selected, lifecycle, marker, focused);
   decisions.observationAnalysis = observation;
+  if (budget) {
+    decisions.auditBudget = budget;
+    decisions.auditBufferEntries = new Set(decisions.buffer?.entries ?? []);
+    decisions.auditDemands = new Map();
+    for (const job of facts.physical?.jobs ?? []) {
+      const id = keyOf(job.owner, job.job);
+      if (!decisions.auditDemands.has(id)) decisions.auditDemands.set(id, new Set());
+      for (const dependant of job.dependants) decisions.auditDemands.get(id).add(keyOf(dependant.page, dependant.action));
+    }
+  }
   decisions.releasedObservations = contractVersion === "0.18.1";
   const diagnostics = [...observation.diagnostics];
   const operations = [];
@@ -764,6 +888,20 @@ export function projectOperations(entries, selected, lifecycle, facts, focused, 
     const rule = isCurrent ? dueByKey.get(item.key) : { applicability: "undecided" };
     if (!rule || rule.applicability === "retired") continue;
     const observed = operation(item, rule, decisions, facts);
+    if (audit) {
+      const entries = [...item.entries.values()];
+      const needsOpening = entries.some(({ record }) => record.event.startsWith("opening-") && record.op && record.resource);
+      const needsDelivery = entries.some(({ record }) => record.event === "delivery-edge" && record.op);
+      if ((observed.value.applicability === "required" || observed.value.state === "cached") &&
+        (needsOpening && !item.proof || needsDelivery && !item.delivery)) {
+        // A direct owner measurement remains in the physical graph, but may
+        // not certify the selected occurrence without its focused proof.
+        Object.assign(observed.value, { state: "unknown", applicability: "required", work: null, service: null,
+          bounds: emptyBounds(), reason: "focused-cut-proof-not-evaluated" });
+        diagnostics.push(diagnostic("focused-cut-proof-not-evaluated", { row: item.key, identity: item.identity,
+          source: observed.value.evidence[0] ?? null, affects: ["logging", "measurement", "calculation", "integration"] }));
+      }
+    }
     const bucket = byKey.get(item.key) ?? [];
     bucket.push(observed);
     byKey.set(item.key, bucket);

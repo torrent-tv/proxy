@@ -1,12 +1,13 @@
 import { hasObservationRequest, observationRequestKey, observationRequests } from './evidence.js';
+import { MAX_AUDIT_RECORDS } from './intake.js';
 import { buildGraph } from './physical-graph.js';
 export { MAX_TRAVERSAL } from './physical-graph.js';
 import { projectResources, projectWork } from './physical-work.js';
 import { actionFields, actionIdentity, choose, clockEpochs, compatible, diagnostic, emptyBounds, entryKey, eventState, group,
   interval, locators, ownerSequence, same, tuple } from './physical-utils.js';
 
-const MAX_GRAPH_NODES = 50_000;
-const MAX_LINK_EXPANSION = 100_000;
+const MAX_GRAPH_NODES = MAX_AUDIT_RECORDS;
+export const MAX_LINK_EXPANSION = 100_000;
 const openingKey = record => tuple(record.incarnation, record.row, record.op, record.resource);
 const genericKey = record => tuple(record.incarnation, record.job);
 const scopeKey = record => tuple(...actionFields.map(field => (record.scope ?? {})[field]));
@@ -77,7 +78,8 @@ function lifecycle(model, epochs, diagnostics) {
   }
 }
 
-function dependants(model, terminals, diagnostics) {
+function dependants(model, terminals, diagnostics, audit = false) {
+  const history = audit ? [] : null;
   const attached = new Map();
   const allScopes = new Map();
   const demandEntries = model.entries.filter(({ record }) => record.event === (model.kind === 'job' ? 'dependency' : 'opening-link'));
@@ -98,13 +100,22 @@ function dependants(model, terminals, diagnostics) {
         diagnostics.push(diagnostic('invalid-order', entry, { field: 'phase' }));
         continue;
       }
-      attached.set(id, { active: true, coordinates, key, source: entry });
+      const demand = { active: true, coordinates, key, source: entry };
+      if (history) {
+        demand.history = { identity: coordinates, state: 'attached', evidence: [entry.source] };
+        history.push(demand.history);
+      }
+      attached.set(id, demand);
       allScopes.set(key, coordinates);
     } else if (['detach', 'satisfy'].includes(record.phase)) {
       if (!prior?.active || record.phase === 'satisfy' && (!model.end || model.end.record.sequence >= record.sequence ||
           model.end.record.outcome !== 'success')) {
         diagnostics.push(diagnostic('missing-dependency', entry, { field: 'phase' }));
         continue;
+      }
+      if (prior.history) {
+        prior.history.state = record.phase === 'detach' ? 'detached' : 'satisfied';
+        prior.history.evidence.push(entry.source);
       }
       if (record.phase === 'detach') attached.delete(id);
       else {
@@ -127,6 +138,7 @@ function dependants(model, terminals, diagnostics) {
   }
   model.dependants = [...new Map([...attached.values()].map(item => [item.key, item.coordinates])).values()];
   model.scopeWitnesses = [...allScopes.values()];
+  if (history) model.demandHistory = history;
 }
 
 const pageEnvelope = record => record.row.startsWith('B8.') || record.row === 'B9' || record.kind.startsWith('append-');
@@ -341,7 +353,7 @@ export function buildPhysical(input, opts = {}) {
     if (model.kind === 'delivery') deliveryLifecycle(model, epochs, diagnostics);
     else {
       lifecycle(model, epochs, diagnostics);
-      dependants(model, terminals, diagnostics);
+      dependants(model, terminals, diagnostics, opts.audit === true);
     }
     model.evidence = locators(model.entries.map(entry => entry.source));
   }
@@ -355,7 +367,8 @@ export function buildPhysical(input, opts = {}) {
   const graph = buildGraph(entries, models, entryModels, genericJobs, openingJobs, opts, epochs, diagnostics);
   const jobs = [...models.values()].map(model => ({ id: model.id, owner: model.owner, job: model.job, resource: model.resource,
     dependants: model.dependants, state: model.state, intervals: model.intervals, work: model.work, service: model.service,
-    evidence: model.evidence, ...(model.ranges ? { ranges: model.ranges } : {}) })).sort((a, b) => a.id.localeCompare(b.id));
+    evidence: model.evidence, ...(model.ranges ? { ranges: model.ranges } : {}),
+    ...(opts.audit && model.demandHistory ? { demandHistory: model.demandHistory } : {}) })).sort((a, b) => a.id.localeCompare(b.id));
   const physical = { jobs, edges: graph.edges, nodes: graph.nodes, resources };
   function operationFacts(evidence) {
     const relevant = new Map();

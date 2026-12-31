@@ -1522,3 +1522,60 @@ are retained without recalculation, prediction scoring or evidence of paint. Per
 supply decoder or future service. Published observations do not make
 unemitted historical inventory boundaries available. Paired installed-field
 acceptance remains governed by the active #603 specification.
+
+
+#### Audit a larger saved typed capture
+
+Use explicit audit mode when the native input exceeds the ordinary inline
+checker limits. It accepts one exact action and a fragment manifest:
+
+```sh
+node scripts/check-first-frame-trace.mjs --audit --scenario scenario.json \
+  --page PAGE --action ACTION --output-dir audit-output
+```
+
+Each typed capture keeps its original `format`, `mode`, and `owners`, and
+adds an ordered `fragments` array. Each descriptor contains `id`, `path`
+(a unique safe relative filename beside the manifest), `bytes`, `records`,
+`sha256` (the 64 lowercase hexadecimal hash of its actual bytes), and
+`sourceLineStart` (the first original role-local source-line locator).
+Partition the original native tape at record boundaries without changing
+incarnations, sequences or records. A fragment boundary is not a trace
+boundary. Except for the final fragment of each role, fill the 4,096-record
+limit or the 8 MiB file limit. Audit keeps the 24 MiB aggregate byte limit
+and the 50,000 existing graph-entry limit for all candidates, including
+retransmissions. Actual content and descriptors must agree. Legacy captures
+and arbitrary input path overrides are refused in audit mode.
+
+The audit evaluates intent and the first-second cut when applicable, or
+one exact cut named by `--cut-sequence N --cut-kind KIND`. It journals all
+native and derived markers for the selected action, marking unselected
+ones `not-replayed`. The journal revision comes from the action's valid
+begin/revise sequence at the marker; `nativeRevision` and source preserve
+the original observation even if that marker is unscoped. Its selected
+prefixes are charged to the existing 80,000 prefix-record-pair limit, not
+a replay of every earlier marker.
+The audit indexes exact operation/scope, request and owner-slot witness
+joins before expansion. It uses the existing 100,000 link-expansion and
+100,000 clock-comparison ceilings for the requested audit, charging actual
+binding joins and matched witness/prefix materialization before performing
+them. A limit is reported explicitly, rather than producing a partial
+operation or graph as complete. The global graph retains independently
+witnessed shared work and validated demand history even when an earlier viewer detached; `currentDependants`
+retains the ordinary graph's current set. A missing focused proof stays
+unknown (`focused-cut-proof-not-evaluated`). Neither a partial capture nor
+an unperformed proof is upgraded to complete evidence.
+
+The JSON summary names bounded NDJSON parts in the empty output directory,
+with section, row count, byte count and SHA-256 for each part. Every part is
+at most 16 MiB. The input digest covers the ordered role digests independently
+of how the same native bytes are fragmented. The `locators` section maps
+native slots to role line, fragment, physical fragment line and original
+source line. The one retrospective graph is emitted as `jobs`, `nodes`,
+`edges`, and `resources`; selected cut graph membership and changed earlier
+values are in `cut-graph`, keyed by cut sequence/kind, section and graph key.
+An unchanged membership key refers to the identical global row; a supplied
+value is the earlier assertion. `cuts` contains the admitted-prefix facts
+and estimate without embedding another copy of the full graph. Resource
+limits are explicit invalid results, never a partial graph represented as
+complete. Standard mode and its inline report retain their existing limits.

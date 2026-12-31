@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.123.4
+
+### Patch Changes
+
+- Add an explicit bounded audit for large saved typed first-frame captures, preserving native owner records, exact selected-cut evidence, and missing capture or replay proof.
+
 ## 2.123.3
 
 ### Patch Changes

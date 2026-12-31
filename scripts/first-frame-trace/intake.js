@@ -1,11 +1,15 @@
 /** Bounded, local, role-preserving intake of first-frame observations. */
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { actualTraceRecordKey, isOpeningId, MAX_ACTUAL_TRACE_BYTES, validateActualTrace } from "../../contract/actual-trace.js";
 
 // Typed captures retain their smaller cap; archived pairs retain up to
 // 12,000 physical lines and 8 MiB each (retained evidence provenance).
 export const MAX_RECORDS = 36_000;
+// The existing physical graph entry ceiling also bounds audit candidates.
+export const MAX_AUDIT_RECORDS = 50_000;
 const MAX_TYPED_RECORDS = 4096;
 const MAX_CAPTURE_BYTES = 24 * 1024 * 1024;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
@@ -102,6 +106,33 @@ export function contractAdapter(value) {
   return null;
 }
 
+// Only names relative to the manifest directory are accepted. Reject nested
+// paths as well as symlink descriptors, without ever resolving attacker paths.
+const artifactName = value => typeof value === "string" && value.length <= 160 && /^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(value);
+function validateFragments(parts, role, totals) {
+  ensure(Array.isArray(parts) && parts.length > 0, { field: "fragments", source: location(role) });
+  for (const [index, part] of parts.entries()) {
+    const source = location(role);
+    ensure(only(part, ["id", "path", "bytes", "records", "sha256", "sourceLineStart"]) &&
+      artifactName(part.id) && artifactName(part.path) && positive(part.bytes) && positive(part.records) &&
+      typeof part.sha256 === "string" && /^[0-9a-f]{64}$/.test(part.sha256) && positive(part.sourceLineStart),
+    { field: "fragments", source });
+    ensure(!totals.ids.has(part.id) && !totals.paths.has(part.path), { field: "fragments", source });
+    if (part.bytes > MAX_FILE_BYTES || part.records > MAX_TYPED_RECORDS ||
+      totals.bytes + part.bytes > MAX_CAPTURE_BYTES || totals.records + part.records > MAX_AUDIT_RECORDS) {
+      throw new InputError("limit-exceeded", { field: "fragments", source });
+    }
+    // A non-final shard must fill the record budget or be byte-limited.
+    // The following fragment's first actual line verifies the byte boundary.
+    ensure(index === parts.length - 1 || part.records === MAX_TYPED_RECORDS ||
+      part.bytes + MAX_TYPED_LINE_BYTES + 1 > MAX_FILE_BYTES, { field: "fragment-boundary", source });
+    totals.ids.add(part.id);
+    totals.paths.add(part.path);
+    totals.bytes += part.bytes;
+    totals.records += part.records;
+  }
+}
+
 function manifest(value, args) {
   safeFieldNames(value, null);
   ensure(only(value, ["version", "producerVersions", "captures", "actions"]), { field: "scenario" });
@@ -113,16 +144,19 @@ function manifest(value, args) {
   const captures = value.captures;
   ensure(only(captures, ROLES) && object(captures.browser) && object(captures.proxy), { field: "captures" });
   const allOwners = new Set();
+  const fragments = { ids: new Set(), paths: new Set(), bytes: 0, records: 0 };
   for (const role of ROLES) {
     const capture = captures[role];
     if (capture === undefined) {
       ensure(args[role] === undefined, { field: "captures" });
       continue;
     }
-    ensure(only(capture, ["format", "mode", "owners"]) && ["typed-v2", "legacy"].includes(capture.format) &&
+    ensure(only(capture, args.audit ? ["format", "mode", "owners", "fragments"] : ["format", "mode", "owners"]) &&
+      (args.audit ? capture.format === "typed-v2" : ["typed-v2", "legacy"].includes(capture.format)) &&
       MODES.includes(capture.mode) && Array.isArray(capture.owners), { field: "captures" });
+    if (args.audit) validateFragments(capture.fragments, role, fragments);
     if (capture.format === "typed-v2") ensure(contractAdapter(published.contract), { field: "contract" });
-    if (capture.owners.length > MAX_RECORDS - allOwners.size) throw new InputError("limit-exceeded", { field: "owners" });
+    if (capture.owners.length > (args.audit ? MAX_AUDIT_RECORDS : MAX_RECORDS) - allOwners.size) throw new InputError("limit-exceeded", { field: "owners" });
     for (const owner of capture.owners) {
       validateOwner(owner);
       ensure(!allOwners.has(owner.incarnation), { field: "incarnation" });
@@ -155,7 +189,7 @@ function manifest(value, args) {
   return value;
 }
 
-async function regularFile(path, limit, source, consume) {
+async function regularFile(path, limit, source, consume, inspect = null) {
   let handle;
   try {
     // O_NONBLOCK prevents waiting on a substituted FIFO. Check the opened
@@ -164,6 +198,7 @@ async function regularFile(path, limit, source, consume) {
     const stat = await handle.stat();
     ensure(stat.isFile(), { source });
     if (stat.size > limit) throw new InputError("limit-exceeded", { source });
+    inspect?.(stat);
     const buffer = Buffer.alloc(64 * 1024);
     let read = 0;
     for (;;) {
@@ -370,7 +405,7 @@ function ownerFinding(code, role, owner, source, details = {}) {
     affects: ["capture", "logging"], ...details });
 }
 
-export function canonicalRecords(records, diagnostics = []) {
+export function canonicalRecords(records, diagnostics = [], audit = false) {
   const slots = new Map();
   const disputed = new Set();
   for (const entry of records) {
@@ -381,7 +416,7 @@ export function canonicalRecords(records, diagnostics = []) {
     else if (actualTraceRecordKey(record) !== actualTraceRecordKey(prior.record)) {
       disputed.add(key);
       diagnostics.push(ownerFinding("conflicting-duplicate", source.role, record.incarnation, source,
-        { affects: ["capture", "logging", "integration"] }));
+        { affects: ["capture", "logging", "integration"], ...(audit ? { priorSource: prior.source } : {}) }));
     } else {
       diagnostics.push(ownerFinding("duplicate-record", source.role, record.incarnation, source, { affects: [] }));
     }
@@ -515,4 +550,120 @@ export async function readInputs(args) {
   const records = canonicalRecords(accumulator.records, accumulator.diagnostics);
   const boundedOwners = captureBounds(scenario, records, accumulator.diagnostics);
   return { scenario, records, candidates: accumulator.records, legacy: accumulator.legacy, diagnostics: accumulator.diagnostics, boundedOwners };
+}
+
+
+// A role's logical line is independent of its fragment and native owner. The
+// descriptor start maps every physical line back to its saved source line.
+async function readAuditFragment(path, role, part, adapter, accumulator, cursor) {
+  let lineNo = 0;
+  let count = 0;
+  let line = Buffer.alloc(0);
+  const hash = createHash("sha256");
+  const sourceFor = lineNumber => ({ ...location(role, cursor.line + lineNumber), fragment: part.id,
+    fragmentLine: lineNumber, sourceLine: part.sourceLineStart + lineNumber - 1 });
+  const append = bytes => {
+    if (line.length + bytes.length > MAX_TYPED_LINE_BYTES) throw new InputError("limit-exceeded", { source: sourceFor(lineNo + 1) });
+    line = Buffer.concat([line, bytes]);
+  };
+  const emit = newline => {
+    const source = sourceFor(++lineNo);
+    if (lineNo > MAX_TYPED_LINES || !positive(source.sourceLine)) throw new InputError("limit-exceeded", { source });
+    if (lineNo === 1 && cursor.previous?.records < MAX_TYPED_RECORDS) {
+      // A shard may end at its byte limit before the record limit only
+      // when the next physical line would actually exceed that limit.
+      ensure(cursor.previous.bytes + line.length + Number(newline) > MAX_FILE_BYTES,
+        { field: "fragment-boundary", source });
+    }
+    const row = parseLine(line, source);
+    line = Buffer.alloc(0);
+    if (row === null) return;
+    if (++count > MAX_TYPED_RECORDS || ++accumulator.count > MAX_AUDIT_RECORDS) throw new InputError("limit-exceeded", { source });
+    ensure(count <= part.records, { field: "fragment-records", source });
+    accumulator.records.push(validateTyped(row, source, adapter));
+  };
+  ensure(part.sourceLineStart > cursor.sourceThrough, { field: "fragment-source-order", source: sourceFor(1) });
+  const bytes = await regularFile(path, Math.min(MAX_FILE_BYTES, MAX_CAPTURE_BYTES - accumulator.bytes), sourceFor(1), chunk => {
+    hash.update(chunk);
+    cursor.hash.update(chunk);
+    let start = 0;
+    for (let end = chunk.indexOf(10); end !== -1; end = chunk.indexOf(10, start)) {
+      append(chunk.subarray(start, end));
+      emit(true);
+      start = end + 1;
+    }
+    append(chunk.subarray(start));
+  }, stat => {
+    ensure(stat.size === part.bytes, { field: "fragment-bytes", source: sourceFor(1) });
+    const fileIdentity = JSON.stringify([stat.dev, stat.ino]);
+    ensure(!accumulator.files.has(fileIdentity), { field: "fragments", source: sourceFor(1) });
+    accumulator.files.add(fileIdentity);
+  });
+  if (line.length) emit(false);
+  const sha256 = hash.digest("hex");
+  ensure(bytes === part.bytes && count === part.records && sha256 === part.sha256, { field: "fragment-integrity", source: sourceFor(1) });
+  accumulator.bytes += bytes;
+  accumulator.fragments.push({ role, id: part.id, bytes, records: count, sha256,
+    lines: lineNo, fromLine: cursor.line + 1, throughLine: cursor.line + lineNo, sourceLineStart: part.sourceLineStart });
+  cursor.line += lineNo;
+  cursor.sourceThrough = part.sourceLineStart + lineNo - 1;
+  cursor.previous = part;
+}
+
+function auditOwners(scenario, candidates, records, boundedOwners) {
+  const owners = new Map();
+  const get = (role, owner) => {
+    const key = JSON.stringify([role, owner]);
+    if (!owners.has(key)) owners.set(key, { owner, role, state: "partial", candidates: 0, records: 0,
+      fromSequence: null, throughSequence: null, losses: 0, discontinuities: 0, bounds: null });
+    return owners.get(key);
+  };
+  for (const role of ROLES) for (const owner of scenario.captures[role]?.owners ?? []) get(role, owner.incarnation);
+  for (const { record, source } of candidates) get(source.role, record.incarnation).candidates++;
+  for (const { record, source } of records) {
+    const owner = get(source.role, record.incarnation);
+    owner.records++;
+    owner.fromSequence ??= record.sequence;
+    owner.throughSequence = record.sequence;
+    if (record.event === "loss") owner.losses++;
+    if (record.event === "discontinuity") owner.discontinuities++;
+  }
+  for (const owner of owners.values()) {
+    const bounds = boundedOwners.get(owner.owner);
+    if (bounds?.role === owner.role) {
+      owner.state = bounds.mode;
+      owner.bounds = bounds;
+    }
+  }
+  return [...owners.values()].sort((a, b) => compareText(a.owner, b.owner) || compareText(a.role, b.role));
+}
+
+export async function readAuditInputs(args) {
+  ensure(args.scenario && args.page && args.action && ROLES.every(role => args[role] === undefined), { field: "files" });
+  const scenario = await readManifest({ ...args, audit: true });
+  ensure(scenario.actions.some(action => action.page === args.page && action.action === args.action), { field: "action" });
+  const accumulator = { bytes: 0, count: 0, records: [], fragments: [], diagnostics: [], files: new Set() };
+  const adapter = contractAdapter(scenario.producerVersions.contract);
+  const roleDigests = [];
+  for (const role of ROLES) {
+    if (!scenario.captures[role]) continue;
+    const cursor = { line: 0, sourceThrough: 0, previous: null, hash: createHash("sha256") };
+    const startBytes = accumulator.bytes;
+    const startCount = accumulator.count;
+    for (const part of scenario.captures[role].fragments) {
+      await readAuditFragment(join(dirname(args.scenario), part.path), role, part, adapter, accumulator, cursor);
+    }
+    roleDigests.push({ role, bytes: accumulator.bytes - startBytes, candidates: accumulator.count - startCount,
+      physicalLines: cursor.line, sha256: cursor.hash.digest("hex") });
+  }
+  const candidates = accumulator.records;
+  const diagnostics = accumulator.diagnostics;
+  const records = canonicalRecords(candidates, diagnostics, true);
+  const boundedOwners = captureBounds(scenario, records, diagnostics);
+  // Even a disputed candidate outside the surviving endpoints bars closure.
+  for (const finding of diagnostics) if (finding.code === "conflicting-duplicate") boundedOwners.delete(finding.identity.owner);
+  return { scenario, records, candidates, legacy: [], diagnostics, boundedOwners,
+    locators: candidates.map(entry => entry.source), owners: auditOwners(scenario, candidates, records, boundedOwners),
+    auditInput: { bytes: accumulator.bytes, candidates: accumulator.count, records: records.length, fragments: accumulator.fragments,
+      roleDigests, sha256: createHash("sha256").update(JSON.stringify(roleDigests)).digest("hex") } };
 }

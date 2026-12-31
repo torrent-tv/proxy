@@ -4,7 +4,7 @@ import { actionFields, actionIdentity, actionKey, compatible, diagnostic, emptyB
 // Limits apply to the graph as a whole, not only to any one owner or cut.
 const MAX_EDGES = 50_000;
 export const MAX_TRAVERSAL = 100_000;
-const MAX_CLOCK_COMPARISONS = 100_000;
+export const MAX_CLOCK_COMPARISONS = 100_000;
 const nodeKind = record => ['action', 'input', 'job', 'opening-op', 'delivery-edge'].includes(record.event);
 const physicalAt = record => record.endedAt ?? record.at;
 const nodeId = entry => tuple(entry.record.incarnation, entry.record.sequence);

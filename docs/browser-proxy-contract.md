@@ -99,6 +99,13 @@ from the reference, with the original snapshot and delay-statement origins;
 a kept delay is restated without inventing a new capture. The response's byte
 count includes the reference.
 
+When actual tracing accepts a scoped request, the timing object also carries
+`traceClock`: `page`, `action`, `revision`, `consumer`, `seekId`, `request`,
+`owner` (the native proxy trace incarnation) and `epoch` (its performance time
+origin as a string). This is immutable request evidence, not a forecast input.
+An absent or invalid trace context adds no metadata. A different worker
+snapshot clock remains distinct from the native proxy clock.
+
 The file list waits for metadata instead of returning an elapsed-time pending
 answer. Legacy plan responses can still carry `pending: true`, which means
 unknown facts rather than no video. File-list answers use proxy file indices;

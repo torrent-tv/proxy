@@ -1,4 +1,5 @@
 import { deliveryForRequest, deliveryOutcome } from "../../../../utils/delivery-observation.js";
+import { traceSnapshotTransport } from "../../../../utils/wait-trace.js";
 import { replyNoCapacity, replyProblem } from "../../../../services/server/http-responses.js";
 
 /**
@@ -39,7 +40,7 @@ export async function handleApiTranscodeSessionsProgressGet(req, reply, { viewer
   }
 
   const responsePreparedAtProxyMs = performance.now();
-  progress.snapshotTransport = {
+  progress.snapshotTransport = traceSnapshotTransport(req, {
     clockEpoch: performance.timeOrigin,
     snapshotClockEpoch: progress.playbackReadiness?.snapshotClockEpoch ?? null,
     requestReceivedAtProxyMs,
@@ -47,7 +48,7 @@ export async function handleApiTranscodeSessionsProgressGet(req, reply, { viewer
     // The moment `delaySeconds` and `subtitles.finishSeconds` count from; null for an answer without a forecast.
     delayStatedAtProxyMs: progress.playbackReadiness?.delayStatedAtProxyMs ?? null,
     responsePreparedAtProxyMs
-  };
+  });
   // Serialized here so that the size noted is the size of the body written (torrent-tv/meta#239).
   const body = JSON.stringify(progress);
   reply.type("application/json; charset=utf-8");

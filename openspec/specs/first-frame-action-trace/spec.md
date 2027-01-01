@@ -103,6 +103,26 @@ be detached; the job SHALL go on.
 - **WHEN** a `clock` has the page, action, revision and request of an `identity` and another `seekId`
 - **THEN** the replay is incomplete with `missing-identity`; with the same `seekId`, null included, they join
 
+### Requirement: Transport clock evidence names exact request boundaries
+
+An accepted traced request with snapshot timing SHALL carry its exact immutable
+request context, native proxy incarnation and native performance epoch in the
+optional `traceClock` field. Dedicated `clock-witness` records SHALL preserve
+captured receive and prepare marks on the proxy and send and receipt marks on
+the browser, with publication time separate from captured boundary time. The
+ordinary opening witnesses SHALL remain unchanged. The request's identity SHALL
+not be reassigned to a newer action or seek during an in-flight reply. An
+untraced or rejected context SHALL receive no clock identity, and an unavailable
+or incompatible snapshot epoch SHALL remain unavailable. Neither a producer role
+alias nor adjacent timestamps can substitute for exact cross-owner proof.
+
+#### Scenario: An accepted reply carries its original route times
+
+- **GIVEN** separate hook and route clock marks, and a newer seek while the old request is held
+- **WHEN** the original request prepares a reply
+- **THEN** its trace clock and two native witnesses name the original accepted request and the captured route marks
+- **AND** ordinary opening marks and playback decisions remain unchanged.
+
 ### Requirement: Opening-work evidence belongs to the actual owner
 
 When opening tracing is enabled, the worker and proxy SHALL record actual

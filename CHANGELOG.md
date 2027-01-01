@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.123.5
+
+### Patch Changes
+
+- Record the exact native proxy clock and route boundaries for traced snapshot requests.
+
 ## 2.123.4
 
 ### Patch Changes

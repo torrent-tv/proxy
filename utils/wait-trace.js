@@ -1,5 +1,5 @@
 /** Bounded, opt-in startup observations. No torrent or application imports. */
-import { ACTUAL_TRACE_HEADER, createActualTrace, OPENING_GENERATION_HEADER, readActualContext, readOpeningContext, readOpeningGeneration, validateActualTrace } from "../contract/envelope.js";
+import { ACTUAL_TRACE_HEADER, createActualTrace, OPENING_GENERATION_HEADER, readActualContext, readOpeningContext, readOpeningGeneration, readTraceClock, validateActualTrace } from "../contract/envelope.js";
 import { PLAN_INTAKE_REJECTION } from "../contract/actual-trace.js";
 
 import { startWork } from "./work-trace.js";
@@ -12,6 +12,7 @@ const SOURCE_CONTEXT_TTL_MS = 30 * 60_000;
 const requestOpenings = new WeakMap();
 const registrations = new WeakMap();
 const rejectedIntakes = new WeakMap();
+const clockRequests = new WeakMap();
 
 // Fastify normally folds duplicate fields, but a joined or retained value is
 // not an independently supplied opening generation.
@@ -33,6 +34,20 @@ function legacyRequest(headers) {
   return typeof wait === "string" && /^[a-zA-Z0-9.-]{1,80}$/.test(wait) &&
     typeof operation === "string" && /^b[0-9]{1,12}$/.test(operation) &&
     Number.isSafeInteger(attempt) && attempt >= 0 ? { wait, attempt, operation } : null;
+}
+
+/** Attach the accepted request's native clock and publish its captured route boundaries once. */
+export function traceSnapshotTransport(req, timing) {
+  const binding = clockRequests.get(req);
+  if (!binding) return timing;
+  clockRequests.delete(req);
+  const { identity, stream } = binding;
+  const { clockEpoch, requestReceivedAtProxyMs, responsePreparedAtProxyMs } = timing;
+  if (String(clockEpoch) !== identity.epoch || !Number.isFinite(requestReceivedAtProxyMs) || requestReceivedAtProxyMs < 0 ||
+      !Number.isFinite(responsePreparedAtProxyMs) || responsePreparedAtProxyMs < requestReceivedAtProxyMs) return timing;
+  stream.write("clock-witness", { ...identity, phase: "accept", boundaryAt: requestReceivedAtProxyMs });
+  stream.write("clock-witness", { ...identity, phase: "prepare", boundaryAt: responsePreparedAtProxyMs });
+  return { ...timing, traceClock: identity };
 }
 
 export function openingForRequest(req) {
@@ -719,6 +734,10 @@ export class SourceWaitTrace {
       if (context.actual && registration) return; // route establishes the viewer before deferred upsert
       if (context.actual && !this.acceptScope(req, context, sourceKey)) return;
       this.identify(context);
+      if (context.identified && singleHeader(req, ACTUAL_TRACE_HEADER) !== null) {
+        const identity = readTraceClock({ ...context.actual, owner: this.actual.incarnation, epoch: String(performance.timeOrigin) });
+        if (identity) clockRequests.set(req, { identity: Object.freeze(identity), stream: this.actual });
+      }
       if (context.actual && req.query?.frameAction === context.actual.action &&
           String(req.query.frameRevision) === String(context.actual.revision)) {
         const { page, action, revision } = context.actual;

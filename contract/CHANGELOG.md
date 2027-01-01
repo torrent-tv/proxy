@@ -1,5 +1,11 @@
 # @torrent-tv/contract
 
+## 0.19.0
+
+### Minor Changes
+
+- Add strict request clock witness records and response-bound clock identities while preserving legacy clock records.
+
 ## 0.18.1
 
 ### Patch Changes

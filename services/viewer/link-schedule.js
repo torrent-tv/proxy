@@ -96,7 +96,7 @@ function assertAcyclic(jobs, requires) {
  *   schedule in service order, when the page has processed the last measured fragment (0 when there is none), and
  *   the bits the link served.
  */
-export function scheduleLink(jobs, link) {
+export function scheduleLink(jobs, link, capture) {
   const byId = new Map();
   for (const job of jobs) {
     if (byId.has(job.id)) throw new Error(`link schedule: two jobs have the id ${job.id}`);
@@ -125,6 +125,9 @@ export function scheduleLink(jobs, link) {
   let pageOrder = 0;
   let decidedAt = 0;
   let servedBits = 0;
+  const selectedFacts = capture && new Map();
+  let linkPrevious = null;
+  let pagePrevious = null;
   // A scheduled job completes once everything its completion waits for has: in the order they become known.
   const complete = () => {
     for (let progressed = true; progressed;) {
@@ -136,8 +139,15 @@ export function scheduleLink(jobs, link) {
         transfer.enteredPageAt = readyAt;
         transfer.pageOrder = pageOrder++;
         transfer.decidedAt = decidedAt;
+        const observed = selectedFacts?.get(transfer.id);
+        if (observed) {
+          capture.linkRow(transfer, { ...observed, completeAfter: waits, pagePrevious,
+            pageStartAt: transfer.measured ? Math.max(readyAt, pageFreeAt) : undefined });
+          selectedFacts.delete(transfer.id);
+        }
         transfer.completionAt = transfer.measured ? Math.max(readyAt, pageFreeAt) + transfer.browserSeconds : readyAt;
         if (transfer.measured) pageFreeAt = transfer.completionAt;
+        if (capture && transfer.measured) pagePrevious = transfer.id;
         completion.set(transfer.id, transfer.completionAt);
         unfinished.splice(unfinished.indexOf(transfer), 1);
         progressed = true;
@@ -167,9 +177,13 @@ export function scheduleLink(jobs, link) {
     // Bytes that have all arrived are no link work: such a job is delivered when it is eligible.
     const startAt = selected.sizeBits > 0 ? Math.max(linkFreeAt, eligibleAt) : eligibleAt;
     const deliveryAt = selected.sizeBits > 0 ? link.finish(selected.sizeBits, startAt, servedBits) : eligibleAt;
+    if (capture && selected.kind === "media" && capture.required(selected)) {
+      selectedFacts.set(selected.id, { eligibleAt, linkPrevious, startsAfter: startsAfter.get(selected.id) });
+    }
     if (selected.sizeBits > 0) {
       linkFreeAt = deliveryAt;
       servedBits += selected.sizeBits;
+      if (capture) linkPrevious = selected.id;
     }
     const transfer = { ...selected, startAt, deliveryAt, completionAt: deliveryAt };
     scheduled.set(selected.id, transfer);

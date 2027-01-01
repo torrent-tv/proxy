@@ -1357,9 +1357,10 @@ test("a kept result that served a request and is found untrue by two requests, t
   const { scene, predict: _predict } = capturedScene(t);
   const seen = globalThis.__predictSeen;
   const failure = { armed: false };
-  globalThis.__predictSeen = (forecast, input) => {
+  /* test-double: {"collaborator":"ViewerRequests continuity predictor","reason":"unreachable-fault","evidence":"keptStillTrue and the end log precede predict; real source-statistics reads finish before the marks check. No supported forecast input can request a one-shot failure at that intervening call while keeping the changed buffer report valid.","preserves":"The real first calculation and kept reply, buffer invalidation, end logging and subsequent fresh calculation; only the armed prediction throws."} */
+  globalThis.__predictSeen = (forecast, input, observation) => {
     if (failure.armed) { failure.armed = false; throw new Error("the forecast failed"); }
-    return seen(forecast, input);
+    return seen(forecast, input, observation);
   };
   assert.equal((await scene.ask()).playbackReadiness.ready, false);
   assert.equal(scene.forecasts.length, 1);
@@ -1380,9 +1381,10 @@ test("a kept result found untrue by two requests, the first of which failed, is 
   const { scene } = capturedScene(t);
   const seen = globalThis.__predictSeen;
   const failure = { armed: false };
-  globalThis.__predictSeen = (forecast, input) => {
+  /* test-double: {"collaborator":"ViewerRequests continuity predictor","reason":"unreachable-fault","evidence":"keptStillTrue and the end log precede predict; real source-statistics reads finish before the marks check. No supported forecast input controls a one-shot failure there while keeping the changed position valid.","preserves":"The real initial calculation, unserved kept-result invalidation, end logging and subsequent calculation; only the armed prediction throws."} */
+  globalThis.__predictSeen = (forecast, input, observation) => {
     if (failure.armed) { failure.armed = false; throw new Error("the forecast failed"); }
-    return seen(forecast, input);
+    return seen(forecast, input, observation);
   };
   assert.equal((await scene.ask()).playbackReadiness.ready, false);
   scene.report({ positionSeconds: 8 });

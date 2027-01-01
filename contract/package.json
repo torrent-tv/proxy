@@ -24,7 +24,8 @@
     "./actual-trace.js": "./actual-trace.js",
     "./opening-trace-replay.js": "./opening-trace-replay.js",
     "./delivery-trace.js": "./delivery-trace.js",
-    "./delivery-trace-replay.js": "./delivery-trace-replay.js"
+    "./delivery-trace-replay.js": "./delivery-trace-replay.js",
+    "./forecast-prediction-replay.js": "./forecast-prediction-replay.js"
   },
   "files": [
     "LICENSE",
@@ -39,7 +40,13 @@
     "actual-trace.js",
     "opening-trace-replay.js",
     "delivery-trace.js",
-    "delivery-trace-replay.js"
+    "delivery-trace-replay.js",
+    "forecast-prediction-attribution.js",
+    "forecast-prediction-binding.js",
+    "forecast-prediction-frame.js",
+    "forecast-prediction-index.js",
+    "forecast-prediction-record.js",
+    "forecast-prediction-replay.js"
   ],
   "dependencies": {
     "tinybase": "10.1.0"

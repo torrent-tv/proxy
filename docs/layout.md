@@ -227,6 +227,9 @@ with the forecast and the turn of the event loop before each scenario).
 `resource-schedule.js` schedules the forecast's chains of work, one per track, on the processor, the copy
 service and the memory of encoder inputs they share (pure; the forecast hands it the chains and the facts
 `ViewerRequests` reads from their owners).
+`continuity-prediction.js` reads a bounded diagnostic projection of the same first-required schedule;
+the scheduler continues to own the calculations. The separate `startup-work.js` schedule gives its original
+work and lane facts to the opted-in observation as well.
 `subtitle-readiness.js` states when the subtitle the viewer chose will be read, or the first fact missing to say so,
 and joins it to the forecast (pure; `ViewerRequests` is handed it with the forecast).
 `ViewerPlaybackState` keeps, per viewer and output, the rate readings and wait history, the cuts of the page
@@ -339,6 +342,12 @@ with another version of them.
 - `delivery-trace.js` — validates the delivery observation records under the actual trace.
 - `delivery-trace-replay.js` — projects one exact delivery cut offline. Both packages ship
   the validation and replay modules; the proxy also ships `scripts/replay-delivery-trace.mjs`.
+- `forecast-prediction-record.js` and `forecast-prediction-replay.js` — the closed prediction record
+  dictionary and independent offline report. The latter uses `forecast-prediction-index.js` for exact
+  owner identity, `forecast-prediction-binding.js` for native actuals, `forecast-prediction-attribution.js`
+  for error intervals and `forecast-prediction-frame.js` for browser frame/display outcomes. Both
+  packages ship these modules; the proxy alone ships `scripts/replay-forecast-predictions.mjs` and
+  its bounded local input reader `scripts/forecast-prediction-input.mjs`.
 - `replica.js` — a store with one writer and its read-only replica, and TinyBase's plain store for facts that stay in one
   program. The only file that imports TinyBase.
 
@@ -346,6 +355,8 @@ with another version of them.
 
 - `utils/work-trace.js` — owner-local shared job lifecycle and service records, used with `utils/wait-trace.js` and the worker emitter.
 - `utils/delivery-observation.js` — request-local observation and exact loopback forwarding references for delivery tracing.
+- `utils/forecast-prediction.js` — the opted-in proxy forecast publisher, original result references,
+  bounded cut rows, and sidecars connecting `PlaybackResolution`'s pending Merge lifetime to its actual demand edge.
 
 - `services/identity/` — the installation key and id, outside the seven components
   ([`component-architecture.md`](component-architecture.md)).

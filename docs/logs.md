@@ -1459,6 +1459,45 @@ physical lifetime alone; its new logical selection requires its own exact
 transfer, parse, append and range witnesses. Across scopes, for retained
 pages, or for muxed logical membership, the selection remains strict.
 
+#### Prediction cuts and outcomes (#265)
+
+Four additive version 2 events record the model at its calculation, not a
+later reconstruction of the wait. They use the existing bounded `[wait-trace]`
+stream and its typed request ownership. The complete [record and replay
+contract](forecast-prediction-trace.md) describes the fields and limits.
+
+| Event | Evidence |
+| --- | --- |
+| `prediction-cut` | Begin and seal of one immutable `proxy-continuity`, `proxy-startup` or `browser-frame` cut, with original scope, native clock epoch, capture and origin marks, declared atom count and completeness. |
+| `prediction-atom` | One bounded operation: original workload, predecessors, resource, service and projected release/start/finish, or explicit unavailable/inapplicable states. |
+| `prediction-bind` | The physical owner's exact association from an opaque prediction target to a native operation and its applicable demand. A detached demand is not a successful completion. |
+| `prediction-reference` | A running or retained proxy readiness reply's original result identity, without creating new computed work. |
+
+`at` is the publication time; `captureAt` and `originAt` are separate native
+monotonic marks. A cut has at most 128 atoms and each atom at most eight
+predecessors. Rows must be no larger than 1900 UTF-8 bytes. Calculation
+scope survives an unenumerable capture as an unknown `overflow` cut, loss
+and incomplete seal. Missing scope, unjoinable physical identity, and unknown
+service remain evidence of uncertainty, not inferred zero work.
+
+Use the matching contract release to replay saved sanitized local records:
+
+```sh
+node scripts/replay-forecast-predictions.mjs --browser browser.ndjson --proxy proxy.ndjson \
+  --page PAGE --action ACTION --revision 1
+```
+
+Either role file can be omitted. The report retains original cuts, demand
+outcomes, distinct native executions, running/retained references, frame and
+display observations, and signed error intervals. It allocates local versus
+inherited error only when actual prerequisites and lane availability warrant
+the original serial service model. Missing clock brackets or identity cannot
+establish a number. This standalone command does not evaluate the #603 delivery
+coverage checker, run playback, or read the network. Exit 0 means the selected
+cuts are structurally complete, not that every outcome or error is known;
+exit 1 is absent/incomplete/conflicted selected coverage, exit 2 invalid input.
+See the [fixed two-owner report example](forecast-prediction-trace.md#reproduce-a-report-from-fixed-local-evidence).
+
 #### Check a saved first-frame action
 
 Run the offline checker on local, sanitized files. It does not start the

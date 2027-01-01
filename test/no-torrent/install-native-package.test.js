@@ -1,8 +1,8 @@
 /**
  * @file `scripts/install-native.sh` ships in the npm package with LF line
  * endings and the executable bit (torrent-tv/meta#302, design Decision 2: AC-3).
- * The other shipped scripts are the opening and delivery trace replayers and
- * the offline first-frame trace checker with its private modules.
+ * The other shipped scripts are the opening, delivery and forecast trace
+ * replayers and the offline first-frame trace checker, with their private modules.
  *
  * The add-on installs the proxy from npm and runs the script from the
  * installed package, so the package must carry it. `package.json` and the
@@ -24,6 +24,8 @@ const PUBLISHED_SCRIPTS = [
   SCRIPT,
   "scripts/replay-opening-trace.mjs",
   "scripts/replay-delivery-trace.mjs",
+  "scripts/replay-forecast-predictions.mjs",
+  "scripts/forecast-prediction-input.mjs",
   "scripts/check-first-frame-trace.mjs",
   "scripts/first-frame-trace/action.js",
   "scripts/first-frame-trace/activation.js",
@@ -44,7 +46,7 @@ const PUBLISHED_SCRIPTS = [
   "scripts/first-frame-trace/report.js",
 ];
 /** The files of the message contract, each by its name and never their folder (torrent-tv/meta#574). */
-const CONTRACT = ["contract/LICENSE", "contract/actual-trace.js", "contract/asyncapi.json", "contract/bounds.js", "contract/delivery-trace-replay.js", "contract/delivery-trace.js", "contract/envelope.js", "contract/inside.js", "contract/opening-trace-replay.js", "contract/problem.js", "contract/replica.js", "contract/validators-inside.js", "contract/validators.js"];
+const CONTRACT = ["contract/LICENSE", "contract/actual-trace.js", "contract/asyncapi.json", "contract/bounds.js", "contract/delivery-trace-replay.js", "contract/delivery-trace.js", "contract/envelope.js", "contract/forecast-prediction-attribution.js", "contract/forecast-prediction-binding.js", "contract/forecast-prediction-frame.js", "contract/forecast-prediction-index.js", "contract/forecast-prediction-record.js", "contract/forecast-prediction-replay.js", "contract/inside.js", "contract/opening-trace-replay.js", "contract/problem.js", "contract/replica.js", "contract/validators-inside.js", "contract/validators.js"];
 const RUNTIME = ["assets/", "bin/", "routes/", "services/", "store/", "utils/", "server.js"];
 
 /** @returns {string[]} */
@@ -68,7 +70,7 @@ test("files lists only the runtime entries and the named contract and script fil
   assert.deepEqual([...entries].sort(), [...RUNTIME, ...CONTRACT, ...PUBLISHED_SCRIPTS].sort(), `files: ${JSON.stringify(entries)}`);
 });
 
-test("files names the installer, two replayers and first-frame checker files without script directories or globs", () => {
+test("files names the installer, three replayers and their helper and checker files without script directories or globs", () => {
   const scripts = files().filter((entry) => entry === "scripts" || entry.startsWith("scripts/"));
   assert.deepEqual(scripts.sort(), [...PUBLISHED_SCRIPTS].sort(), `files: ${JSON.stringify(files())}`);
   const manifest = JSON.parse(sourceOf("package.json"));

@@ -43,6 +43,22 @@ flowchart TD
   Browser["Init, remux, append, observation and playback"] --> Frame
 ```
 
+## Comparing forecast cuts with observed outcomes
+
+`ViewerRequests` submits a diagnostic continuity cut only for a newly computed
+result of an admitted request. `continuity-prediction.js` reads the existing
+first-required schedule at calculation, while the independent startup cut
+reads the actual `startup-work.js` scheduler. A kept continuity answer refers
+to the original result, not a deadline rebased on a new poll; a materially
+changed startup calculation may still yield a new independent cut. The
+chosen subtitle is a dependency of the continuity cut, but its later term is
+not inserted back into the earlier capture. This does not change the stated
+delay, scheduler, or gate. Trace-off execution does not extract a projection.
+The [prediction trace and replay contract](forecast-prediction-trace.md)
+specifies the recorded schedule facts, exact native owner binding and evidence
+needed to attribute a later error. The absence of that evidence does not make
+the model or the actual service zero.
+
 ## Current forecast
 
 Processing readings retain the media produced (`workSeconds`) and active

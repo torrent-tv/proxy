@@ -101,12 +101,13 @@ function measuredScene(t, facts = {}) {
   manager.encodeRuns.speedReadingsOf = () => readings;
   const calls = [];
   const hooks = { onCall: null, answer: null };
-  globalThis.__predictSeen = (predict, input) => {
+  /* test-double: {"collaborator":"ViewerRequests foreground and completion-support predictor","reason":"unreachable-fault","evidence":"The composed private sayCompletionSupport passes the same wired predict to each scenario on frozen observations. The standalone completionSupportOf callback does not exercise manager logging or lifecycle; the real turn controls only between calls. No supported port forces a chosen valid-input call to throw or refuse, or interrupts inside that synchronous call.","preserves":"Unsubstituted foreground and scenario calculations, unchanged input capture, existing turn controls, real viewer ownership checks, and manager result, support counts and logs."} */
+  globalThis.__predictSeen = (predict, input, observation) => {
     const seen = { input: copyOf(input), turned: calls.at(-1)?.turnedSince ?? false, turnedSince: false };
     calls.push(seen);
     setImmediate(() => { seen.turnedSince = true; });
     hooks.onCall?.(calls.length);
-    seen.answer = hooks.answer?.(calls.length, () => predict(input)) ?? predict(input);
+    seen.answer = hooks.answer?.(calls.length, () => predict(input, observation)) ?? predict(input, observation);
     return seen.answer;
   };
   t.after(() => { delete globalThis.__predictSeen; });

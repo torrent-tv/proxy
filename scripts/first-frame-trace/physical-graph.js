@@ -6,7 +6,7 @@ import { actionFields, actionIdentity, actionKey, compatible, diagnostic, emptyB
 const MAX_EDGES = 50_000;
 export const MAX_TRAVERSAL = 100_000;
 export const MAX_CLOCK_COMPARISONS = 100_000;
-const nodeKind = record => ['action', 'input', 'job', 'opening-op', 'delivery-edge'].includes(record.event);
+const nodeKind = record => ['action', 'input', 'job', 'opening-op', 'delivery-edge'].includes(record.event) && record.kind !== 'playlist-retained';
 const physicalAt = record => record.endedAt ?? record.at;
 const nodeId = entry => tuple(entry.record.incarnation, entry.record.sequence);
 
@@ -723,6 +723,7 @@ export function buildGraph(entries, models, entryModels, genericJobs, openingJob
   for (const entry of entries) {
     const record = entry.record;
     if (record.event === 'delivery-edge') {
+      if (record.kind === 'playlist-retained') continue;
       const row = record;
       const preceding = row.predecessor && nodeEntries.get(tuple(row.predecessor.owner, row.predecessor.sequence));
       const target = preceding?.record;

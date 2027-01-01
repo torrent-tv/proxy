@@ -657,5 +657,5 @@ export function createProofIndex(selected, remote, captures, charge, visit, cloc
     return { changes, receiptKeyRecomputes, largestDirtyGroup, changedIdentityKeys: changed, identities };
   }
 
-  return { update, advance, identities };
+  return { update, advance, identities, windowStarts: () => starts };
 }

@@ -71,6 +71,7 @@ export function createChunkDependencies(selected) {
     // selection consumes the admitted earliest receipt order. Invalidate
     // operation results on authoritative order changes, including pure swaps.
     if (delta.ownerOrderChanged) dirty.operations.add(JSON.stringify(["admitted-owner-order", delta.ownerOrder]));
+    if (delta.playlistApertureChanged) dirty.operations.add("native-playlist-aperture");
     if (dirty.physical.size) physicalToken++;
     if (dirty.operations.size) operationToken++;
     if (dirty.lifecycle.size) { lifecycleToken++; lifeView = undefined; }

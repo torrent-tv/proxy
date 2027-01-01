@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { actualTraceRecordKey } from "../../contract/actual-trace.js";
 import { actionLifecycle, scoped } from "./action.js";
 import { coverageFor } from "./coverage.js";
-import { clockWindowStarts, focusedEvidence, focusedMarkers, focusedProof, subtitleChoiceConflicts } from "./evidence.js";
+import { clockWindowStarts, focusedEvidence, focusedMarkers, focusedProof, subtitleChoiceConflicts, playlistRetentionProofs, retrospectivePlaylistProofs } from "./evidence.js";
 import { createIndexedAdmission } from "./indexed-admission.js";
 import { createChunkDependencies } from "./chunk-dependencies.js";
 import { createAuditBindingBudget, projectOperations, unmappedProducers } from "./operations.js";
@@ -589,7 +589,8 @@ export function runChunkedAudit(input, args) {
       let projection;
       if (operationDirty) {
         const budget = createAuditBindingBudget();
-        projection = projectOperations(members(), action, prefix, resolver(), focused, { marker, producerVersions, clockWitnesses, subtitleProvenance, nativeCheckpoints, disputedChoices, audit: true, bindingBudget: budget });
+        projection = projectOperations(members(), action, prefix, resolver(), focused, { marker, producerVersions, clockWitnesses, subtitleProvenance, nativeCheckpoints, disputedChoices, audit: true, bindingBudget: budget,
+          playlistProofs: playlistRetentionProofs(ctx.index, members(), prefix, charge => admission.playlistApertures(charge), budget, marker.sequence) });
         rejectLimits(projection.diagnostics);
         addCounter("operationBatchCalls"); addCounter("bindingExpansions", budget.used);
         stageMeta.operations = stage(opKey, prev?.stages.operations, [...state.dirtyKeys.operations, "scope-model-or-focused-proof"], members().length, 1);
@@ -668,7 +669,8 @@ export function runChunkedAudit(input, args) {
       } };
       const budget = createAuditBindingBudget();
       const projected = projectOperations(records, action, lifecycle, model, focused, { producerVersions, clockWitnesses, subtitleProvenance, nativeCheckpoints,
-        disputedChoices: subtitleChoiceConflicts(ctx.index, action, input.diagnostics), audit: true, bindingBudget: budget });
+        disputedChoices: subtitleChoiceConflicts(ctx.index, action, input.diagnostics), audit: true, bindingBudget: budget,
+        playlistProofs: retrospectivePlaylistProofs(ctx.index, action, lifecycle, input.scenario.captures, budget, true) });
       const path = model.criticalPath({ ...action, originAt: lifecycle.originAt, terminal: lifecycle.terminal });
       const diagnostics = sortedDiagnostics([...ctx.global, ...lifecycle.diagnostics, ...model.diagnostics, ...projected.diagnostics,
         ...(ctx.omittedProof ? [diagnostic("focused-cut-proof-not-evaluated", { identity: ctx.selectedAction, source: ctx.omittedProof.source,

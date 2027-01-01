@@ -27,8 +27,10 @@ const outcomes = { success: "completed", "no-change": "completed", failed: "fail
   superseded: "cancelled", timeout: "failed", refused: "failed", "no-frame": "failed", pending: "blocked" };
 const metadata = new Set(["opening-cut", "delivery-cut", "stream", "loss", "discontinuity"]);
 const isObservation = record => OBSERVATION_EVENTS.has(record.event);
+const playlistRetention = record => record.event === "delivery-edge" && record.row === "B6.a.p" && record.kind === "playlist-retained";
 
 function status(record) {
+  if (playlistRetention(record)) return "unknown";
   if (record.event === "opening-state") return states[record.state] ?? "unknown";
   if (record.event === "opening-cache") return record.cache === "joined" ? "queued" : null;
   if (record.event === "job" && record.phase === "cache") return record.cache === "joined" ? "queued" : null;
@@ -52,6 +54,7 @@ function identityFor(selected, record, witness = {}) {
   // A null seek ID on a delivery scope explicitly means no seek, rather
   // than an unknown coordinate that may inherit an old seek from a link.
   if (record.scope?.seekId === null || isObservation(record) && record.seekId === null) values.seekId = null;
+  if (playlistRetention(record)) Object.assign(values, choose(record, ["kind", "player", "stream"]));
   if (isObservation(record)) {
     values.observation = true;
     if (record.event === "frame-observation" && record.phase === "hold") values.holdOwner = record.owner;
@@ -149,7 +152,7 @@ function collect(entries, selected, lifecycle, focused, contractVersion, budget 
       if (record.phase === "attach" || record.phase === "retain" || record.event === "opening-witness") addBinding(opening, openKey(record), entry, budget);
     } else if (record.event === "dependency" && record.phase === "attach") {
       addBinding(work, jobKey(record), entry, budget);
-    } else if (record.event === "delivery-edge") {
+    } else if (record.event === "delivery-edge" && !playlistRetention(record)) {
 
       addBinding(delivery, deliveryOperationKey(record), entry, budget);
     }
@@ -1051,7 +1054,38 @@ function observedState(record, key, check) {
   return null;
 }
 
+function retainedPlaylistOperation(item, rule, decisions) {
+  const entries = [...item.entries.values()];
+  const entry = entries[0];
+  const record = entry.record;
+  const proof = entries.length === 1 && decisions.playlistProofs?.get(slot(record.incarnation, record.sequence));
+  const inventory = rule.witness?.record;
+  const selected = rule.applicability === "required" && rule.reason === "separate-soundtrack-selected" &&
+    inventory?.kind === "inventory" && inventory.incarnation === record.incarnation &&
+    deliveryScopeKey(inventory.scope) === deliveryScopeKey(record.scope) && record.player !== undefined &&
+    inventory.player === record.player && inventory.selection === record.selection;
+  const held = selected && record.phase === "end" && proof?.state === "held";
+  const unavailable = record.phase === "observe" && proof?.state === "unknown" && entries.length === 1;
+  const evidence = new Map(entries.map(({ source }) => [slot(source.owner, source.sequence), source]));
+  if (held || unavailable) for (const source of proof.evidence) {
+    const key = slot(source.owner, source.sequence);
+    if (!evidence.has(key)) {
+      decisions.auditBudget?.charge(1, source, "evidence-link-expansion");
+      evidence.set(key, source);
+    }
+  }
+  const state = held ? "cached" : rule.applicability === "excluded" ? "not-applicable" : "unknown";
+  return { value: { key: item.key, identity: item.identity, applicability: rule.applicability, state,
+    evidence: [...evidence.values()].sort(locOrder), work: null, service: null, bounds: emptyBounds(),
+    reason: held ? "retained-page" : unavailable ? record.reason : "playlist-retention-unproved" },
+    settled: Boolean(held || unavailable), openingComplete: true, awaitingTerminal: false, scopedDemand: false,
+    directPlaylist: Boolean(held || unavailable) };
+}
+
 function operation(item, rule, decisions, facts) {
+  if (item.key === "B6.a.p" && [...item.entries.values()].every(({ record }) => playlistRetention(record))) {
+    return retainedPlaylistOperation(item, rule, decisions);
+  }
   const entries = [...item.entries.values()].sort((a, b) => locOrder(a.source, b.source));
   const evidence = entries.map(({ source }) => source);
   const own = entries.map(({ record }) => record).filter(record => record.incarnation === item.identity.owner);
@@ -1204,14 +1238,15 @@ function frameScopeOperations(queries, terminalDue, diagnostics) {
   return results;
 }
 
-export function projectOperations(entries, selected, lifecycle, facts, focused, { marker = null, producerVersions, audit = false, bindingBudget = null, clockWitnesses = false, subtitleProvenance = false, disputedChoices = [], nativeCheckpoints = false } = {}) {
+export function projectOperations(entries, selected, lifecycle, facts, focused, { marker = null, producerVersions, audit = false, bindingBudget = null, clockWitnesses = false, subtitleProvenance = false, disputedChoices = [], nativeCheckpoints = false, playlistProofs = null } = {}) {
   const contractVersion = producerVersions?.contract;
   const inventory = inventoryForContract(contractVersion);
   const budget = audit ? bindingBudget ?? createAuditBindingBudget() : null;
   const represented = collect(entries, selected, lifecycle, focused, contractVersion, budget, clockWitnesses, subtitleProvenance, nativeCheckpoints);
   const observation = observationAnalysis(entries, selected, lifecycle, marker, readinessObservationsForContract(contractVersion),
     subtitleProvenance, subtitleProvenance ? budget ?? createAuditBindingBudget() : null, disputedChoices);
-  const decisions = buildDecisions(entries, selected, lifecycle, marker, focused, { clockWitnesses });
+  const decisions = buildDecisions(entries, selected, lifecycle, marker, focused, { clockWitnesses, playlistRetention: playlistProofs !== null });
+  decisions.playlistProofs = playlistProofs;
   decisions.observationAnalysis = observation;
   decisions.clockWitnesses = clockWitnesses;
   if (budget) {
@@ -1243,7 +1278,7 @@ export function projectOperations(entries, selected, lifecycle, facts, focused, 
       const needsOpening = entries.some(({ record }) => record.event.startsWith("opening-") && record.op && record.resource);
       const needsDelivery = entries.some(({ record }) => record.event === "delivery-edge" && record.op);
       if ((observed.value.applicability === "required" || observed.value.state === "cached") &&
-        (needsOpening && !item.proof || needsDelivery && !item.delivery)) {
+        (needsOpening && !item.proof || needsDelivery && !item.delivery && !observed.directPlaylist)) {
         // A direct owner measurement remains in the physical graph, but may
         // not certify the selected occurrence without its focused proof.
         Object.assign(observed.value, { state: "unknown", applicability: "required", work: null, service: null,

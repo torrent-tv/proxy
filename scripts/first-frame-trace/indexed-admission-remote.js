@@ -330,9 +330,9 @@ export function createRemoteIndex(index, charge, visit) {
       if (!first || first.segment === null || first.segment !== last.segment || plan.conflict(first.position, last.position) <= at) return null;
       return { owner, from, through, at, length: through - from + 1 };
     },
-    entry(owner, sequence, at = Infinity) {
+    entry(owner, sequence, at = Infinity, queryVisit = visit) {
       const value = slots.get(slot(owner, sequence));
-      visit(1);
+      queryVisit(1);
       return visible(value, at) ? value.entry : null;
     },
     ownerOrder(owner) {

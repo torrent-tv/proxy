@@ -1,5 +1,6 @@
 import * as actualTrace from "../../contract/actual-trace.js";
-import { reconstructDeliveryCut } from "../../contract/delivery-trace-replay.js";
+import { reconstructDeliveryCut, resolvePlaylistRetentions } from "../../contract/delivery-trace-replay.js";
+import { DELIVERY_SCOPE_FIELDS, hasDeliveryScope } from "../../contract/delivery-trace.js";
 import { reconstructOpeningCut } from "../../contract/opening-trace-replay.js";
 import { actionLifecycle, publication, scoped, slot } from "./action.js";
 import { canonicalRecords, InputError, windowWitness, checkpointWindowPair, checkpointReceiptPair } from "./intake.js";
@@ -111,11 +112,15 @@ function group(entries, identity) {
 }
 
 /** Preserve candidate assertions separately from the retrospective consensus. */
-export function evidenceIndex(entries, { audit = false, clockWitnesses = false, subtitleProvenance = false, nativeCheckpoints = false } = {}) {
+export function evidenceIndex(entries, { audit = false, clockWitnesses = false, subtitleProvenance = false, nativeCheckpoints = false, playlistRetention = false } = {}) {
   const slots = group(entries, ({ record }) => slot(record.incarnation, record.sequence));
   const owners = group(entries, ({ record }) => record.incarnation);
   const index = { slots, owners };
   if (nativeCheckpoints) index.nativeCheckpoints = true;
+  if (playlistRetention) {
+    index.playlistRetention = true;
+    index.playlistClaims = group(entries.filter(({ record }) => playlistRecord(record)), ({ record }) => tuple(record.scope.page, record.scope.action));
+  }
   if (clockWitnesses === true) {
     index.clockWitnesses = true;
     index.clockWitnessIndex = group(entries.filter(({ record }) => record.event === "clock-witness"),
@@ -866,7 +871,88 @@ export function admittedEvidence(index, selected, marker, captures, options = {}
     return hasObservationRequest(identities, record);
   });
   // No global capture or suffix conflict diagnostic is admitted into this view.
-  return { entries: browser.concat(remote), diagnostics: diagnostics.filter(finding => finding.code !== "duplicate-record") };
+  return { entries: browser.concat(remote), diagnostics: diagnostics.filter(finding => finding.code !== "duplicate-record"),
+    ...(index.playlistRetention ? { playlistApertures: { starts, prefixes: admitted } } : {}) };
+}
+
+const playlistRecord = record => record.event === "delivery-edge" && record.row === "B6.a.p" && record.kind === "playlist-retained";
+
+// The current logical records are the only transfer evidence. Raw native
+// owner prefixes are supplied independently by the same admission verifier,
+// including the request-filtered slots solely for native continuity.
+export function playlistRetentionProofs(index, admitted, lifecycle, apertures, budget, through = Infinity) {
+  if (!index.playlistRetention) return null;
+  const results = new Map();
+  const charge = count => budget.charge(count, null, "playlist-retention-proof-expansion");
+  let hasClaim = false;
+  const scope = Object.fromEntries(DELIVERY_SCOPE_FIELDS.filter(field => Object.hasOwn(lifecycle.scope, field)).map(field => [field, lifecycle.scope[field]]));
+  if (!hasDeliveryScope(scope) || !Number.isFinite(lifecycle.originAt)) return results;
+  const possible = index.playlistClaims.get(tuple(scope.page, scope.action)) ?? [];
+  charge(possible.length);
+  if (!possible.some(({ record }) => record.scope.revision === scope.revision && record.sequence <= through)) return results;
+  const logical = new Map(), logicalRecords = [];
+  let last = null;
+  for (const entry of admitted) {
+    charge(1);
+    const { record } = entry;
+    logical.set(slot(record.incarnation, record.sequence), entry);
+    logicalRecords.push(record);
+    if (record.incarnation !== scope.page || record.producer !== "browser") continue;
+    if (!last || last.record.sequence < record.sequence) last = entry;
+    if (playlistRecord(record) && record.scope.action === scope.action && record.scope.revision === scope.revision) hasClaim = true;
+  }
+  if (!hasClaim || !last) return results;
+  const { starts = new Map(), prefixes = new Map() } = (typeof apertures === "function" ? apertures(charge) : apertures) ?? {};
+  const proxy = [...starts.values()].find(start => start.checkpoint && start.producer === "proxy" && start.startMarker && start.startReceipt);
+  const worker = [...starts.values()].find(start => start.checkpoint && start.producer === "worker" && start.startMarker && start.startReceipt);
+  const verifiedPrefixes = [];
+  const support = new Map();
+  if (proxy && worker) for (const start of [proxy, worker]) {
+    const owner = start.startMarker.record.incarnation;
+    const raw = prefixes.get(owner);
+    if (!raw?.length || raw[0] !== start.startMarker) continue;
+    const records = [];
+    for (const entry of raw) {
+      charge(1);
+      records.push(entry.record);
+      if (entry.record.event === "capture-checkpoint") support.set(slot(owner, entry.record.sequence), entry);
+    }
+    for (const entry of [proxy.startMarker, worker.startMarker, start.startReceipt]) support.set(slot(entry.record.incarnation, entry.record.sequence), entry);
+    verifiedPrefixes.push({ owner, fromSequence: raw[0].record.sequence, throughSequence: raw.at(-1).record.sequence,
+      at: publication(last.record), records, startReceipt: start.startReceipt.record, proxyStart: proxy.startMarker.record, workerStart: worker.startMarker.record });
+  }
+  const proof = resolvePlaylistRetentions(logicalRecords, { scope, throughSequence: last.record.sequence,
+    originAt: lifecycle.originAt, verifiedPrefixes, charge });
+  for (const value of proof) {
+    const key = slot(value.owner, value.sequence);
+    const original = logical.get(key);
+    if (!original || !playlistRecord(original.record)) continue;
+    const evidence = [];
+    let complete = true;
+    for (const ref of value.evidence) {
+      charge(1);
+      const id = slot(ref.owner, ref.sequence);
+      const entry = logical.get(id) ?? support.get(id);
+      if (!entry) { complete = false; break; }
+      evidence.push(entry.source);
+    }
+    results.set(key, complete ? { state: value.state, reason: value.reason, evidence } :
+      { state: "unknown", reason: "missing-bound", evidence: [original.source] });
+  }
+  return results;
+}
+
+// Retrospective operations can describe all observed native work, but the
+// retained disposition still needs an independently admitted action horizon.
+export function retrospectivePlaylistProofs(index, selected, lifecycle, captures, budget, audit = false) {
+  if (!index.playlistRetention) return null;
+  if (!index.playlistClaims.has(tuple(selected.page, selected.action))) return new Map();
+  const source = lifecycle.end ?? markerEvidence(index, selected.page).at(-1);
+  if (!source) return new Map();
+  const marker = { kind: lifecycle.end ? "terminal" : "evidence-change", sequence: source.record.sequence, at: publication(source.record), entry: source };
+  const view = admittedEvidence(index, selected, marker, captures, { audit });
+  const prefix = actionLifecycle(view.entries, selected, { prospective: true });
+  return playlistRetentionProofs(index, view.entries, prefix, view.playlistApertures, budget, marker.sequence);
 }
 
 const proofKinds = new Set(["opening-cut", "delivery-cut"]);

@@ -1,8 +1,8 @@
 import { actualTraceRecordKey } from "../../contract/actual-trace.js";
 import { actionLifecycle, currentOccurrenceScope, cutMarkers, publication, slot } from "./action.js";
 import { coverageFor } from "./coverage.js";
-import { admittedEvidence, clockWindowStarts, evidenceIndex, focusedEvidence, markerEvidence, subtitleChoiceConflicts } from "./evidence.js";
-import { diagnostic, InputError, clockWitnessesForContract, subtitleProvenanceForContract, nativeCheckpointsForContract } from "./intake.js";
+import { admittedEvidence, clockWindowStarts, evidenceIndex, focusedEvidence, markerEvidence, subtitleChoiceConflicts, playlistRetentionProofs, retrospectivePlaylistProofs } from "./evidence.js";
+import { diagnostic, InputError, clockWitnessesForContract, subtitleProvenanceForContract, nativeCheckpointsForContract, playlistRetentionForContract } from "./intake.js";
 import { inventory, inventoryForContract, orphanRequirements, rowsByKey } from "./inventory.js";
 import { createAuditBindingBudget, projectOperations, unmappedProducers } from "./operations.js";
 import { buildPhysical } from "./physical.js";
@@ -75,6 +75,7 @@ export function checkTrace(input, selectors) {
   const clockWitnesses = clockWitnessesForContract(producerVersions.contract);
   const subtitleProvenance = subtitleProvenanceForContract(producerVersions.contract);
   const nativeCheckpoints = nativeCheckpointsForContract(producerVersions.contract);
+  const playlistRetention = playlistRetentionForContract(producerVersions.contract);
   const currentInventory = inventoryForContract(producerVersions.contract);
   const selected = scenario.actions.filter(action => selectors.page === undefined ||
     action.page === selectors.page && action.action === selectors.action).sort(sortAction);
@@ -84,11 +85,11 @@ export function checkTrace(input, selectors) {
     throw new InputError("limit-exceeded", { field: "action-record-expansion" });
   }
 
-  const index = evidenceIndex(candidates, { clockWitnesses, subtitleProvenance, nativeCheckpoints });
+  const index = evidenceIndex(candidates, { clockWitnesses, subtitleProvenance, nativeCheckpoints, playlistRetention });
   const lifecycles = selected.map(action => actionLifecycle(records, action));
   // Retrospective conflict denial is separate from previously witnessed
   // publication cut identity. A later disputed slot cannot erase a cut.
-  const markers = selected.map(action => cutMarkers(actionLifecycle(markerEvidence(index, action.page), action, { prospective: true })));
+  const markers = selected.map(action => cutMarkers(actionLifecycle(markerEvidence(index, action.page), action, { prospective: true }), { playlistRetention }));
   const markerCount = markers.reduce((sum, list) => sum + list.length, 0);
   if (markerCount > MAX_CUTS || markerCount * candidates.length > MAX_PREFIX_RECORD_PAIRS) {
     throw new InputError("limit-exceeded", { field: "cut-expansion" });
@@ -109,7 +110,8 @@ export function checkTrace(input, selectors) {
     const lifecycle = lifecycles[indexInReport];
     const focused = focusedEvidence(records, action);
     const projection = projectOperations(records, action, lifecycle, model, focused, { producerVersions, clockWitnesses, subtitleProvenance, nativeCheckpoints,
-      disputedChoices: subtitleChoiceConflicts(index, action, input.diagnostics) });
+      disputedChoices: subtitleChoiceConflicts(index, action, input.diagnostics),
+      playlistProofs: retrospectivePlaylistProofs(index, action, lifecycle, scenario.captures, createAuditBindingBudget()) });
     const pathStart = model.diagnostics.length;
     const criticalPath = model.criticalPath({ ...action, originAt: lifecycle.originAt, terminal: lifecycle.terminal });
     const pathDiagnostics = model.diagnostics.slice(pathStart);
@@ -130,7 +132,7 @@ export function checkTrace(input, selectors) {
     const priorFocused = new Map();
     const cutLimits = [];
     const cuts = markers[indexInReport].map(marker => {
-      const { entries: admitted, diagnostics: visibleDiagnostics } = admittedEvidence(index, action, marker, scenario.captures);
+      const { entries: admitted, diagnostics: visibleDiagnostics, playlistApertures } = admittedEvidence(index, action, marker, scenario.captures);
       const prefix = spliceMarkerScope(actionLifecycle(admitted, action, { prospective: true }), marker, admitted);
       const cutGraph = buildPhysical(admitted, { scope: prefix.scope, prospective: true, clockWitnesses,
         ...(clockWitnesses ? { boundedOwners: clockWindowStarts(index, scenario.captures, admitted) } : {}), maxTraversal: selectors.maxTraversal });
@@ -138,7 +140,8 @@ export function checkTrace(input, selectors) {
       priorFocused.set(marker.sequence, used);
       const availableFocused = [...priorFocused.entries()].filter(([sequence]) => sequence <= marker.sequence).flatMap(([, proofs]) => proofs);
       const current = projectOperations(admitted, action, prefix, cutGraph, availableFocused, { marker, producerVersions, clockWitnesses, subtitleProvenance, nativeCheckpoints,
-        disputedChoices: subtitleChoiceConflicts(index, action, visibleDiagnostics, marker) });
+        disputedChoices: subtitleChoiceConflicts(index, action, visibleDiagnostics, marker),
+        playlistProofs: playlistRetentionProofs(index, admitted, prefix, playlistApertures, createAuditBindingBudget(), marker.sequence) });
       const cutPath = cutGraph.criticalPath({ ...action, originAt: prefix.originAt, terminal: marker.kind === "terminal" ? prefix.terminal : null });
       const diagnostics = sortedDiagnostics([...prefix.diagnostics, ...current.diagnostics, ...cutGraph.diagnostics,
         ...unmappedProducers(admitted, producerVersions, { clockWitnesses, subtitleProvenance, nativeCheckpoints }), ...visibleDiagnostics]);
@@ -259,11 +262,12 @@ export function prepareAudit(input, args, { allCuts = false } = {}) {
   const clockWitnesses = clockWitnessesForContract(producerVersions.contract);
   const subtitleProvenance = subtitleProvenanceForContract(producerVersions.contract);
   const nativeCheckpoints = nativeCheckpointsForContract(producerVersions.contract);
+  const playlistRetention = playlistRetentionForContract(producerVersions.contract);
   const currentInventory = inventoryForContract(producerVersions.contract);
-  const index = evidenceIndex(candidates, { audit: !allCuts, clockWitnesses, subtitleProvenance, nativeCheckpoints });
+  const index = evidenceIndex(candidates, { audit: !allCuts, clockWitnesses, subtitleProvenance, nativeCheckpoints, playlistRetention });
   const lifecycle = actionLifecycle(records, action);
   const prospectiveLifecycle = actionLifecycle(markerEvidence(index, action.page), action, { prospective: true });
-  const markers = cutMarkers(prospectiveLifecycle);
+  const markers = cutMarkers(prospectiveLifecycle, { playlistRetention });
   const selected = allCuts ? markers : args.cutSequence === undefined ? markers.filter(marker => ["intent", "first-second"].includes(marker.kind)) :
     markers.filter(marker => marker.sequence === args.cutSequence && marker.kind === args.cutKind);
   if (args.cutSequence !== undefined && selected.length !== 1) throw new InputError("invalid-input", { field: "cut" });
@@ -312,7 +316,7 @@ export function prepareAudit(input, args, { allCuts = false } = {}) {
     markers: { total: journal.length, replayed: selected.length, notReplayed: journal.length - selected.length } };
   const global = sortedDiagnostics([...input.diagnostics, ...unmappedProducers(records, producerVersions, { clockWitnesses, subtitleProvenance, nativeCheckpoints }),
     ...orphanRequirements(producerVersions.contract).map(row => diagnostic("orphan-requirement", { row }))]);
-  return { input, action, lifecycle, markers, selected, journal, currentInventory, index, producerVersions, clockWitnesses, subtitleProvenance, nativeCheckpoints, selectedAction, audit, counters, global, omittedProof };
+  return { input, action, lifecycle, markers, selected, journal, currentInventory, index, producerVersions, clockWitnesses, subtitleProvenance, nativeCheckpoints, playlistRetention, selectedAction, audit, counters, global, omittedProof };
 }
 
 export function rejectLimits(diagnostics) {
@@ -329,8 +333,10 @@ export function projectAuditCut(ctx, marker, admitted, visibleDiagnostics, focus
   const cutGraph = stages.graph ?? buildPhysical(admitted, { scope: prefix.scope, prospective: true, clockWitnesses,
     ...(clockWitnesses ? { boundedOwners: clockWindowStarts(index, ctx.input.scenario.captures, admitted) } : {}), maxTraversal: args.maxTraversal, audit: true });
   rejectLimits(cutGraph.diagnostics);
+  const budget = stages.bindingBudget ?? createAuditBindingBudget();
   const current = stages.operations ?? projectOperations(admitted, action, prefix, cutGraph, typeof focused === "function" ? focused() : focused, { marker, producerVersions, clockWitnesses, subtitleProvenance, nativeCheckpoints,
-    disputedChoices: subtitleChoiceConflicts(index, action, visibleDiagnostics, marker), audit: true, bindingBudget: stages.bindingBudget ?? createAuditBindingBudget() });
+    disputedChoices: subtitleChoiceConflicts(index, action, visibleDiagnostics, marker), audit: true, bindingBudget: budget,
+    playlistProofs: playlistRetentionProofs(index, admitted, prefix, stages.playlistApertures, budget, marker.sequence) });
   const cutPath = stages.path === undefined ? cutGraph.criticalPath({ ...action, originAt: prefix.originAt, terminal: marker.kind === "terminal" ? prefix.terminal : null }) : stages.path;
   const unmapped = stages.unmapped ?? unmappedProducers(admitted, producerVersions, { clockWitnesses, subtitleProvenance, nativeCheckpoints });
   const diagnostics = sortedDiagnostics([...prefix.diagnostics, ...current.diagnostics, ...cutGraph.diagnostics, ...unmapped, ...visibleDiagnostics]);
@@ -357,7 +363,8 @@ export function checkAudit(input, args) {
     // Retrospective operations are not licensed by a prospective marker. Their
     // physical facts remain present but an unperformed focused proof is unknown.
     const actualProjection = projectOperations(records, action, lifecycle, model, [], { producerVersions, clockWitnesses, subtitleProvenance, nativeCheckpoints,
-      disputedChoices: subtitleChoiceConflicts(index, action, input.diagnostics), audit: true, bindingBudget });
+      disputedChoices: subtitleChoiceConflicts(index, action, input.diagnostics), audit: true, bindingBudget,
+      playlistProofs: retrospectivePlaylistProofs(index, action, lifecycle, scenario.captures, bindingBudget, true) });
     const criticalPath = model.criticalPath({ ...action, originAt: lifecycle.originAt, terminal: lifecycle.terminal });
     rejectLimits([...model.diagnostics, ...actualProjection.diagnostics]);
     const actualDiagnostics = sortedDiagnostics([...lifecycle.diagnostics, ...actualProjection.diagnostics,
@@ -375,9 +382,9 @@ export function checkAudit(input, args) {
     const selectedGraphs = [];
     const cuts = selected.map(marker => {
       counters.prefixScans++;
-      const { entries: admitted, diagnostics: visibleDiagnostics } = admittedEvidence(index, action, marker, scenario.captures, { audit: true });
+      const { entries: admitted, diagnostics: visibleDiagnostics, playlistApertures } = admittedEvidence(index, action, marker, scenario.captures, { audit: true });
       const projected = projectAuditCut(ctx, marker, admitted, visibleDiagnostics,
-        () => proofEvents.has(marker.entry?.record.event) ? focusedEvidence(admitted, action, marker.sequence) : [], args, { bindingBudget });
+        () => proofEvents.has(marker.entry?.record.event) ? focusedEvidence(admitted, action, marker.sequence) : [], args, { bindingBudget, playlistApertures });
       selectedGraphs.push({ marker, physical: projected.physical });
       return projected.cut;
     });

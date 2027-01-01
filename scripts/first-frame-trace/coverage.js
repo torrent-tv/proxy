@@ -13,6 +13,12 @@ function status(operation, axis, linked, causal) {
   if (applicability === "excluded") return "inapplicable";
   if (applicability === "undecided") return "undecided";
 
+  // Playlist lineage is a current disposition, not a second measured
+  // transfer or an integration edge borrowed from the original parser.
+  if (operation.key === "B6.a.p" && operation.identity.kind === "playlist-retained" &&
+    (state === "cached" || ["missing-bound", "missing-predecessor", "missing-identity", "unobserved"].includes(reason))) {
+    return axis === "logging" ? "full" : "unavailable";
+  }
   if (["missing-operation", "missing-operation-begin", "missing-terminal", "blocked-by-version"].includes(reason)) return "missing";
   if (axis === "logging") {
     if (closed.has(state) || unmeasured.has(reason)) return "full";

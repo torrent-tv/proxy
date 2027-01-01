@@ -16,6 +16,7 @@ const parseAttempt = record => ['B8.v', 'B8.a'].includes(record.row) ? record.at
 
 const deliveryKey = record => parseAttempt(record) === undefined ? tuple(record.incarnation, record.op, scopeKey(record), record.row) :
   tuple(record.incarnation, record.op, scopeKey(record), record.row, parseAttempt(record));
+const physicalDelivery = record => record.event === 'delivery-edge' && record.kind !== 'playlist-retained';
 const deliveryBinding = record => tuple(record.incarnation, record.op, scopeKey(record));
 const lifecycleStart = new Set(['start', 'begin', 'dispatch', 'acquire']);
 const lifecycleFinish = new Set(['end', 'discard']);
@@ -493,7 +494,7 @@ export function buildPhysical(input, opts = {}) {
     else openingJobs.set(short, model);
     models.set(model.id, model);
   }
-  for (const [key, rows] of group(entries.filter(({ record }) => record.event === 'delivery-edge'), ({ record }) => deliveryKey(record)).entries()) {
+  for (const [key, rows] of group(entries.filter(({ record }) => physicalDelivery(record)), ({ record }) => deliveryKey(record)).entries()) {
     const { record } = rows[0];
     // A parse's explicit attempt is part of its physical occurrence; never
     // attach a stale attempt's terminal or service to the current dispatch.
@@ -505,7 +506,7 @@ export function buildPhysical(input, opts = {}) {
   // Bind exact operation coordinates from the accepted wire. Unscoped
   // transport counters remain auditable but never attach to a guessed job.
   const deliveryIndex = new Map();
-  for (const entry of entries) if (entry.record.event === 'delivery-edge') {
+  for (const entry of entries) if (physicalDelivery(entry.record)) {
     const key = deliveryBinding(entry.record);
     const model = deliveryModels.get(deliveryKey(entry.record));
     if (!deliveryIndex.has(key)) deliveryIndex.set(key, new Map());
@@ -524,7 +525,7 @@ export function buildPhysical(input, opts = {}) {
     } else if (record.event.startsWith('opening-') && record.op && record.resource) {
       model = openingModels.get(openingKey(record));
       if (!model && record.event === 'opening-link') diagnostics.push(diagnostic('missing-dependency', entry, { field: 'op' }));
-    } else if (record.event === 'delivery-edge') {
+    } else if (physicalDelivery(record)) {
       model = deliveryModels.get(deliveryKey(record));
     } else if (['delivery-counter', 'delivery-range'].includes(record.event)) {
       const candidates = [...(deliveryIndex.get(deliveryBinding(record))?.values() ?? [])];

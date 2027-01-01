@@ -27,6 +27,53 @@ function clockComparisonBudget(diagnostics, baseline = { comparisons: 0, limited
   };
 }
 
+// Only native intervals from the same owner-local epoch can place an event.
+// A balanced, start-ordered tree retains all overlapping intervals (including
+// equal/zero-length endpoints); subtree bounds prune irrelevant time ranges.
+// The index is private and is never mutated after construction.
+function clockIntervalIndex(brackets, charge) {
+  const exhausted = Symbol();
+  const reserve = () => { if (!charge(1)) throw exhausted; };
+  const buckets = new Map();
+  try {
+    for (const [owner, intervals] of brackets) for (const [ordinal, bracket] of intervals.entries()) {
+      reserve();
+      const key = tuple(owner, bracket.remoteEpoch);
+      if (!buckets.has(key)) buckets.set(key, []);
+      buckets.get(key).push({ bracket, ordinal });
+    }
+    function tree(rows, from, to) {
+      if (from >= to) return null;
+      reserve();
+      const mid = from + Math.floor((to - from) / 2);
+      const { bracket } = rows[mid];
+      const left = tree(rows, from, mid), right = tree(rows, mid + 1, to);
+      return { bracket, left, right, minFrom: left?.minFrom ?? bracket.from,
+        maxTo: Math.max(bracket.to, left?.maxTo ?? -Infinity, right?.maxTo ?? -Infinity) };
+    }
+    const index = new Map();
+    for (const [key, rows] of buckets) {
+      // A single interval needs no tree traversal: its ordinary compound
+      // candidate/scope check has the existing one-bracket accounting.
+      if (rows.length === 1) {
+        reserve();
+        index.set(key, { single: rows[0].bracket });
+        continue;
+      }
+      rows.sort((a, b) => {
+        reserve();
+        return a.bracket.from - b.bracket.from || a.bracket.to - b.bracket.to || a.ordinal - b.ordinal;
+      });
+      index.set(key, { root: tree(rows, 0, rows.length) });
+    }
+    return index;
+  } catch (error) {
+    if (error !== exhausted) throw error;
+    // Never use a partial index to produce a numeric bound.
+    return null;
+  }
+}
+
 function clockProjection(entries, entryModels, opts, epochs, diagnostics, sameSegment) {
   const key = (scope, request, phase) => tuple(scope.page, scope.action, scope.revision, request, phase);
   const witnesses = group(entries.filter(({ record }) => record.event === 'opening-witness' && record.scope && record.epoch && record.request !== undefined),
@@ -123,6 +170,7 @@ function clockProjection(entries, entryModels, opts, epochs, diagnostics, sameSe
       browserEpoch, remoteEpoch });
     brackets.set(record.owner, prior);
   }
+  const intervalIndex = clockIntervalIndex(brackets, charge);
   const unavailable = () => ({ ...emptyBounds(), clock: null });
   const projector = queryCharge => (entry, at = physicalAt(entry.record), selected = opts.scope) => {
     const record = entry.record;
@@ -132,16 +180,44 @@ function clockProjection(entries, entryModels, opts, epochs, diagnostics, sameSe
       { ...exact(at), clock: tuple(record.incarnation, epoch) };
     const model = entryModels.get(entryKey(entry));
     const scopes = record.scope ? [record.scope] : record.page ? [actionIdentity(record)] : model?.scopeWitnesses ?? [];
-    const candidates = brackets.get(record.incarnation) ?? [];
-    if (!queryCharge(candidates.length * Math.max(1, scopes.length))) return unavailable();
-    const matching = candidates.filter(b => b.remoteEpoch === epoch && at >= b.from && at <= b.to &&
-      (selected === undefined || scoped(b.scope, selected) && compatible(b.scope, selected, actionFields)) &&
-      scopes.some(scope => scoped(scope, b.scope) && compatible(scope, b.scope, actionFields)));
-    if (!matching.length || new Set(matching.map(b => tuple(b.scope.page, b.epoch, b.browserEpoch))).size !== 1) return unavailable();
-    const min = Math.max(...matching.map(b => b.min + at));
-    const max = Math.min(...matching.map(b => b.max + at));
-    if (min > max || max < 0) return unavailable();
-    return { min: Math.max(0, min), max, clock: tuple(matching[0].scope.page, matching[0].browserEpoch) };
+    const bucket = intervalIndex?.get(tuple(record.incarnation, epoch));
+    if (!bucket || !scopes.length) return unavailable();
+
+    let min = -Infinity, max = Infinity, signature = null, clock = null, conflict = false;
+    // Intersect all relevant compatible candidates, not only the nearest
+    // interval. The reduction is order independent; the original bracket
+    // creation order still controls quartet evidence and diagnostics above.
+    const match = b => {
+      if (!queryCharge(scopes.length)) return false;
+      if ((selected === undefined || scoped(b.scope, selected) && compatible(b.scope, selected, actionFields)) &&
+        scopes.some(scope => scoped(scope, b.scope) && compatible(scope, b.scope, actionFields))) {
+        const key = tuple(b.scope.page, b.epoch, b.browserEpoch);
+        if (signature !== null && signature !== key) conflict = true;
+        signature = key;
+        clock = tuple(b.scope.page, b.browserEpoch);
+        min = Math.max(min, b.min + at);
+        max = Math.min(max, b.max + at);
+      }
+      return true;
+    };
+    function visit(node) {
+      if (!node) return true;
+      if (!queryCharge(1)) return false;
+      if (at < node.minFrom || at > node.maxTo) return true;
+      const b = node.bracket;
+      if (at >= b.from && at <= b.to && !match(b)) return false;
+      return visit(node.left) && visit(node.right);
+    }
+    if (bucket.single) {
+      const b = bucket.single;
+      if (at < b.from || at > b.to) {
+        queryCharge(1);
+        return unavailable();
+      }
+      if (!match(b)) return unavailable();
+    } else if (!visit(bucket.root)) return unavailable();
+    if (signature === null || conflict || min > max || max < 0) return unavailable();
+    return { min: Math.max(0, min), max, clock };
   };
   return { project: projector(charge), clockEvidence: source => quartetEvidence.get(tuple(source.owner, source.sequence)) ?? null, queryFactory() {
     const baseline = budget.snapshot();

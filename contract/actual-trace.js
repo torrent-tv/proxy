@@ -1,4 +1,7 @@
 import { isDeliveryEvent, validateDeliveryRecord } from "./delivery-trace.js";
+import { FORECAST_PREDICTION_EVENTS, validateForecastPrediction } from "./forecast-prediction-record.js";
+
+export { FORECAST_PREDICTION_EVENTS, MAX_FORECAST_PREDICTION_ATOMS, MAX_FORECAST_PREDICTION_PREDECESSORS } from "./forecast-prediction-record.js";
 
 /** Observation-only first-frame evidence; never an input to playback decisions. */
 export const ACTUAL_TRACE_HEADER = "x-ttv-actual-context";
@@ -257,6 +260,7 @@ export function readActualContext(raw) {
 const nativeClockOwner = value => opaque(value) && value !== "unknown" && value !== "proxy";
 const nativeClockEpoch = value => typeof value === "string" && /^\d{1,16}(?:\.\d{1,6})?$/.test(value) &&
   number(Number(value)) && String(Number(value)) === value;
+export { nativeClockEpoch as isNativeTraceEpoch };
 
 /** Read the exact response-bound clock identity, not an ambient request scope. */
 export function readTraceClock(raw) {
@@ -628,6 +632,7 @@ function validObservationRanges(value) {
 function validateVariant(record) {
   if (record.event === "capture-checkpoint") return validateCaptureCheckpoint(record);
   if (record.event === "subtitle-publication") return validPublication(record);
+  if (FORECAST_PREDICTION_EVENTS.includes(record.event)) return validateForecastPrediction(record);
   if (OBSERVATION_EVENTS.has(record.event)) return validObservationScope(record) &&
     (record.producer === "browser" ? validBrowserObservation(record) : validProxyObservation(record));
   if (isDeliveryEvent(record.event)) return validateDeliveryRecord(record);
@@ -768,7 +773,7 @@ export function createActualTrace({ producer, incarnation = crypto.randomUUID(),
       const { observedAt: _claimedObservation, ...details } = fields;
       const record = make(event, earlier ? { ...details, observedAt } : details, at);
       if (!validateActualTrace(record)) {
-        if (deliver(record) && (isDeliveryEvent(event) || event === "subtitle-publication")) return record;
+        if (deliver(record) && (isDeliveryEvent(event) || event === "subtitle-publication" || FORECAST_PREDICTION_EVENTS.includes(event))) return record;
       } else {
         invalid(observedAt, sequence);
       }

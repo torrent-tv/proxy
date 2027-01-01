@@ -392,7 +392,7 @@ async function stockedRun(t) {
   const { FITS, ROOM, waitingViewer } = await import("./support/room-scene.js");
   const calls = [];
   let real = null;
-  globalThis.__predictSeen = (forecast, input) => { real = forecast; calls.push(input); return forecast(input); };
+  globalThis.__predictSeen = (forecast, input, observation) => { real = forecast; calls.push(input); return forecast(input, observation); };
   t.after(() => { delete globalThis.__predictSeen; });
   const { ask } = waitingViewer(t, FITS);
   await ask();

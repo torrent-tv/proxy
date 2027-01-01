@@ -1,5 +1,11 @@
 # @torrent-tv/contract
 
+## 0.22.0
+
+### Minor Changes
+
+- Add four bounded prediction trace events to version 2 and a pure replay API for exact operation and frame outcomes, forecast errors, and explicit unknown or incomplete evidence.
+
 ## 0.21.0
 
 ### Minor Changes

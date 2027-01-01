@@ -153,7 +153,8 @@ export function createDropLog({ from, warn }) {
 }
 
 export {
-  ACTUAL_TRACE_HEADER, MAX_ACTUAL_TRACE_BYTES, OPENING_CUT_KINDS, OPENING_GENERATION_HEADER, OPENING_MAX_INTERVALS_PER_OPERATION,
+  ACTUAL_TRACE_HEADER, FORECAST_PREDICTION_EVENTS, MAX_ACTUAL_TRACE_BYTES,
+  MAX_FORECAST_PREDICTION_ATOMS, MAX_FORECAST_PREDICTION_PREDECESSORS, OPENING_CUT_KINDS, OPENING_GENERATION_HEADER, OPENING_MAX_INTERVALS_PER_OPERATION,
   OPENING_MAX_INTERVALS_PER_RECORD, OPENING_MAX_OPERATIONS, OPENING_ROW_IDS, createActualTrace,
   isOpeningId, matchesCaptureCheckpointReceipt, readActualContext, readCaptureCheckpointRef, readCaptureCheckpointRequest,
   readCaptureCheckpointReceipt, readOpeningContext, readOpeningGeneration, readTraceClock, reconstructActualTrace, validateActualTrace
@@ -162,3 +163,4 @@ export { reconstructOpeningCut } from "./opening-trace-replay.js";
 
 export { DELIVERY_CUT_KINDS, DELIVERY_ROW_IDS } from "./delivery-trace.js";
 export { reconstructDeliveryCut } from "./delivery-trace-replay.js";
+export { replayForecastPredictions } from "./forecast-prediction-replay.js";

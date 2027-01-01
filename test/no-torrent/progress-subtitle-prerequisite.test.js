@@ -526,7 +526,8 @@ function subtitleTrace() {
       seekId: null
     },
     get rows() { return records.filter(({ event }) => event === "subtitle-observation"); },
-    get readiness() { return records.filter(({ event }) => event === "readiness-observation"); }
+    get readiness() { return records.filter(({ event }) => event === "readiness-observation"); },
+    get predictions() { return records.filter(({ event }) => event.startsWith("prediction-")); }
   };
 }
 
@@ -648,6 +649,27 @@ test("the proxy readiness record distinguishes subtitles off, unknown, pending a
     ["index-pending", false, "unknown", 1], ["cue-pending", false, "pending", 1],
     ["cues-ready", true, "ready", 1], ["captions-off", true, "off", undefined]
   ]);
+});
+
+test("readiness and subtitles survive an observation that cannot prove it is current", { timeout: 5000 }, async t => {
+  const scene = await subtitleScene(t, { mediaReady: true, at: "packets" });
+  scene.comesIn(3);
+  const trace = subtitleTrace();
+  const ask = (request, fields) => scene.ask("viewer", { ...trace.observation, ...fields, seekId: SEEK_A,
+    openingContext: { ...trace.observation.openingContext, request } });
+
+  const unknown = await ask("missing-currency", {});
+  await scene.readEnds("subtitle-cues");
+  const waiting = await ask("malformed-currency", { isCurrent: true });
+
+  assert.deepEqual([unknown, waiting].map(({ playbackReadiness: verdict }) =>
+    [verdict.ready, verdict.reason, verdict.delaySeconds, verdict.subtitles?.ready, verdict.subtitles?.unknown]), [
+    [false, "subtitles-pending", null, false, "subtitle-packets-pending"],
+    [false, "subtitles-pending", 3.5, false, null]
+  ]);
+  assert.deepEqual(trace.readiness.map(({ request, ready, subtitle }) => [request, ready, subtitle?.state, subtitle?.track]),
+    [["missing-currency", false, "unknown", 1], ["malformed-currency", false, "pending", 1]]);
+  assert.deepEqual(trace.predictions, [], "no current request custody means no prediction capture");
 });
 
 test("an obsolete subtitle selection remains distinct from cues supplied by the shared read", { timeout: 5000 }, async t => {

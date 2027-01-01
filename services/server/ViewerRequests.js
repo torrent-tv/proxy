@@ -8,6 +8,8 @@
  */
 
 import { copyRemainingMs } from "../../utils/copy-remaining.js";
+import { proxyPredictionOf, publishContinuityPrediction, publishStartupPrediction, referencePrediction,
+  startupScheduleOf } from "../../utils/forecast-prediction.js";
 import { actionObservation, openingAlias, openingRead } from "../../utils/opening-owner.js";
 import { megabytesPerSecond } from "../../utils/units.js";
 import { escapeLogLine, logger } from "../../utils/logger.js";
@@ -1326,6 +1328,7 @@ export class ViewerRequests {
     const state = this.#host.viewerPlaybackState;
     const begun = state.beginForecast(viewer, session, seekId);
     const observe = actionObservation(openingObservation, "readiness-observation");
+    const prediction = proxyPredictionOf(openingObservation, seekId);
     const resultOf = run => openingAlias(openingObservation.openingTrace, run);
     if (begun.replaced) this.#sayRunDropped(session, consumerId, begun.replaced, "the action changed");
     if (begun.running) {
@@ -1338,11 +1341,12 @@ export class ViewerRequests {
         sessionId: session.id, consumerId, at: performance.now(), outcome: "forecast-running" });
       const reply = forecastRunning(this.#subtitleStateOf(session, viewer).term);
       observe?.({ phase: "running", result: resultOf(begun.running), reason: "forecast-running", ...readinessReading(reply) });
+      if (prediction) referencePrediction(prediction, "running", resultOf(begun.running));
       return reply;
     }
     try {
       const reply = await this.#playbackReadinessFor(session, named, consumerId, progress, outputMbps, viewer,
-        stillOwnsProgress, begun.run, openingObservation, observe, resultOf);
+        stillOwnsProgress, begun.run, openingObservation, observe, resultOf, prediction);
       if (!reply) observe?.({ phase: "stale", result: resultOf(begun.run) });
       return reply;
     } catch (error) {
@@ -1383,7 +1387,7 @@ export class ViewerRequests {
     }
   }
 
-  async #playbackReadinessFor(session, named, consumerId, progress, outputMbps, viewer, stillOwnsProgress, run, openingObservation, observe, resultOf) {
+  async #playbackReadinessFor(session, named, consumerId, progress, outputMbps, viewer, stillOwnsProgress, run, openingObservation, observe, resultOf, prediction) {
     if (!stillOwnsProgress()) return null;
     const waitStartedAt = performance.now();
     const waitFields = { process: "P14", sessionId: session.id, consumerId };
@@ -1712,9 +1716,14 @@ export class ViewerRequests {
         : kept.ended === "wait" ? "its stated wait passed" : "the action changed");
     }
     const served = kept?.answer ?? null;
-    const predicted = served ?? this.#host.playbackReadiness.predict(input);
-    const openingWork = this.#openingWorkOf(session, viewer, seekId, predicted, outputs, tracks);
-    const startupWork = this.#host.playbackReadiness.forecastOpeningWork(openingWork);
+    const capture = prediction?.isCurrent() && !served ? { at: performance.now(), schedule: null } : null;
+    const predicted = served ?? (capture ? this.#host.playbackReadiness.predict(input,
+      { limit: prediction.limit, predecessors: prediction.predecessors, receive: schedule => { capture.schedule = schedule; } })
+      : this.#host.playbackReadiness.predict(input));
+    const openingWork = this.#openingWorkOf(session, viewer, seekId, predicted, outputs, tracks, prediction);
+    const startupSchedule = startupScheduleOf(prediction, openingWork);
+    const startupOrigin = prediction ? performance.now() : undefined;
+    const startupWork = this.#host.playbackReadiness.forecastOpeningWork(openingWork, startupSchedule);
     let predictMs = 0;
     if (served) {
       if (kept.served === 1) {
@@ -1742,6 +1751,14 @@ export class ViewerRequests {
     const stated = served ? { at: startedAt, now: Date.now() } : { at: parts.enteredAt, now };
     const subtitleState = this.#subtitleStateOf(session, viewer, { actionId, now: stated.now,
       source: sourceMeasurements.get(`${session.file.sourceKey}:${session.file.fileIndex}`) });
+    if (prediction && actionIsCurrent() && stillOwnsProgress()) {
+      const observedRun = served ? kept.resultRun : run;
+      if (served) referencePrediction(prediction, "retained", resultOf(observedRun));
+      else if (capture) publishContinuityPrediction(prediction, { result: resultOf(run), originAt: parts.enteredAt,
+        captureAt: capture.at, predicted, hasSubtitle: Boolean(subtitle), schedule: capture.schedule });
+      publishStartupPrediction(prediction, { run: observedRun, retained: Boolean(served), originAt: startupOrigin,
+        result: startupWork, records: openingWork, schedules: startupSchedule });
+    }
     this.#saySubtitleWait(session, viewer, actionId, subtitleState);
     const forecast = this.#host.playbackReadiness.withSubtitleReadiness(predicted, subtitleState.term, stated.now);
     forecast.delayStatedAtProxyMs = stated.at;
@@ -2012,7 +2029,7 @@ export class ViewerRequests {
   }
 
   /** Read live work for the first required pieces identified by the continuity calculation. */
-  #openingWorkOf(session, viewer, seekId, predicted, outputs, tracks) {
+  #openingWorkOf(session, viewer, seekId, predicted, outputs, tracks, prediction) {
     if (predicted.ready || !predicted.openingRangeInputs?.length) return [];
     const opening = this.#host.viewerPlaybackState.openingFor(viewer, session.file, seekId);
     if (!opening) return [];
@@ -2027,7 +2044,7 @@ export class ViewerRequests {
       const outputKey = output?.outputKey ?? null;
       const work = this.#host.startupWorkOf?.({
         consumerId, seekId, waitId, actionId, sourceKey, fileIndex: fileIndex ?? null,
-        outputKey, segmentIndex, trackIndex, includeUnknown: true
+        outputKey, segmentIndex, trackIndex, includeUnknown: true, ...(prediction?.isCurrent() ? { prediction } : {})
       });
       const observed = work?.find(record => record.actionId === actionId);
       if (observed) records.push(observed);

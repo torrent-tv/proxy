@@ -32,10 +32,10 @@ function measuredServiceMatches(record, amount, unit) {
 
 /**
  * @param {Array<object> | null} records
- * @param {{ expectedAtomIds?: readonly string[] }} [coverage]
+ * @param {{ expectedAtomIds?: readonly string[], schedule?: Map<string, object> }} [coverage]
  * @returns {{ finishSeconds: number | null, reason: string | null, unknownAtoms?: string[], atoms: object[] }}
  */
-export function scheduleStartupWork(records, { expectedAtomIds = [] } = {}) {
+export function scheduleStartupWork(records, { expectedAtomIds = [], schedule } = {}) {
   if (!Array.isArray(records) || records.length === 0) {
     return { finishSeconds: null, reason: "startup-work-records-unavailable",
       unknownAtoms: [...new Set(expectedAtomIds)], atoms: [] };
@@ -58,6 +58,7 @@ export function scheduleStartupWork(records, { expectedAtomIds = [] } = {}) {
   const finishes = new Map();
   const services = new Map();
   const serviceRates = new Map();
+  const occupying = schedule && new Map();
   const captures = new Map();
   const atoms = [];
   let reason = null;
@@ -175,10 +176,13 @@ export function scheduleStartupWork(records, { expectedAtomIds = [] } = {}) {
       readyAt = Math.max(readyAt, finishes.get(dependency));
     }
     const serviceAvailableAt = services.has(service.key) ? services.get(service.key) : 0;
+    const previous = occupying?.get(service.key);
     if (readyAt === null || serviceAvailableAt === null) {
       // Work on this lane must wait for the unresolved earlier work.
       reason ??= `startup-work-service-lane-unavailable:${id}`;
       services.set(service.key, null);
+      schedule?.set(id, { key: service.key, previous, readyAt });
+      occupying?.set(service.key, id);
       atoms.push({ id, ...(record.actionId ? { actionId: record.actionId } : {}), kind,
         state: "blocked", finishSeconds: null });
       continue;
@@ -187,6 +191,8 @@ export function scheduleStartupWork(records, { expectedAtomIds = [] } = {}) {
     const duration = amount / service.rate;
     const startsAt = Math.max(readyAt, serviceAvailableAt);
     const finishSeconds = startsAt + duration;
+    schedule?.set(id, { key: service.key, previous, readyAt, duration, rate: service.rate, unit, capture });
+    occupying?.set(service.key, id);
     // Finite operands can still yield an infinite or zero duration, or a
     // finish indistinguishable from its start. None is a measured finish.
     if (!(Number.isFinite(duration) && duration > 0) ||

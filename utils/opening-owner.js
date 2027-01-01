@@ -3,13 +3,14 @@ import { OPENING_MAX_INTERVALS_PER_RECORD } from "../contract/actual-trace.js";
 /** Observation-only primitives for file/read owners; the contract stream validates the records. */
 const MAX_LIVE_OPERATIONS = 128;
 const MAX_LIVE_EDGES = 64;
+const MAX_LIVE_PREDICTION_TARGETS = 128;
 const MAX_INTERVALS = 128;
 const INTERVALS_PER_RECORD = 32;
 const streams = new WeakMap();
 
 export function writeOpening(port, event, fields) {
   try {
-    port?.stream.write(event, fields);
+    return port?.stream.write(event, fields);
   } catch {
     // A diagnostic port cannot fail the read or publication it observes.
   }
@@ -63,7 +64,7 @@ export function openingTime(port) {
 
 function streamState(port) {
   let state = streams.get(port.stream);
-  if (!state) streams.set(port.stream, state = { next: 0, live: 0, edges: 0, ids: new WeakMap() });
+  if (!state) streams.set(port.stream, state = { next: 0, live: 0, edges: 0, predictions: 0, ids: new WeakMap() });
   return state;
 }
 
@@ -82,8 +83,8 @@ function loss(port) {
 /** Used by file owners and by DownloadMaps via its constructor port. */
 export function reserveOpening(port, kind) {
   const state = streamState(port);
-  const field = kind === "edge" ? "edges" : "live";
-  const limit = kind === "edge" ? MAX_LIVE_EDGES : MAX_LIVE_OPERATIONS;
+  const field = kind === "edge" ? "edges" : kind === "prediction" ? "predictions" : "live";
+  const limit = kind === "edge" ? MAX_LIVE_EDGES : kind === "prediction" ? MAX_LIVE_PREDICTION_TARGETS : MAX_LIVE_OPERATIONS;
   if (state[field] >= limit) {
     loss(port);
     return null;
@@ -174,6 +175,7 @@ export function openingRead(port, row, identity, dimensions = {}) {
       links.add(settle);
       signal?.addEventListener("abort", cancel, { once: true });
       write("opening-link", { ...link, phase: "attach" });
+      return link.edge;
     },
     finish(outcome, reason, phase = "end", satisfies = outcome === "success") {
       if (!active) return;

@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.124.0
+
+### Minor Changes
+
+- Record immutable forecast cuts and exact operation outcomes, with an offline report that separates local error from inherited delay where evidence allows.
+
 ## 2.123.11
 
 ### Patch Changes

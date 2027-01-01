@@ -171,7 +171,7 @@ function packed(directory) {
   return entry.files.map((file) => file.path).sort();
 }
 
-const SHIPPED = ["LICENSE", "actual-trace.js", "asyncapi.json", "bounds.js", "delivery-trace-replay.js", "delivery-trace.js", "envelope.js", "inside.js", "opening-trace-replay.js", "problem.js", "replica.js", "validators-inside.js", "validators.js"];
+const SHIPPED = ["LICENSE", "actual-trace.js", "asyncapi.json", "bounds.js", "delivery-trace-replay.js", "delivery-trace.js", "envelope.js", "forecast-prediction-attribution.js", "forecast-prediction-binding.js", "forecast-prediction-frame.js", "forecast-prediction-index.js", "forecast-prediction-record.js", "forecast-prediction-replay.js", "inside.js", "opening-trace-replay.js", "problem.js", "replica.js", "validators-inside.js", "validators.js"];
 
 test("the contract's package holds its files and the license, and the proxy's holds the same and nothing more of contract/", { timeout: 2 * BOUND_MS }, () => {
   assert.deepEqual(packed("contract"), [...SHIPPED, "package.json"].sort());
@@ -193,6 +193,7 @@ test("the contract's package names what the design fixes", () => {
     "./delivery-trace-replay.js": "./delivery-trace-replay.js",
     "./delivery-trace.js": "./delivery-trace.js",
     "./envelope.js": "./envelope.js",
+    "./forecast-prediction-replay.js": "./forecast-prediction-replay.js",
     "./inside.js": "./inside.js",
     "./opening-trace-replay.js": "./opening-trace-replay.js",
     "./problem.js": "./problem.js",

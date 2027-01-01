@@ -13,7 +13,9 @@
  */
 
 import { performance } from "node:perf_hooks";
-import { openingAlias, openingPort, openingRead, openingTime } from "../../utils/opening-owner.js";
+import { bindMergePrediction, inheritMergeSample, mergePredictionScope, offerMergePrediction,
+  rejectMergePredictionOverflow, rememberMergeSample } from "../../utils/forecast-prediction.js";
+import { openingAlias, openingPort, openingRead, openingTime, reserveOpening } from "../../utils/opening-owner.js";
 import { takeTurns } from "../../utils/take-turns.js";
 import { joinedWithinPieces } from "./demand/pieces.js";
 import { PlaybackProjection } from "./PlaybackProjection.js";
@@ -65,9 +67,43 @@ function compatibleMergeService(record, capture, ageMs) {
     !Number.isFinite(ageMs) || ageMs < 0 ||
     !Array.isArray(capture.actionIds) || !capture.actionIds.every(id => typeof id === "string" && id.length > 0) ||
     capture.actionId !== (capture.actionIds.length === 1 ? capture.actionIds[0] : null)) return null;
+  const savedCapture = { ...capture, actionIds: [...capture.actionIds], ageMs };
+  inheritMergeSample(capture, savedCapture);
   return { key: "proxy-main-thread", unit, rate: capture.rate, rateKey: capture.id,
     appliesTo: { id: record.id, actionId: record.actionId, operationId: record.operationId, amount, unit },
-    capture: { ...capture, actionIds: [...capture.actionIds], ageMs } };
+    capture: savedCapture };
+}
+
+/** One offer for the still-pending convert in this pass. Its cached input
+ * must be the same pinned range array; a later convert gets another lifetime. */
+function offerMerge(pass, outputKey, segmentIndex, ranges) {
+  const key = JSON.stringify([outputKey, segmentIndex]);
+  const offers = pass.mergeOffers ??= new Map();
+  const kept = offers.get(key);
+  if (kept?.ranges === ranges) return kept;
+  closeMergeOffer(kept);
+  offers.delete(key);
+  const release = reserveOpening(pass.trace, "prediction");
+  if (!release) return null;
+  const instance = { ranges, release, demands: new WeakMap() };
+  offers.set(key, instance);
+  return instance;
+}
+
+function closeMergeOffer(instance) {
+  if (!instance || instance.closed) return;
+  instance.closed = true;
+  instance.release();
+}
+
+function takeMergeOffer(pass, outputKey, segmentIndex, ranges) {
+  if (!pass.mergeOffers) return null;
+  const key = JSON.stringify([outputKey, segmentIndex]);
+  const instance = pass.mergeOffers.get(key);
+  pass.mergeOffers.delete(key);
+  if (instance?.ranges === ranges) return instance;
+  closeMergeOffer(instance);
+  return null;
 }
 
 export class PlaybackResolution {
@@ -196,7 +232,7 @@ export class PlaybackResolution {
     return live ? [live] : unknownRangeMergeWork(request);
   }
 
-  #liveStartupWorkOf({ consumerId, seekId, waitId, actionId, sourceKey, fileIndex, outputKey, segmentIndex }) {
+  #liveStartupWorkOf({ consumerId, seekId, waitId, actionId, sourceKey, fileIndex, outputKey, segmentIndex, prediction }) {
     if (typeof sourceKey !== "string" || !Number.isSafeInteger(fileIndex) ||
       typeof outputKey !== "string" || !Number.isSafeInteger(segmentIndex)) return null;
     const fileKey = `${sourceKey}:${fileIndex}`;
@@ -208,10 +244,11 @@ export class PlaybackResolution {
     const interval = queue.projection.unresolvedIntervalOf(outputKey, segmentIndex);
     const reader = queue.readers.get(outputKey);
     if (!interval || !reader) return null;
-    const demand = pass.map.openingDemands.find(one => one.outputKey === outputKey &&
+    const matches = one => one.outputKey === outputKey &&
       one.from < interval.to && interval.from < one.to && one.consumerId === consumerId && one.seekId === seekId &&
       one.waitId === waitId && one.isCurrent() &&
-      (one.actionId === actionId || (one.actionId === undefined && actionId === JSON.stringify([consumerId, seekId, waitId]))));
+      (one.actionId === actionId || (one.actionId === undefined && actionId === JSON.stringify([consumerId, seekId, waitId])));
+    const demand = pass.map.openingDemands.find(matches);
     if (!demand) return null;
     const active = queue.active?.outputKey === outputKey && queue.active.index === segmentIndex ? queue.active : null;
     const record = active?.record ??
@@ -230,6 +267,22 @@ export class PlaybackResolution {
       { sourceKey, fileIndex, outputKey, segmentIndex, pass: pass.id, revision: pass.map.revision,
         pieceLength, sourceLifetime: pass.lifetime.id, clockEpoch: performance.timeOrigin }, known?.ranges.length ?? null);
     work.service = compatibleMergeService(work, capture, ageMs);
+    if (known && prediction &&
+        pass.traceCurrent?.() && this.#sourceRanges.hasCurrentRangeProof?.(known.ranges) !== false) {
+      let candidate;
+      for (const opening of pass.map.openingDemands) {
+        if (opening.firstSegmentIndex !== segmentIndex || !matches(opening)) continue;
+        const scope = mergePredictionScope(prediction, pass.trace, opening);
+        if (!scope) continue;
+        if (candidate) return work; // More than one eligible typed edge: neither owns the forecast demand uniquely.
+        candidate = { opening, scope };
+      }
+      if (candidate) {
+        const instance = offerMerge(pass, outputKey, segmentIndex, known.ranges);
+        if (instance) offerMergePrediction(work, pass.trace, instance, candidate.opening, candidate.scope);
+        else rejectMergePredictionOverflow(work);
+      }
+    }
     return work;
   }
 
@@ -348,6 +401,7 @@ export class PlaybackResolution {
     try {
       return await this.#resolve(map, fileKey, pass);
     } finally {
+      for (const offer of pass.mergeOffers?.values() ?? []) closeMergeOffer(offer);
       if (this.#openingPasses.get(fileKey) === pass) this.#openingPasses.delete(fileKey);
     }
   }
@@ -463,11 +517,14 @@ export class PlaybackResolution {
         ...(Number.isSafeInteger(map.revision) ? { mapRevision: map.revision } : {}), pass: pass.id, segment: zone.index,
         ...(reader ? { output: openingAlias(trace, reader.facts.timeline), selection: openingAlias(trace, reader.choices) } : {}) } : undefined;
       const operation = trace && openingRead(trace, "P4.1", pass.lifetime, dimensions);
-      const attach = trace ? op => {
+      const attach = trace ? (op, predicted) => {
         if (!op) return;
         op.attach(map.openingContext, undefined, traceCurrent);
-        for (const demand of openings) op.attach(demand.openingContext, undefined,
-          () => traceCurrent() && demand.isCurrent() && demand.firstSegmentIsCurrent?.() !== false && demand.openingIsCurrent?.() !== false);
+        for (const demand of openings) {
+          const edge = op.attach(demand.openingContext, undefined,
+            () => traceCurrent() && demand.isCurrent() && demand.firstSegmentIsCurrent?.() !== false && demand.openingIsCurrent?.() !== false);
+          if (predicted) bindMergePrediction(trace, predicted, demand, op.id, edge);
+        }
       } : undefined;
       attach?.(operation);
       operation?.mark("demand");
@@ -528,19 +585,28 @@ export class PlaybackResolution {
               }
             }
             const merge = operation && currentProof ? openingRead(trace, "Merge", pass.lifetime, dimensions) : null;
-            attach?.(merge);
-            merge?.mark("start");
-            const sampleStart = merge ? openingTime(trace) : undefined;
-            const startedAt = this.#clock();
-            record.joined = joinedWithinPieces(ranges, pieceLength);
-            const completedAt = this.#clock();
-            if (merge) {
-              const sampleEnd = openingTime(trace);
-              const active = Number.isFinite(sampleStart) && Number.isFinite(sampleEnd) && sampleEnd > sampleStart
-                ? { sampleStart, sampleEnd, activeMs: sampleEnd - sampleStart } : {};
-              merge.work("items", "measured", { total: ranges.length, done: ranges.length, remaining: 0, ...active });
-              merge.range("merged-map", record.joined);
-              merge.finish("success");
+            const predicted = takeMergeOffer(pass, zone.outputKey, zone.index, ranges);
+            let startedAt, completedAt;
+            try {
+              attach?.(merge, predicted);
+              merge?.mark("start");
+              const sampleStart = merge ? openingTime(trace) : undefined;
+              startedAt = this.#clock();
+              record.joined = joinedWithinPieces(ranges, pieceLength);
+              completedAt = this.#clock();
+              if (merge) {
+                const sampleEnd = openingTime(trace);
+                const active = Number.isFinite(sampleStart) && Number.isFinite(sampleEnd) && sampleEnd > sampleStart
+                  ? { sampleStart, sampleEnd, activeMs: sampleEnd - sampleStart } : {};
+                merge.work("items", "measured", { total: ranges.length, done: ranges.length, remaining: 0, ...active });
+                merge.range("merged-map", record.joined);
+                merge.finish("success");
+              }
+            } catch (error) {
+              merge?.finish("failed", "invalid-result");
+              throw error;
+            } finally {
+              closeMergeOffer(predicted);
             }
             const rate = ranges.length * 1000 / (completedAt - startedAt);
             if (canMerge && Number.isSafeInteger(map.revision) && ranges.length > 0 &&
@@ -555,10 +621,12 @@ export class PlaybackResolution {
                 outputKey: zone.outputKey, segmentIndex: zone.index, pass: pass.id, revision: map.revision,
                 pieceLength, sourceLifetime: pass.lifetime.id };
               const operationId = mergeOperationId(operation);
-              byPieceLength.set(pieceLength, { ...operation, operationId, id: JSON.stringify([operationId, startedAt, completedAt]),
+              const capture = { ...operation, operationId, id: JSON.stringify([operationId, startedAt, completedAt]),
                 owner: "proxy-playback-resolution", clock: "performance", startedAt, completedAt, rate, validity: "valid",
                 relation: "prior-compatible-merge", actionId: actionIds.length === 1 ? actionIds[0] : null, actionIds,
-                inputRangeCount: ranges.length });
+                inputRangeCount: ranges.length };
+              if (merge) rememberMergeSample(capture, trace);
+              byPieceLength.set(pieceLength, capture);
             }
             record.ranges = ranges;
             record.pieceLength = pieceLength;

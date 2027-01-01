@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { MAX_ACTUAL_TRACE_BYTES } from "../../contract/actual-trace.js";
 import { sameDeliveryScope } from "../../contract/delivery-trace.js";
 import * as contract from "../../contract/envelope.js";
+import * as deliveryReplay from "../../contract/delivery-trace-replay.js";
 
 const ROWS = ["B1", "B2", "B3", "B4.alloc", "B5", "B6.v", "B6.a.p", "B6.a.i", "B7.v", "B7.a", "B8.v", "B8.a",
   "B9", "B10.v", "B10.a", "B11", "B12.v", "B12.a", "C2", "R6", "P13.v", "P13.a", "P12.v", "P12.a", "AudioList",
@@ -3092,4 +3093,347 @@ test("a trace that names the row SessionRetry is refused as one that names an un
   const unknown = contract.validateActualTrace(retry("NoSuchRow"));
   assert.notEqual(unknown, null);
   assert.deepEqual(contract.validateActualTrace(retry("SessionRetry")), unknown);
+});
+
+// Contract-only B6.a.p cases: an old independently measured native load, an
+// actual current selection observation, and two unrelated real position cuts.
+// A retention observation is not a new parser milestone or network attempt.
+const PLAYLIST_RETENTION = { timeout: 10000 };
+const playlistIdentity = { player: "playlist-player", selection: "sound-selection", item: "accepted-audio-playlist", stream: "alt-audio" };
+function playlistRetentionTape() {
+  const t = tape();
+  const selection = { player: playlistIdentity.player, selection: playlistIdentity.selection, audioState: "separate", trackCount: 1, outcome: "success" };
+  t.be(2, "AudioList", "old-audio-inventory", "inventory", "end", selection);
+  const load = envelope(t, 3, 5, "old-audio-transport", playlistIdentity.item, {
+    media: playlistIdentity, row: "B6.a.p", proxyRow: null, request: "old-audio-request", wire: "old-audio-wire", traffic: "playlist", load: "audio-playlist", attempt: 0
+  });
+  const parsed = t.be(5.2, "B6.a.p", load.accepted.op, "parse-playlist", "end",
+    { ...load.info, ...load.bw, predecessor: point(load.accepted), outcome: "success" });
+  const oldCut = t.locate(5.3, "old-native-playlist", "body-accepted", load.admission, { player: playlistIdentity.player, selection: playlistIdentity.selection, item: playlistIdentity.item });
+  const next = { ...t.scope, revision: 2, generation: 1, seekId: "new-revision-seek" };
+  t.b(6, "action", { page: next.page, action: next.action, revision: next.revision, originAt: t.input.originAt, kind: "retry", phase: "revise" });
+  const current = underScope(t, next, t.input.originAt);
+  current.be(6.1, "AudioList", "current-audio-inventory", "inventory", "end", selection);
+  const beforePosition = current.be(6.2, "B4.alloc", "before-playlist-observation", "position", "end", { value: 0, outcome: "success" });
+  const before = current.locate(6.3, "before-playlist-retention", "allocation-ready", beforePosition);
+  const retained = current.be(7, "B6.a.p", "current-playlist-retention", "playlist-retained", "end", {
+    ...playlistIdentity, predecessor: point(parsed), outcome: "success", reason: "retained-page"
+  });
+  const afterPosition = current.be(7.1, "B4.alloc", "after-playlist-observation", "position", "end", { value: 1, outcome: "success" });
+  const after = current.locate(7.2, "after-playlist-retention", "allocation-ready", afterPosition);
+  const replacement = current.be(8, "AudioChange", "actual-audio-replacement", "soundtrack", "end", {
+    player: playlistIdentity.player, selection: "replacement-selection", stream: "alt-audio", outcome: "success"
+  });
+  const replacementPosition = current.be(8.1, "B4.alloc", "after-actual-replacement", "position", "end", { value: 2, outcome: "success" });
+  const later = current.locate(8.2, "after-playlist-replacement", "allocation-ready", replacementPosition);
+  t.close();
+  return { ...t, load, parsed, oldCut, before, retained, after, replacement, later, next };
+}
+const retainedOp = (result, t) => result.rows["B6.a.p"].operations.find(operation => operation.op === t.retained.op);
+const certifiedRetention = (result, t) => {
+  const op = retainedOp(result, t);
+  return op?.state === "held" && ["current", "retained"].includes(op.relation);
+};
+const nativeRetainedReplay = (records, t, cut = t.after) => replay(records, cut.cut, t.next);
+const replaceWithNeutral = (t, target) => t.records.map(row => row === target ? withNeutralObservation(row) : row);
+const validNewRetention = (record) => assert.equal(contract.validateActualTrace(record), null, JSON.stringify(record));
+
+test("playlist retention historical native transfer and parse are independently proved without a current observation", () => {
+  const t = playlistRetentionTape();
+  const records = replaceWithNeutral(t, t.retained);
+  assertTape(records);
+  const history = replay(records, t.oldCut.cut);
+  assert.equal(history.coverage, true);
+  const observed = item(history, playlistIdentity.item);
+  assert.equal(observed.transfer.state, "completed");
+  assert.equal(observed.transfer.acceptedBytes, 17);
+  assert.equal(observed.page.state, "completed");
+  assert.ok(observed.page.evidence.some(witness => witness.sequence === t.parsed.sequence));
+  const before = nativeRetainedReplay(records, t);
+  assert.equal(before.rows["B6.a.p"].state, "unknown", "an old native playlist does not establish a current retention");
+  assert.ok(!certifiedRetention(before, t));
+});
+
+test("playlist retention validates only strict bounded browser B6.a.p positive and unavailable variants", PLAYLIST_RETENTION, () => {
+  const t = playlistRetentionTape(), row = t.retained;
+  validNewRetention(row);
+  const max = "x".repeat(128);
+  const maximal = { ...row, incarnation: max, op: "o".repeat(128), player: max, selection: max, item: max,
+    scope: { page: max, action: max, consumer: max, seekId: max, generation: max, revision: Number.MAX_SAFE_INTEGER },
+    sequence: Number.MAX_SAFE_INTEGER, predecessor: { owner: max, op: "p".repeat(128), phase: "end", sequence: Number.MAX_SAFE_INTEGER - 1 } };
+  const oversized = Buffer.byteLength(JSON.stringify(maximal));
+  assert.ok(oversized > MAX_ACTUAL_TRACE_BYTES, "individual maximum identities do not bypass the aggregate record bound");
+  assert.equal(contract.validateActualTrace(maximal)?.reason, "size");
+  const bounded = { ...maximal, item: max.slice(0, max.length - (oversized - MAX_ACTUAL_TRACE_BYTES)) };
+  assert.equal(Buffer.byteLength(JSON.stringify(bounded)), MAX_ACTUAL_TRACE_BYTES);
+  validNewRetention(bounded);
+  assert.equal(contract.validateActualTrace({ ...bounded, item: `${bounded.item}x` })?.reason, "size");
+  for (const [label, patch] of [
+    ["foreign row", { row: "B5" }], ["foreign producer", { producer: "proxy", incarnation: "other-owner" }],
+    ["foreign browser page", { incarnation: "other-page" }], ["foreign predecessor owner", { predecessor: { ...row.predecessor, owner: "other-page" } }],
+    ["preceding request not a completed parse", { predecessor: { ...row.predecessor, phase: "dispatch" } }],
+    ["future predecessor", { predecessor: { ...row.predecessor, sequence: row.sequence + 1 } }],
+    ["zero predecessor", { predecessor: { ...row.predecessor, sequence: 0 } }],
+    ["same operation", { op: row.predecessor.op }], ["wrong scope", { scope: { ...row.scope, seekId: 2 } }],
+    ["missing player", { player: undefined }], ["missing selection", { selection: undefined }], ["missing item", { item: undefined }],
+    ["wrong stream", { stream: "main" }], ["missing stream", { stream: undefined }],
+    ["missing predecessor", { predecessor: undefined }], ["wrong phase", { phase: "ready" }],
+    ["missing success", { outcome: undefined }], ["wrong reason", { reason: "retained-proxy" }],
+    ["byte reconstruction", { sizeBytes: 0 }], ["transfer identity", { request: "new-request", wire: "new-wire", attempt: 0 }],
+    ["parse time", { startedAt: 6, endedAt: 7 }], ["deadline", { dueAt: 8 }], ["HTTP status", { status: 200 }],
+    ["retained init", { initMode: "page-retained" }], ["media fragment", { sn: 0, chunk: "chunk", buffer: "buffer" }],
+    ["oversized identity", { item: "x".repeat(129) }]
+  ]) {
+    const invalid = Object.fromEntries(Object.entries({ ...row, ...patch }).filter(([, value]) => value !== undefined));
+    assert.ok(contract.validateActualTrace(invalid), label);
+  }
+  const { item: _item, outcome: _outcome, predecessor: _prior, ...unknownBase } = row;
+  for (const reason of ["missing-bound", "missing-predecessor", "missing-identity", "unobserved"]) {
+    const unknown = { ...unknownBase, phase: "observe", reason };
+    validNewRetention(unknown);
+    for (const fake of [{ predecessor: row.predecessor }, { outcome: "success" }, { sizeBytes: 0 }, { reason: "retained-page" }]) {
+      assert.ok(contract.validateActualTrace({ ...unknown, ...fake }), `unknown cannot become positive: ${JSON.stringify(fake)}`);
+    }
+  }
+});
+
+test("playlist retention only establishes current held lineage after publication and projects no new transfer or time", PLAYLIST_RETENTION, () => {
+  const t = playlistRetentionTape();
+  assertTape(t.records);
+  const prefix = nativeRetainedReplay(t.records, t, t.before);
+  assert.equal(prefix.rows["B6.a.p"].state, "unknown");
+  assert.equal(retainedOp(prefix, t), undefined, "suffix cannot establish an earlier cut");
+  const result = nativeRetainedReplay(t.records, t);
+  assert.ok(certifiedRetention(result, t), JSON.stringify(result.rows["B6.a.p"]));
+  const op = retainedOp(result, t);
+  assert.equal(op.relation, "retained");
+  assert.deepEqual(op.scope, t.next);
+  assert.deepEqual([op.player, op.selection, op.item, op.stream], Object.values(playlistIdentity));
+  const observed = item(result, playlistIdentity.item);
+  assert.equal(observed.transfer.state, "held");
+  assert.deepEqual([observed.transfer.currentAttempt, observed.transfer.remainingBytes, observed.transfer.totalBytes,
+    observed.transfer.receivedBytes, observed.transfer.acceptedBytes], [null, null, null, null, null]);
+  assert.deepEqual(observed.transfer.attempts, []);
+  assert.deepEqual(observed.buffers, []);
+  assert.equal(observed.page.remainingWork, null);
+  assert.ok(!result.intervals.spans.some(span => span.op === t.retained.op));
+  const evidence = [...op.evidence, ...op.predecessors, ...observed.evidence, ...observed.transfer.evidence, ...observed.page.evidence, ...observed.page.predecessors];
+  for (const witness of [t.retained, t.parsed, t.load.accepted, t.load.asked, t.load.dispatch, t.load.receipt, t.load.done]) {
+    assert.ok(evidence.some(locator => locator.owner === witness.incarnation && locator.sequence === witness.sequence), `exact lineage ${witness.kind}`);
+  }
+  assert.equal(nativeRetainedReplay(t.records, t, t.later).rows["B6.a.p"].state, "unknown", "actual later selection replacement retracts retention");
+  assert.deepEqual(nativeRetainedReplay(t.records, t), result, "later replacement must not rewrite earlier immutable cut");
+});
+
+test("playlist retention refuses mismatched native scope, ambiguous slots or attempts, and missing transfer or parse authority", PLAYLIST_RETENTION, () => {
+  const t = playlistRetentionTape();
+  validNewRetention(t.retained);
+  const denied = [
+    ["foreign consumer", replace(t, t.retained, { scope: { ...t.next, consumer: "foreign-consumer" } })],
+    ["stale revision", replace(t, t.retained, { scope: t.scope })],
+    ["stale seek", replace(t, t.retained, { scope: { ...t.next, seekId: t.scope.seekId } })],
+    ["stale generation", replace(t, t.retained, { scope: { ...t.next, generation: t.scope.generation } })],
+    ["different action", replace(t, t.retained, { scope: { ...t.next, action: "other-action" } })],
+    ["different player", replace(t, t.retained, { player: "different-player" })],
+    ["different selection", replace(t, t.retained, { selection: "different-selection" })],
+    ["different item", replace(t, t.retained, { item: "different-item" })],
+    ["wrong parser op", replace(t, t.retained, { predecessor: { ...t.retained.predecessor, op: "different-parser" } })],
+    ["wrong parser row", replace(t, t.parsed, { row: "B5" })],
+    ["wrong historical attempt", replace(t, t.parsed, { attempt: 1 })],
+    ["body is not parse", replace(t, t.retained, { predecessor: point(t.load.accepted) })],
+    ["missing old parser", replaceWithNeutral(t, t.parsed)],
+    ["missing old body", replaceWithNeutral(t, t.load.accepted)],
+    ["missing old dispatch", replaceWithNeutral(t, t.load.dispatch)],
+    ["missing old receipt", replaceWithNeutral(t, t.load.receipt)],
+    ["missing old acceptance", replaceWithNeutral(t, t.load.admission)],
+    ["ambiguous native dispatch", t.records.map(row => row.op === "old-audio-inventory" ? { ...t.load.dispatch, sequence: row.sequence, at: row.at } : row)],
+    ["missing exact acceptance counter", replaceWithNeutral(t, t.load.acceptedCount)],
+    ["disputed original parse slot", [...t.records, { ...t.parsed, item: "unrelated-playlist" }]],
+    ["disputed current native slot", [...t.records, { ...t.retained, item: "different-item" }]],
+    ["replacement before claim", replace(t, t.before, { event: "delivery-edge", row: "AudioChange", kind: "soundtrack", phase: "end",
+      player: playlistIdentity.player, selection: "replacement-selection", stream: "alt-audio", outcome: "success", cut: undefined, originAt: undefined })]
+  ];
+  for (const [reason, rows] of denied) {
+    const records = rows.map(row => Object.fromEntries(Object.entries(row).filter(([, value]) => value !== undefined)));
+    assertTape(records);
+    const result = nativeRetainedReplay(records, t);
+    assert.ok(!certifiedRetention(result, t), reason);
+    assert.ok(!result.items.some(value => value.transfer.state === "held" && value.item === playlistIdentity.item), reason);
+  }
+});
+
+test("playlist retention explicit current unavailable remains unknown and never invents a retained item", PLAYLIST_RETENTION, () => {
+  const t = playlistRetentionTape();
+  const rows = replace(t, t.retained, { phase: "observe", reason: "missing-predecessor", predecessor: undefined, outcome: undefined, item: undefined })
+    .map(row => Object.fromEntries(Object.entries(row).filter(([, value]) => value !== undefined)));
+  assertTape(rows);
+  const result = nativeRetainedReplay(rows, t);
+  const op = retainedOp(result, t);
+  assert.equal(op?.state, "unknown");
+  assert.equal(op?.reason, "missing-predecessor");
+  assert.deepEqual(op?.predecessors, []);
+  assert.equal(op?.outcome, null);
+  assert.ok(op?.evidence.some(locator => locator.owner === t.retained.incarnation && locator.sequence === t.retained.sequence));
+  assert.ok(!result.items.some(value => value.transfer.state === "held"));
+  assert.ok(!result.intervals.spans.some(span => span.op === t.retained.op));
+});
+
+test("playlist retention retracts after an actual current native audio inventory becomes unknown, without rewriting the earlier cut", PLAYLIST_RETENTION, () => {
+  const t = playlistRetentionTape();
+  const unknown = { row: "AudioList", kind: "inventory", phase: "observe", audioState: "unknown", reason: "audio-unknown",
+    selection: playlistIdentity.selection, stream: undefined, outcome: undefined };
+  const observations = scope => replace(t, t.replacement, { ...unknown, scope })
+    .map(row => Object.fromEntries(Object.entries(row).filter(([, value]) => value !== undefined)));
+  const unrelated = observations({ ...t.next, consumer: "another-consumer" });
+  assertTape(unrelated);
+  assert.ok(certifiedRetention(nativeRetainedReplay(unrelated, t, t.later), t), "an unrelated consumer's unknown selection cannot retire this native association");
+  const records = observations(t.next);
+  assertTape(records);
+  const earlier = nativeRetainedReplay(records, t);
+  assert.ok(certifiedRetention(earlier, t), "actual previously installed playlist remains held at the earlier cut");
+  const later = nativeRetainedReplay(records, t, t.later);
+  assert.equal(later.rows["B6.a.p"].state, "unknown", "a later actual current native inventory has withdrawn the known separate-audio selection");
+  assert.ok(!certifiedRetention(later, t));
+  assert.ok(!later.items.some(value => value.item === playlistIdentity.item && value.transfer.state === "held"));
+  assert.deepEqual(nativeRetainedReplay(records, t), earlier);
+});
+
+function directPlaylistProof(records, t, throughSequence, options = {}) {
+  assert.equal(typeof deliveryReplay.resolvePlaylistRetentions, "function", "the shared exact retained lineage query is independent of a current cut selector");
+  return deliveryReplay.resolvePlaylistRetentions(records, { scope: t.next, throughSequence, originAt: t.input.originAt, ...options });
+}
+const directRow = (result, record) => result.find(row => row.owner === record.incarnation && row.sequence === record.sequence);
+function assertDirectHeld(result, retained, t) {
+  const proof = directRow(result, retained);
+  assert.equal(proof?.state, "held");
+  assert.equal(proof.reason, "retained-page");
+  assert.deepEqual(proof.scope, t.next);
+  for (const row of [retained, t.parsed, t.load.accepted, t.load.asked, t.load.dispatch, t.load.receipt, t.load.done, t.oldCut]) {
+    assert.ok(proof.evidence.some(loc => loc.owner === row.incarnation && loc.sequence === row.sequence), `exact source ${row.kind}`);
+  }
+  return proof;
+}
+const unknownAudioInventory = t => ({ ...t.replacement, row: "AudioList", kind: "inventory", phase: "observe", audioState: "unknown",
+  reason: "audio-unknown", selection: playlistIdentity.selection, stream: undefined, outcome: undefined });
+const omitUndefined = row => Object.fromEntries(Object.entries(row).filter(([, value]) => value !== undefined));
+
+test("playlist retention direct native proof requires no current selected cut and respects visible browser chronology", PLAYLIST_RETENTION, () => {
+  const t = playlistRetentionTape();
+  const noCurrentCuts = t.records.map(row => row.event === "delivery-cut" && row !== t.oldCut ? withNeutralObservation(row) : row);
+  const records = noCurrentCuts.map(row => row === t.replacement ? omitUndefined(unknownAudioInventory(t)) : row);
+  assertTape(records);
+  assert.equal(records.filter(row => row.event === "delivery-cut").length, 1, "only the real historical accepted-body milestone remains");
+  const earlier = directPlaylistProof(records, t, t.before.sequence);
+  assert.ok(!earlier.some(row => row.state === "held"));
+  let work = 0;
+  const visible = directPlaylistProof(records, t, t.retained.sequence, { charge(count) { assert.ok(Number.isSafeInteger(count) && count >= 0); work += count; } });
+  assertDirectHeld(visible, t.retained, t);
+  assert.ok(work > 0 && work < records.length * records.length * 4, `charged bounded query work=${work}`);
+  const later = directPlaylistProof(records, t, t.later.sequence);
+  assert.ok(!later.some(row => row.state === "held"));
+  assert.deepEqual(directPlaylistProof(records, t, t.retained.sequence), visible, "future observation cannot rewrite the prior query");
+  const noPriorCut = records.map(row => row === t.oldCut ? withNeutralObservation(row) : row);
+  assert.ok(!directPlaylistProof(noPriorCut, t, t.retained.sequence).some(row => row.state === "held"));
+  const oldPeerAbsent = records.filter(row => row.incarnation !== t.pOwner);
+  assert.ok(!directPlaylistProof(oldPeerAbsent, t, t.retained.sequence).some(row => row.state === "held"));
+  const beforeClaimUnknown = records.map(row => row.sequence === t.before.sequence && row.incarnation === t.bOwner ?
+    omitUndefined({ ...unknownAudioInventory(t), sequence: row.sequence, at: row.at }) : row);
+  assertTape(beforeClaimUnknown);
+  assert.ok(!directPlaylistProof(beforeClaimUnknown, t, t.retained.sequence).some(row => row.state === "held"));
+});
+
+// A real arbitrary-sequence paired checkpoint, with an intentionally filtered
+// readiness slot kept solely in raw continuity. The old accepted transfer is
+// precisely the unchanged native request/receipt/counters and actual old cut.
+function playlistApertureTape() {
+  const base = playlistRetentionTape();
+  const proxyOwner = base.pOwner, workerOwner = "playlist-worker-owner", page = base.bOwner;
+  const capture = "6d55e226-f34b-4dd7-b2a7-f6287ffeebff";
+  const epoch = "1798811230.25", workerEpoch = "1798811243.5";
+  const checkpointRef = row => ({ owner: row.incarnation, sequence: row.sequence, epoch: row.epoch });
+  const pair = (phase, nonce, browserAt, sequence, proxyAt, pSequence, workerAt, wSequence, scope) => {
+    const body = { capture, checkpoint: nonce, page, phase, ...(scope ? { scope } : {}) };
+    const w = { version: 2, producer: "worker", incarnation: workerOwner, sequence: wSequence, at: workerAt, event: "capture-checkpoint", ...body, epoch: workerEpoch, highWater: wSequence };
+    const p = { version: 2, producer: "proxy", incarnation: proxyOwner, sequence: pSequence, at: proxyAt, event: "capture-checkpoint", ...body, epoch, highWater: pSequence, worker: checkpointRef(w) };
+    const b = { version: 2, producer: "browser", incarnation: page, sequence, at: browserAt, event: "capture-checkpoint", ...body, worker: checkpointRef(w), proxy: checkpointRef(p) };
+    assert.ok(contract.matchesCaptureCheckpointReceipt(b, p, w));
+    return { b, p, w };
+  };
+  const bSequence = sequence => sequence + Number(sequence >= 4) + Number(sequence >= base.retained.sequence);
+  const pSequence = sequence => sequence === 1 ? 31 : sequence + 31;
+  const remap = row => {
+    const sequence = row.producer === "browser" ? bSequence(row.sequence) : pSequence(row.sequence);
+    const predecessor = row.predecessor && { ...row.predecessor, sequence: row.predecessor.owner === page ? bSequence(row.predecessor.sequence) : pSequence(row.predecessor.sequence) };
+    return { ...row, sequence, ...(predecessor ? { predecessor } : {}) };
+  };
+  const start = pair("start", "50325dd2-fc14-4a63-84e8-66f391b42774", 1, 4, 90000, 31, 80000, 17);
+  const filtered = { version: 2, producer: "proxy", incarnation: proxyOwner, sequence: 32, at: 90000,
+    event: "readiness-observation", page, action: base.scope.action, revision: base.scope.revision, consumer: base.scope.consumer,
+    seekId: base.scope.seekId, request: "unreceived-control-request", phase: "computed", result: "not-received", serviceStart: 90000, serviceEnd: 90000, ready: true };
+  const oldProxy = base.records.filter(row => row.producer === "proxy" && row.event !== "stream").map(remap);
+  const oldDone = oldProxy.at(-1);
+  const currentRequest = "current-diagnostic-request", currentWire = "current-diagnostic-wire";
+  const currentNative = { request: currentRequest, wire: currentWire, traffic: "control", direction: "up" };
+  const intake = { version: 2, producer: "proxy", incarnation: proxyOwner, sequence: oldDone.sequence + 1, at: oldDone.at + 1,
+    event: "delivery-edge", scope: base.next, row: "Drain", op: "current-diagnostic-intake", kind: "request-intake", phase: "receive", ...pPath, ...currentNative };
+  const { page: _page, ...scope } = base.next;
+  const sample = pair("sample", "60325dd2-fc14-4a63-84e8-66f391b42774", 6.8, bSequence(base.retained.sequence) - 1,
+    intake.at + 1, intake.sequence + 1, 80001, 18, { ...scope, request: currentRequest });
+  const browser = base.records.filter(row => row.producer === "browser").map(row => {
+    const mapped = remap(row);
+    if (row === base.before) {
+      const { cut: _cut, originAt: _origin, ...rest } = mapped;
+      return { ...rest, event: "delivery-edge", row: "Drain", kind: "request-dispatch", phase: "dispatch", op: "current-diagnostic-dispatch", ...bPath, ...currentNative };
+    }
+    if (row.event === "stream" && row.phase === "end") return { ...mapped, highWater: mapped.sequence };
+    return mapped;
+  });
+  browser.push(start.b, sample.b);
+  browser.sort((a, b) => a.sequence - b.sequence);
+  const rawProxy = [start.p, filtered, ...oldProxy, intake, sample.p], rawWorker = [start.w, sample.w];
+  const prefixes = [rawProxy, rawWorker].map(records => ({ owner: records[0].incarnation, fromSequence: records[0].sequence,
+    throughSequence: records.at(-1).sequence, at: sample.b.at, records, startReceipt: start.b, proxyStart: start.p, workerStart: start.w }));
+  const records = [...browser, ...rawProxy.filter(row => row !== filtered), ...rawWorker];
+  const t = { ...base, retained: remap(base.retained), parsed: remap(base.parsed), oldCut: remap(base.oldCut),
+    load: Object.fromEntries(Object.entries(base.load).map(([key, value]) => [key, value?.event ? remap(value) : value])) };
+  assertTape([...browser, ...rawProxy, ...rawWorker]);
+  return { t, records, prefixes, rawProxy, rawWorker, filtered, start, sample, oldDone };
+}
+
+test("playlist retention direct proof admits arbitrary native aperture only through actual verified paired continuity and exact logical source evidence", PLAYLIST_RETENTION, () => {
+  const a = playlistApertureTape(), { t, records, prefixes } = a;
+  const query = (rows = records, verifiedPrefixes = prefixes) => directPlaylistProof(rows, t, t.retained.sequence, { verifiedPrefixes });
+  const held = assertDirectHeld(query(), t.retained, t);
+  assert.ok(!held.evidence.some(loc => loc.owner === a.filtered.incarnation && loc.sequence === a.filtered.sequence), "filtered readiness supplies continuity, never actual transfer proof");
+  for (const marker of [a.start.b, a.start.p, a.start.w]) {
+    assert.ok(held.evidence.some(loc => loc.owner === marker.incarnation && loc.sequence === marker.sequence), "actual native start triple supplies window authority");
+  }
+  for (const marker of [a.sample.b, a.sample.p, a.sample.w]) {
+    assert.ok(held.evidence.some(loc => loc.owner === marker.incarnation && loc.sequence === marker.sequence), "actual native boundary sample triple supplies visible window authority");
+  }
+  assert.ok(!query(records, []).some(row => row.state === "held"), "an arbitrary native starting sequence has no standalone authority");
+  assert.ok(!certifiedRetention(replay(records, t.after.cut, t.next), t), "standalone cuts still require strict owner begin");
+  const replacePrefix = (owner, fields) => prefixes.map(prefix => prefix.owner === owner ? { ...prefix, ...fields } : prefix);
+  const peer = a.rawProxy[0].incarnation;
+  const missingStart = records.filter(row => row !== a.start.b);
+  const missingReceipt = records.filter(row => row.incarnation !== t.load.receipt.incarnation || row.sequence !== t.load.receipt.sequence);
+  const omittedActualPeer = records.filter(row => row.incarnation !== a.oldDone.incarnation || row.sequence !== a.oldDone.sequence);
+  const selfLoss = { version: 2, producer: "proxy", incarnation: peer, sequence: a.filtered.sequence, at: a.filtered.at,
+    event: "loss", reason: "capture-gap", count: 1, owner: peer };
+  const aliasLoss = { ...selfLoss, owner: "unrelated-source-alias" };
+  assertTape([selfLoss, aliasLoss]);
+  const withRaw = row => a.rawProxy.map(record => record === a.filtered ? row : record);
+  const lossRecords = [...records, aliasLoss];
+  assertDirectHeld(query(lossRecords, replacePrefix(peer, { records: withRaw(aliasLoss) })), t.retained, t);
+  for (const [label, rows, authority] of [
+    ["missing actual browser start", missingStart, prefixes],
+    ["missing native transfer receipt", missingReceipt, prefixes],
+    ["peer absent from admitted view despite raw continuity", omittedActualPeer, prefixes],
+    ["forged start receipt", records, replacePrefix(peer, { startReceipt: { ...a.start.b, checkpoint: a.sample.b.checkpoint } })],
+    ["wrong paired worker", records, replacePrefix(peer, { workerStart: { ...a.start.w, incarnation: "wrong-worker-owner" } })],
+    ["unwitnessed first sequence", records, replacePrefix(peer, { fromSequence: a.filtered.sequence })],
+    ["raw continuity missing interior slot", records, replacePrefix(peer, { records: a.rawProxy.filter(row => row !== a.filtered) })],
+    ["actual self interruption", [...records, selfLoss], replacePrefix(peer, { records: withRaw(selfLoss) })],
+    ["peer beyond verified high-water", records, replacePrefix(peer, { throughSequence: a.oldDone.sequence - 1, records: a.rawProxy.filter(row => row.sequence < a.oldDone.sequence) })]
+  ]) assert.ok(!query(rows, authority).some(value => value.state === "held"), label);
 });

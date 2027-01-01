@@ -54,6 +54,13 @@ export class DownloadMaps {
 
   async playback({ sourceKey, fileIndex, durationSeconds, zones, priorityWork, mapPurposes, openingDemands = [], openingContext, openingTrace }) {
     const file = this.#file(sourceKey, fileIndex);
+    // Keep retraction authority on the physical sidecar until its current
+    // observation replaces it. A superseding resolver can invalidate the
+    // first queued omission without having posted anything itself.
+    const retractNativeReader = file.mapPublication?.sidecar?.nativeReader;
+    // Playback and its internal refresh both leave the initial metadata-only
+    // generation before any asynchronous resolution can publish.
+    file.initialNativeReads = false;
     file.durationSeconds = durationSeconds;
     const revision = ++file.revision;
     const fileKey = `${sourceKey}:${fileIndex}`;
@@ -125,6 +132,13 @@ export class DownloadMaps {
       }
     }
     if (changed) await this.#emit(file, observe && { operation: observe(), isCurrent, complete: false });
+    else if (retractNativeReader && (file.mapEvidence.demands === undefined || mapPurposes?.length === 0)) {
+      // Even if no physical zone changes, the latest unknown generation
+      // must retract the initial inference before its resolver settles. An
+      // explicit owner-confirmed empty set instead replaces its authority
+      // without changing the wire value. The queue checks currentness.
+      void this.#observeDemands(file);
+    }
     if (revision !== file.revision) return;
     // WHAT IS RESOLVED IS STATED WHILE THE REST IS STILL BEING RESOLVED. A pass
     // works the zones out in the order the swarm is to fetch them, and
@@ -225,6 +239,7 @@ export class DownloadMaps {
 
   native({ sourceKey, fileIndex, zones }) {
     const file = this.#file(sourceKey, fileIndex);
+    file.initialNativeReads = false;
     file.nativeZones = zones;
     return this.#emit(file);
   }
@@ -244,8 +259,9 @@ export class DownloadMaps {
   metadata({ sourceKey, fileIndex, statement, result, priority = 100, urgent = true, deadlineAt = 0, interval, leadSeconds = 0, scope = "playback", order = 0, owner }) {
     if (!Number.isFinite(leadSeconds) || leadSeconds < 0) throw new TypeError("Metadata preparation time must be finite and nonnegative.");
     const file = this.#file(sourceKey, fileIndex);
+    if (result.kind === "needs-ranges" && interval && !this.wantsInterval(sourceKey, fileIndex, interval)) return Promise.resolve();
+    if (owner !== "file" || interval != null || scope !== "playback") file.initialNativeReads = false;
     if (result.kind === "needs-ranges") {
-      if (interval && !this.wantsInterval(sourceKey, fileIndex, interval)) return Promise.resolve();
       const current = interval && zoneIndexOf(file).exactly(interval);
       if (current) {
         priority = current.priority;
@@ -286,6 +302,13 @@ export class DownloadMaps {
   #unchanged(file) {
     this.#statsOf(file).skipped += 1;
     this.#report(file);
+    // A non-file read can change diagnostic authority without changing any
+    // physical bytes (for example a refused allocation). Do not keep an old
+    // inferred empty observation on that newer unknown generation.
+    if (!file.initialNativeReads && file.mapEvidence?.nativeReader) {
+      this.#refreshDemands(file, false);
+      return this.#observeDemands(file);
+    }
     return Promise.resolve();
   }
 
@@ -298,6 +321,7 @@ export class DownloadMaps {
     const file = this.#files.get(`${sourceKey}:${fileIndex}`);
     const metadata = file?.metadata.get(statement);
     if (!metadata || Object.keys(demand).every(key => Object.is(metadata[key], demand[key]))) return Promise.resolve();
+    file.initialNativeReads = false;
     Object.assign(metadata, demand);
     return this.#emit(file);
   }
@@ -313,7 +337,10 @@ export class DownloadMaps {
         Object.assign(metadata, demand);
         fileChanged = true;
       }
-      if (fileChanged) changed.push(this.#emit(file));
+      if (fileChanged) {
+        file.initialNativeReads = false;
+        changed.push(this.#emit(file));
+      }
     }
     return Promise.all(changed);
   }
@@ -360,6 +387,7 @@ export class DownloadMaps {
 
   forget(sourceKey, fileIndex, { keepPreparation = false, priorityWork, mapPurposes } = {}) {
     const file = this.#file(sourceKey, fileIndex);
+    file.initialNativeReads = false;
     this.#setZones(file, []);
     file.sourceZones = [];
     file.openingDemands = [];
@@ -392,7 +420,8 @@ export class DownloadMaps {
     const key = `${sourceKey}:${fileIndex}`;
     let file = this.#files.get(key);
     if (!file) {
-      file = { sourceKey, fileIndex, durationSeconds: 0, zones: [], nativeZones: [], sourceZones: [], revision: 0, epoch: ++this.#nextEpoch, metadata: new Map(), pending: Promise.resolve(), dirty: true };
+      file = { sourceKey, fileIndex, durationSeconds: 0, zones: [], nativeZones: [], sourceZones: [], revision: 0, epoch: ++this.#nextEpoch,
+        initialNativeReads: true, metadata: new Map(), pending: Promise.resolve(), dirty: true };
       this.#files.set(key, file);
     }
     return file;
@@ -409,6 +438,7 @@ export class DownloadMaps {
   observePurposes({ sourceKey, fileIndex, mapPurposes, priorityWork }) {
     const file = this.#files.get(`${sourceKey}:${fileIndex}`);
     if (!file) return Promise.resolve();
+    file.initialNativeReads = false;
     file.mapPurposes = mapPurposes;
     if (priorityWork) file.priorityWork = priorityWork;
     this.#refreshDemands(file);
@@ -439,7 +469,10 @@ export class DownloadMaps {
   #observeDemands(file) {
     const observation = file.mapEvidence;
     const physical = file.mapPublication;
-    if (!physical || physical.queued === observation ||
+    // The inferred native-reader witness belongs to an actual physical
+    // publication only. Reusing its identical snapshot never sends a new
+    // positive observation-only message, including before application.
+    if (observation.nativeReader || !physical || physical.queued === observation ||
       observation.demands === undefined && !observation.mapPurposes?.length && physical.sidecar && physical.sidecar.key === undefined) return Promise.resolve();
     physical.queued = observation;
     const pending = file.pending.then(async () => {
@@ -461,7 +494,12 @@ export class DownloadMaps {
         }
       }
       const key = JSON.stringify(mapDemands);
-      if (physical.sidecar && physical.sidecar.key === key) return;
+      if (physical.sidecar && physical.sidecar.key === key) {
+        // An identical, independently stated empty observation is no longer
+        // the initial native-reader inference. No new wire message is needed.
+        if (physical.sidecar.nativeReader) physical.sidecar = { key };
+        return;
+      }
       const sent = { key };
       physical.sidecar = sent;
       try {
@@ -494,11 +532,17 @@ export class DownloadMaps {
     const builtFrom = this.#clock();
     // Compared and sent as the torrent is to act on it: the playback zones
     // packed into as few windows as say the same (`coalescedZones`).
-    const zones = [...this.#packedPlayback(file)];
+    const packed = this.#packedPlayback(file);
+    const zones = [...packed];
     const ownReadsWanted = this.#ownReadsWanted(file);
-    for (const { ranges, requestId, priority, urgent, deadlineAt, order, owner } of file.metadata.values()) {
+    let nativeReader = file.initialNativeReads && ownReadsWanted && file.metadata.size > 0 && !packed.length &&
+      !file.sourceZones.length && !file.zones.length && !file.nativeZones.length && !file.openingDemands?.length &&
+      !file.refreshPending && file.mapPurposes === undefined && file.projectionWindows == null && !file.priorityWork;
+    for (const { ranges, requestId, priority, urgent, deadlineAt, order, owner, interval, scope } of file.metadata.values()) {
+      nativeReader &&= owner === "file" && interval == null && scope === "playback" && ranges.length > 0;
       if (owner === "file" && !ownReadsWanted) continue;
       for (const [byteStart, byteEnd] of ranges) {
+        nativeReader &&= Number.isSafeInteger(byteStart) && Number.isSafeInteger(byteEnd) && byteStart >= 0 && byteEnd >= byteStart;
         zones.push({ byteStart, byteEnd, priority, urgent, downloadOnly: true, requestId, deadlineAt, ...(order ? { order } : {}) });
       }
     }
@@ -513,6 +557,20 @@ export class DownloadMaps {
     // orders nothing differently, so the deadlines' order is compared and not
     // their values.
     const shape = shapeOf(publication);
+    const unchanged = file.shape && sameShape(file.shape, shape);
+    const readerOwner = nativeReader && zones.length && this.#observeWait?.(file.sourceKey, "map-purpose-active");
+    if (typeof readerOwner === "string" && readerOwner.length > 0) {
+      const physical = file.mapPublication;
+      const prior = physical?.nativeReader;
+      // Initial owner:file ranges are a positive description of this map's
+      // only actual demands, not a global inference from absence of a viewer.
+      // On unchanged geometry use only the very same native-reader physical
+      // snapshot; never add a new empty sidecar to an earlier unknown map.
+      const snapshot = !unchanged ? { owner: readerOwner, revision: file.revision, epoch: file.epoch, shape } :
+        prior?.owner === readerOwner && prior.revision === file.revision && prior.epoch === file.epoch &&
+        prior.shape === file.shape && physical.shape === file.shape && physical.sidecar?.nativeReader === prior && physical.sidecar.key === "[]" ? prior : null;
+      if (snapshot) file.mapEvidence = { ...file.mapEvidence, nativeReader: snapshot, demands: [] };
+    }
     if (file.priorityWork) publication.priorityWork = file.priorityWork;
     const mapDemands = file.mapEvidence.demands;
     if (mapDemands !== undefined) publication.mapDemands = mapDemands;
@@ -525,7 +583,7 @@ export class DownloadMaps {
     // applying it there. A cold minute of #166 run 12 built 10 408 maps and
     // sent 439, and nothing said what that cost.
     const builtMs = this.#clock() - builtFrom;
-    if (file.shape && sameShape(file.shape, shape)) {
+    if (unchanged) {
       const stats = this.#statsOf(file);
       stats.unchanged += 1;
       operation?.mark("milestone", { mark: "no-change" });
@@ -537,7 +595,10 @@ export class DownloadMaps {
     file.shape = shape;
     // The queued physical message and its own sidecar stay paired, even if a
     // later generation supplies the next observation before this one posts.
-    const physical = { shape, epoch: file.epoch, applied: false, sidecar: { key: JSON.stringify(mapDemands) }, queued: null };
+    const nativeEvidence = file.mapEvidence.nativeReader;
+    const physical = { shape, epoch: file.epoch, applied: false,
+      sidecar: { key: JSON.stringify(mapDemands), ...(nativeEvidence ? { nativeReader: nativeEvidence } : {}) }, queued: null,
+      nativeReader: nativeEvidence };
     file.mapPublication = physical;
     const askedAt = this.#clock();
     operation?.mark("queue", { count: zones.length });

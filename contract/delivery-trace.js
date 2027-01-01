@@ -44,7 +44,7 @@ register("browser", "B3", "playlist-poll playlist-valid master-only");
 register("browser proxy", "B4.alloc", "allocation-seek position");
 register("browser", "B5", "manifest level-playlist loader-gate body-validated parse-playlist");
 register("browser", "B6.v", "level-playlist init-map loader-gate body-validated page-retained parse-playlist");
-register("browser", "B6.a.p", "audio-playlist loader-gate body-validated parse-playlist");
+register("browser", "B6.a.p", "audio-playlist loader-gate body-validated parse-playlist playlist-retained");
 register("browser", "B6.a.i", "init-map loader-gate body-validated page-retained");
 register("browser", "B7.v B7.a", "fragment loader-gate body-validated page-retained");
 register("browser", "B8.v B8.a", "parse-dispatch parse-result parse-bound");
@@ -74,6 +74,19 @@ const validators = { request: locator, stream: within("main alt-audio muxed"), s
 const edgeFields = [...base, ...DELIVERY_COORDINATES, ...words("row op phase kind scope predecessor association lane direction traffic startedAt endedAt dueAt status value sizeBytes readyState width height trackCount audioState codecTrackCount initMode outcome reason frameKind reportMode consumer")];
 const validReference = value => object(value) && only(value, words("owner op phase sequence")) &&
   id(value.owner) && id(value.op) && phase(value.phase) && ordinal(value.sequence) && value.sequence > 0;
+const playlistRetentionFields = [...base, ...words("scope row kind op phase player selection item stream predecessor outcome reason")];
+function validPlaylistRetention(record) {
+  const { phase, outcome, reason, predecessor, op, incarnation, sequence } = record;
+  if (!only(record, playlistRetentionFields) || record.row !== "B6.a.p" || record.producer !== "browser" ||
+      incarnation !== record.scope.page || !["player", "selection", "item"].every(key => optional(record, key, id)) ||
+      !optional(record, "stream", value => value === "alt-audio")) return false;
+  if (phase === "observe") return outcome === undefined && predecessor === undefined &&
+    within("missing-bound missing-predecessor missing-identity unobserved")(reason);
+  return phase === "end" && outcome === "success" && reason === "retained-page" &&
+    coordinates(record, "player selection item stream") && record.stream === "alt-audio" &&
+    validReference(predecessor) && predecessor.owner === incarnation && predecessor.op !== op &&
+    predecessor.phase === "end" && predecessor.sequence < sequence;
+}
 const usableInit = { "init-file": "opening-file", "init-derived": "first-piece", "init-retained": "proxy-retained", "page-retained": "page-retained" };
 const httpOutcome = within("observe ready receive ack end discard");
 const laneKinds = within("request-dispatch request-intake native-send native-ambiguous response-receive done-marker backpressure low-water");
@@ -133,6 +146,7 @@ function validEdge(record) {
   const rule = dictionary.get(row);
   if (!rule?.owners(producer) || !rule.kinds(kind) || !only(record, edgeFields) || !id(op) || !phase(edge) ||
       !(scopeValid(scope) || scope === undefined && producer === "proxy" && within("C2 Demand")(row))) return false;
+  if (kind === "playlist-retained") return validPlaylistRetention(record);
   if (!validReport(record) || row === "Drain" && !validNativeEdge(record) || row !== "Drain" && record.frameKind !== undefined) return false;
   if (![...DELIVERY_COORDINATES, "association", "lane", "traffic", "direction"].every(key => optional(record, key, validators[key] ?? id))) return false;
   if (predecessor !== undefined && (!validReference(predecessor) ||

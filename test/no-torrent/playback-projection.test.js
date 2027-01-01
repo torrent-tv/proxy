@@ -193,3 +193,38 @@ test("the piece ending at a viewer's exact boundary is included in byte demand",
   };
   assert.deepEqual(asked(), [1, 2, 3], "both pieces at the boundary and the next piece are demanded");
 });
+
+test("only genuinely published unavailable raw geometry is a gap; a known empty publication is observed empty", () => {
+  const purpose = { job: "purpose", owner: "owner", outputKey: "out", map: { on: () => ({ priority: 50 }) } };
+  const make = () => {
+    const projection = new PlaybackProjection();
+    projection.update({ zones: [{ from: 0, to: 2, priority: 50, urgent: true, deadlineAt: 1000 }],
+      outputs: [{ outputKey: "out", grid: [0, 1, 2], readyRevision: 0, ready: () => new Map() }] });
+    return projection;
+  };
+  for (const raw of [null, [], [[20, 32]], [[22, 21]]]) {
+    const projection = make();
+    projection.setRanges("out", 0, [[0, 11]], [[0, 5], [10, 11]]);
+    projection.setRanges("out", 1, [[20, 23]], raw);
+    const windows = projection.windows();
+    const before = structuredClone(windows);
+    const observed = projection.demandRangesOf([purpose], windows, 32);
+    assert.deepEqual(observed, { demands: [{ job: purpose.job, owner: purpose.owner,
+      ranges: [{ from: 0, to: 6 }, { from: 10, to: 12 }] }], reason: "capture-gap" }, JSON.stringify(raw));
+    assert.equal(projection.windows(), windows);
+    assert.deepEqual(windows, before);
+    assert.equal(projection.demandRangesOf([purpose], [...windows], 32), undefined);
+    assert.equal(projection.demandRangesOf([purpose], windows, NaN), undefined);
+  }
+  const empty = make();
+  const unresolved = empty.windows();
+  assert.deepEqual(unresolved, []);
+  assert.deepEqual(empty.demandRangesOf([purpose], unresolved, 32), { demands: [], reason: undefined });
+  empty.setUnreadable("out", 0);
+  empty.setRanges("out", 1, [], []);
+  const resolvedEmpty = empty.windows();
+  assert.deepEqual(resolvedEmpty, []);
+  assert.deepEqual(empty.demandRangesOf([purpose], resolvedEmpty, 32), { demands: [], reason: undefined });
+  assert.deepEqual(empty.demandRangesOf([{ ...purpose, outputKey: "missing-output" }], resolvedEmpty, 32),
+    { demands: undefined, reason: "capture-gap" });
+});

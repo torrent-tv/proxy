@@ -111,7 +111,7 @@ function group(entries, identity) {
 }
 
 /** Preserve candidate assertions separately from the retrospective consensus. */
-export function evidenceIndex(entries, { audit = false, clockWitnesses = false } = {}) {
+export function evidenceIndex(entries, { audit = false, clockWitnesses = false, subtitleProvenance = false } = {}) {
   const slots = group(entries, ({ record }) => slot(record.incarnation, record.sequence));
   const owners = group(entries, ({ record }) => record.incarnation);
   const index = { slots, owners };
@@ -120,8 +120,31 @@ export function evidenceIndex(entries, { audit = false, clockWitnesses = false }
     index.clockWitnessIndex = group(entries.filter(({ record }) => record.event === "clock-witness"),
       ({ record }) => clockWitnessKey(record));
   }
+  if (subtitleProvenance) index.subtitleChoiceSlots = group(entries.filter(({ record }) => record.producer === "browser" &&
+    record.event === "subtitle-observation" && record.phase === "selection"), ({ record }) => slot(record.incarnation, record.sequence));
   if (audit) index.audit = auditJoins(index);
   return index;
+}
+
+// Denied native slots are not admitted records. Only an actual visible
+// conflicting-duplicate finding licenses a selection retraction, and only the
+// original choice assertions at that slot can identify its affected scope.
+// This supporting input never enters physical membership or creates A14 work.
+export function subtitleChoiceConflicts(index, selected, diagnostics, marker = null) {
+  if (!index.subtitleChoiceSlots) return [];
+  const visited = new Set(), conflicts = [];
+  for (const finding of diagnostics) {
+    if (finding.code !== "conflicting-duplicate" || finding.source?.owner !== selected.page) continue;
+    const key = slot(finding.source.owner, finding.source.sequence);
+    if (visited.has(key)) continue;
+    visited.add(key);
+    for (const entry of index.subtitleChoiceSlots.get(key) ?? []) {
+      const r = entry.record;
+      if (!scoped(r, selected) || marker && (r.sequence > marker.sequence || publication(r) > marker.at)) continue;
+      conflicts.push(entry);
+    }
+  }
+  return conflicts.sort((a, b) => a.record.sequence - b.record.sequence || a.source.line - b.source.line);
 }
 
 // Only explicit, consistently observed publication order can preserve the

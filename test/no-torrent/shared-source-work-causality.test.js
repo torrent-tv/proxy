@@ -715,3 +715,64 @@ test("W9 failed callback retains a single failed write but never its private dis
   assert.equal(JSON.stringify(worker.rows).includes(locator), false, "typed W9 output must omit the synthetic disk locator");
   assert.equal(JSON.stringify(legacy).includes(locator), false, "raw legacy W9 output must omit the synthetic disk locator");
 });
+
+test("partial publication attributes only resolved active raw ranges, then the next exact snapshot adds future bytes", () => {
+  const projection = new PlaybackProjection();
+  const output = { outputKey: "picture", grid: [0, 1, 2], readyRevision: 0, ready: () => new Map() };
+  const zones = [{ from: 0, to: 1, priority: 50, urgent: true, deadlineAt: 1000 },
+    { from: 1, to: 2, priority: 10, deadlineAt: 5000 }];
+  projection.update({ zones, outputs: [output] });
+  projection.setRanges("picture", 0, [[0, 11]], [[0, 5], [10, 11]]);
+  assert.deepEqual(projection.unresolved().map(row => row.index), [1]);
+  const partial = projection.windows();
+  const before = structuredClone(partial);
+  assert.deepEqual(partial.map(row => [row.byteStart, row.byteEnd]), [[0, 11]]);
+  const purpose = { job: "picture-purpose", owner: "page-proxy", outputKey: "picture",
+    map: { on: () => ({ priority: 50 }) } };
+
+  const worker = sourceWorkerTrace();
+  const register = new DemandRegister();
+  const torrent = { pieceLength: 8, files: [{ offset: 0, length: 32 }], _selections: { _items: [] } };
+  observeDownloadWork(torrent, { register, selection: {} }, worker.start, source);
+  function publish(windows) {
+    const evidence = projection.demandRangesOf([purpose], windows, 32);
+    const map = worker.start("W7", "priority-map");
+    if (evidence.reason) map.gap(evidence.reason);
+    applyObservedMap(register, map, () => {}, { fileIndex: 0, purposes: evidence.demands });
+    map.end();
+    return evidence;
+  }
+  const first = publish(partial);
+  assert.deepEqual(first, { demands: [{ job: purpose.job, owner: purpose.owner, ranges: [{ from: 0, to: 6 }, { from: 10, to: 12 }] }], reason: undefined });
+  assert.equal(projection.windows(), partial);
+  assert.deepEqual(partial, before, "observation cannot alter the physical priority, deadline or standing windows");
+  assert.deepEqual(projection.unresolved().map(row => row.index), [1], "the observational port cannot resolve future segments");
+  const earlyRows = worker.rows.slice();
+  assert.ok(!earlyRows.some(row => row.event === "loss"));
+  function claims(rows) {
+    return rows.filter(row => row.phase === "demand-add").map(row => {
+      const exact = rows.find(link => link.job === row.job && link.relation === "envelope" && link.relatedJobOwner === purpose.owner);
+      return [exact?.relatedJob, exact?.relatedJobOwner, row.from, row.to];
+    });
+  }
+  assert.deepEqual(claims(earlyRows), [[purpose.job, purpose.owner, 0, 6], [purpose.job, purpose.owner, 10, 12]]);
+  const gap = worker.start("W8", resource);
+  linkDownloadDemands(torrent, gap, 0, 6, 8);
+  linkDownloadDemands(torrent, gap, 1, 0, 2);
+  assert.ok(!worker.rows.some(row => row.job === gap.job && row.relation === "envelope"), "scheduler-only joined gap does not own wire work");
+  gap.end("cancelled");
+
+  projection.setRanges("picture", 1, [[20, 23]], [[20, 23]]);
+  assert.equal(projection.demandRangesOf([purpose], partial, 32), undefined, "dirty old snapshot cannot be made current by observation");
+  const full = projection.windows();
+  assert.notEqual(full, partial);
+  assert.equal(projection.demandRangesOf([purpose], partial, 32), undefined);
+  const expanded = publish(full);
+  assert.deepEqual(expanded, { demands: [{ job: purpose.job, owner: purpose.owner,
+    ranges: [{ from: 0, to: 6 }, { from: 10, to: 12 }, { from: 20, to: 24 }] }], reason: undefined });
+  assert.deepEqual(projection.unresolved(), []);
+  assert.equal(projection.windows(), full);
+  worker.close();
+  assert.deepEqual(claims(worker.rows), [...claims(earlyRows), [purpose.job, purpose.owner, 20, 24]]);
+  assert.ok(!worker.rows.some(row => row.event === "loss"));
+});

@@ -7,7 +7,7 @@
  */
 import { OPENING_ROW_IDS, ownsOpeningRow } from "../../contract/actual-trace.js";
 import { DELIVERY_ROW_IDS } from "../../contract/delivery-trace.js";
-import { contractAdapter, clockWitnessesForContract, readinessObservationsForContract, OBSERVATION_EVENTS } from "./intake.js";
+import { contractAdapter, clockWitnessesForContract, readinessObservationsForContract, subtitleProvenanceForContract, OBSERVATION_EVENTS } from "./intake.js";
 
 const audit = [
   ["A0", "E", 596, 282, "Accept viewer action; set `t0`. Input or chosen file → t0 on browser clock. Single file keeps original mark, playlist choice restarts it. Seek starts at intent. Action event, no price.", "+..D"],
@@ -462,11 +462,13 @@ function rowsForProcess(process, owner) {
  * Job-associated counters, samples, claims and dependency edges are joined
  * via the physical job index and must not clone work onto every possible row.
  */
-export function recordRows(record, contractVersion, actionKind = undefined) {
+export function recordRows(record, contractVersion, actionKind = undefined, subtitleProvenance = subtitleProvenanceForContract(contractVersion)) {
   const { event, producer, row, phase, kind, outcome } = record;
   if (typeof event !== "string") return null;
   const observations = readinessObservationsForContract(contractVersion);
   if (event === "clock-witness") return clockWitnessesForContract(contractVersion) ? [] : null;
+  if (event === "subtitle-publication") return subtitleProvenance ? [] : null;
+  if (subtitleProvenance && event === "subtitle-observation" && phase === "selection" && record.reason === "inherited") return [];
   if (OBSERVATION_EVENTS.has(event)) return observations ? observationRows(record, actionKind) : null;
   if (event === "opening-cut" || event === "delivery-cut") return [];
   if (event.startsWith("opening-")) return openingRows.has(row) ? [row] : null;

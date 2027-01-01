@@ -589,16 +589,25 @@ export class PlaybackProjection {
       }
       const ranges = [];
       segments: for (const segment of output.segments) {
-        if (!segment.demanded || segment.ready || !(map.on(segment.from, segment.reach).priority > 0)) continue;
-        if (segment.rawRanges === null) {
+        // An unresolved future segment has no claim on the published map.
+        // A shared entry placed in another segment's winning band still
+        // belongs to this active segment's own pre-merge purpose.
+        if (!segment.demanded || segment.ready || !segment.active ||
+          !segment.entries.some(entry => entry.placed !== null) || !(map.on(segment.from, segment.reach).priority > 0)) continue;
+        if (!Array.isArray(segment.rawRanges) || segment.rawRanges.length === 0) {
           reason ??= "capture-gap";
           continue;
         }
-        for (const [from, end] of segment.rawRanges) {
+        for (const range of segment.rawRanges) {
           if (ranges.length >= 8192) {
             reason = "capacity";
             break segments;
           }
+          if (!Array.isArray(range) || range.length !== 2) {
+            reason ??= "capture-gap";
+            continue;
+          }
+          const [from, end] = range;
           if (!Number.isSafeInteger(from) || !Number.isSafeInteger(end) ||
             from < 0 || end < from || end >= fileSize) {
             reason ??= "capture-gap";

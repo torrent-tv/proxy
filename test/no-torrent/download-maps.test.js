@@ -814,3 +814,137 @@ test("withholding a file's own reads is said once, whichever publication meets i
   assert.deepEqual(lines.filter(line => /read\(s\) of the file itself/.test(line)),
     ["download map s:0: 1 read(s) of the file itself withheld — no present viewer holds the file [tracks]"]);
 });
+
+function sidecarPurposes(job, ranges) {
+  return [{ job, owner: "purpose-owner", outputKey: "out", map: { ranges } }];
+}
+
+function sidecarRig(publish) {
+  const calls = [];
+  const snapshot = [{ byteStart: 0, byteEnd: 11, priority: 50, urgent: true, deadlineAt: 1000, standing: true }];
+  const maps = new DownloadMaps({ publish,
+    resolvePlayback: async request => { calls.push(request); return snapshot; },
+    resolveDemands: (sourceKey, fileIndex, purposes, windows) => {
+      assert.equal(sourceKey, "source");
+      assert.equal(fileIndex, 0);
+      assert.equal(windows, snapshot, "only the exact resolver publication can supply its raw range evidence");
+      return { demands: purposes.map(({ job, owner, map }) => ({ job, owner, ranges: map.ranges })) };
+    } });
+  const file = { sourceKey: "source", fileIndex: 0 };
+  return { maps, calls, snapshot,
+    play: (mapPurposes, priorityWork) => maps.playback({ ...file, durationSeconds: 8,
+      zones: [{ from: 0, to: 8, priority: 50, deadlineAt: 1000 }], mapPurposes, priorityWork }),
+    observe: (mapPurposes, priorityWork) => maps.observePurposes({ ...file, mapPurposes, priorityWork }) };
+}
+const sidecarWork = job => ({ job, owner: "map-owner" });
+const sidecarRanges = [{ from: 0, to: 6 }, { from: 10, to: 12 }];
+
+test("queued observation-only A to B to A cannot post the obsolete first A or duplicate final evidence", async () => {
+  const posted = [];
+  let release, firstPosted;
+  const blocked = new Promise(resolve => { release = resolve; });
+  const reached = new Promise(resolve => { firstPosted = resolve; });
+  const rig = sidecarRig(publication => {
+    posted.push(structuredClone(publication));
+    if (posted.length === 1) { firstPosted(); return blocked; }
+    return { appliedMs: 1 };
+  });
+  const physical = rig.play(sidecarPurposes("initial", sidecarRanges), sidecarWork("physical"));
+  await reached;
+  const prior = structuredClone(posted[0]);
+  await rig.observe(sidecarPurposes("A", sidecarRanges), sidecarWork("obsolete-A"));
+  await rig.observe(sidecarPurposes("B", sidecarRanges), sidecarWork("discarded-B"));
+  await rig.observe(sidecarPurposes("A", sidecarRanges), sidecarWork("current-A"));
+  assert.equal(posted.length, 1, "evidence changes wait behind the exact physical publication");
+  release({ appliedMs: 1 });
+  await physical;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(posted[0], prior, "queued physical map keeps its own initial sidecar and work");
+  assert.equal(rig.calls.length, 1, "no re-resolution or extra application");
+  assert.deepEqual(posted.filter(row => !row.observeOnly), [prior]);
+  const observed = posted.filter(row => row.observeOnly);
+  assert.deepEqual(observed.map(({ priorityWork, mapDemands, zones }) => ({ priorityWork, mapDemands, zones })), [
+    { priorityWork: sidecarWork("current-A"), mapDemands: [{ job: "A", owner: "purpose-owner", ranges: sidecarRanges }], zones: [] }
+  ], "equal raw byte shape does not restore an older purpose publication");
+});
+
+test("observation-only evidence cannot certify a new purpose after its physical map was not applied", async () => {
+  const posted = [];
+  const rig = sidecarRig(publication => {
+    posted.push(structuredClone(publication));
+    return { appliedMs: publication.observeOnly ? 1 : null };
+  });
+  const reply = await rig.play(sidecarPurposes("old", sidecarRanges), sidecarWork("unapplied"));
+  assert.equal(reply.appliedMs, null);
+  const physical = posted[0];
+  assert.deepEqual(physical.mapDemands, [{ job: "old", owner: "purpose-owner", ranges: sidecarRanges }]);
+  await rig.observe(sidecarPurposes("new", sidecarRanges), sidecarWork("new-observation"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(rig.calls.length, 1);
+  assert.deepEqual(posted.filter(row => !row.observeOnly), [physical], "observational refresh cannot reapply the scheduler");
+  assert.ok(posted.slice(1).every(row => !Object.hasOwn(row, "mapDemands")),
+    "unapplied physical snapshot cannot certify a new current raw demand");
+});
+
+test("current observed empty withdrawal and unavailable sidecar remain distinct without changing physical publication", async () => {
+  const posted = [];
+  const rig = sidecarRig(publication => { posted.push(structuredClone(publication)); return { appliedMs: 1 }; });
+  await rig.play(sidecarPurposes("initial", sidecarRanges), sidecarWork("physical"));
+  const physical = posted[0];
+  await rig.observe(undefined, sidecarWork("unavailable"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(posted.at(-1).observeOnly, true);
+  assert.ok(!Object.hasOwn(posted.at(-1), "mapDemands"), "unavailable does not mean observed empty");
+  await rig.observe([], sidecarWork("withdrawn"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(posted.at(-1).observeOnly, true);
+  assert.deepEqual(posted.at(-1).mapDemands, []);
+  assert.equal(rig.calls.length, 1);
+  assert.deepEqual(posted.filter(row => !row.observeOnly), [physical]);
+});
+
+test("each queued physical publication carries its own exact sidecar and subset gap, not the later purpose", async () => {
+  const posted = [], gaps = [];
+  let release, firstPosted;
+  const blocked = new Promise(resolve => { release = resolve; });
+  const reached = new Promise(resolve => { firstPosted = resolve; });
+  const firstWindows = [{ byteStart: 0, byteEnd: 11, priority: 50, standing: true }];
+  const nextWindows = [{ byteStart: 20, byteEnd: 31, priority: 30, standing: true }];
+  let resolves = 0;
+  const maps = new DownloadMaps({
+    publish: publication => {
+      posted.push(structuredClone(publication));
+      if (posted.length === 1) { firstPosted(); return blocked; }
+      return { appliedMs: 1 };
+    },
+    resolvePlayback: async () => ++resolves === 1 ? firstWindows : nextWindows,
+    resolveDemands: (_source, _file, purposes, windows) => {
+      const job = purposes[0].job;
+      assert.equal(windows, job === "first" ? firstWindows : nextWindows);
+      return { demands: [{ job, owner: "purpose-owner", ranges: job === "first" ? sidecarRanges : [{ from: 20, to: 24 }] }],
+        ...(job === "queued" ? { reason: "capture-gap" } : {}) };
+    },
+    observeWait: (_source, event, fields) => { if (event === "map-purpose-gap") gaps.push(fields.reason); }
+  });
+  const file = { sourceKey: "source", fileIndex: 0, durationSeconds: 8 };
+  const publish = (job, priority) => maps.playback({ ...file, zones: [{ from: 0, to: 8, priority }],
+    mapPurposes: sidecarPurposes(job, []), priorityWork: sidecarWork(job) });
+  const first = publish("first", 50);
+  await reached;
+  const second = publish("queued", 30);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(posted.length, 1, "second physical post is behind first acknowledgement");
+  await maps.observePurposes({ ...file, mapPurposes: sidecarPurposes("current", []), priorityWork: sidecarWork("current") });
+  release({ appliedMs: 1 });
+  await Promise.all([first, second]);
+  await new Promise(resolve => setImmediate(resolve));
+  const physical = posted.filter(row => !row.observeOnly);
+  assert.deepEqual(physical.map(row => [row.zones.map(zone => [zone.byteStart, zone.byteEnd, zone.priority]), row.priorityWork, row.mapDemands]), [
+    [[[0, 11, 50]], sidecarWork("first"), [{ job: "first", owner: "purpose-owner", ranges: sidecarRanges }]],
+    [[[20, 31, 30]], sidecarWork("queued"), [{ job: "queued", owner: "purpose-owner", ranges: [{ from: 20, to: 24 }] }]]
+  ]);
+  assert.deepEqual(gaps, ["capture-gap"], "preserve unsupported subset as visible gap, not a complete empty claim");
+  assert.deepEqual(posted.filter(row => row.observeOnly).map(row => row.mapDemands),
+    [[{ job: "current", owner: "purpose-owner", ranges: [{ from: 20, to: 24 }] }]]);
+  assert.equal(resolves, 2);
+});

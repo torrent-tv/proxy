@@ -162,7 +162,7 @@ test("old manifests reject widened clock schema and unsupported neighbors remain
     assert.equal(input.standard().status, 2);
     assert.equal(input.audit("rejected").status, 2);
   }
-  for (const version of ["0.18.2", "0.19.1", "0.20.0"]) {
+  for (const version of ["0.18.2", "0.19.1", "0.20.1"]) {
     const input = prepared(testContext, t, version);
     assert.equal(input.standard().status, 2);
     assert.equal(input.audit("rejected").status, 2);

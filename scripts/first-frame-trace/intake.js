@@ -93,11 +93,16 @@ function validateOwner(owner) {
 export const OBSERVATION_EVENTS = new Set(["readiness-observation", "subtitle-observation", "frame-observation", "display-observation"]);
 // Independently verified immutable release: contract-v0.19.0 (967f32b9).
 const CLOCK_WITNESS_CONTRACTS = new Set(["0.19.0"]);
-const readinessAdapters = new Set(["readiness-observations", "clock-witnesses"]);
-export const clockWitnessesForContract = value => contractAdapter(value) === "clock-witnesses";
+// Independently verified immutable release: contract-v0.20.0 (ddab32d6).
+const SUBTITLE_PROVENANCE_CONTRACTS = new Set(["0.20.0"]);
+const clockAdapters = new Set(["clock-witnesses", "subtitle-provenance"]);
+const readinessAdapters = new Set(["readiness-observations", ...clockAdapters]);
+export const clockWitnessesForContract = value => clockAdapters.has(contractAdapter(value));
 export const readinessObservationsForContract = value => readinessAdapters.has(contractAdapter(value));
+export const subtitleProvenanceForContract = value => contractAdapter(value) === "subtitle-provenance";
 
 export function contractAdapter(value) {
+  if (SUBTITLE_PROVENANCE_CONTRACTS.has(value)) return "subtitle-provenance";
   if (CLOCK_WITNESS_CONTRACTS.has(value)) return "clock-witnesses";
   if (value === "0.18.1") return "readiness-observations";
   // Published contract-v0.16.0..0.18.0 share the same actual-trace and delivery-trace source.
@@ -265,11 +270,11 @@ function validateTyped(record, source, adapter) {
   ensure(readinessAdapters.has(adapter) || !OBSERVATION_EVENTS.has(record.event), { source: safeSource, field: "event" });
   // The official decoder may be a superset; historical manifests still own
   // the exact old wire fields and cannot opt into the widened clock schema.
-  ensure(adapter === "clock-witnesses" || record.event !== "clock-witness" &&
+  ensure(clockAdapters.has(adapter) || record.event !== "clock-witness" &&
     !(record.event === "clock" && Object.hasOwn(record, "consumer")), { source: safeSource, field: "event" });
-  // No supported manifest includes the subtitle publication dictionary yet.
-  // Preserve the published schema until its exact adapter is introduced.
-  ensure(record.event !== "subtitle-publication" && !(record.event === "subtitle-observation" &&
+  // The newer decoder is a superset; the exact historical dictionaries
+  // never accepted publication locators or the widened installation fields.
+  ensure(adapter === "subtitle-provenance" || record.event !== "subtitle-publication" && !(record.event === "subtitle-observation" &&
     (Object.hasOwn(record, "material") || producer === "browser" &&
       ["changedCues", "records", "unlinkedCues", "truncated"].some(field => Object.hasOwn(record, field)))),
   { source: safeSource, field: "event" });

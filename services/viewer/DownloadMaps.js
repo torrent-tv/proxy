@@ -69,7 +69,7 @@ export class DownloadMaps {
     file.priorityWork = priorityWork;
     file.mapPurposes = mapPurposes;
     file.projectionWindows = null;
-    file.mapDemands = mapPurposes?.length === 0 ? [] : undefined;
+    this.#refreshDemands(file);
     file.openingDemands = openingDemands;
     const now = Date.now();
     file.sourceZones = zones.map(zone => Number.isFinite(zone.deadlineAt) || !Number.isFinite(zone.withinSeconds)
@@ -150,7 +150,7 @@ export class DownloadMaps {
       this.#setZones(file, withRetained(zones, retained));
       file.projectionWindows = zones;
       this.#refreshDemands(file);
-      this.#emit(file, observe && { operation: observe(), isCurrent, complete: false }).catch(() => undefined);
+      this.#emit(file, observe && { operation: observe(), isCurrent, complete: false }, true).catch(() => undefined);
     };
     const operation = observe?.();
     operation?.mark("start", { count: file.sourceZones.length });
@@ -187,7 +187,7 @@ export class DownloadMaps {
     this.#setZones(file, resolved);
     file.projectionWindows = resolved;
     this.#refreshDemands(file);
-    return this.#emit(file, observe && { operation: observe(), isCurrent, complete, incompleteReason });
+    return this.#emit(file, observe && { operation: observe(), isCurrent, complete, incompleteReason }, true);
   }
 
   refresh(sourceKey, fileIndex) {
@@ -366,7 +366,6 @@ export class DownloadMaps {
     file.priorityWork = priorityWork;
     file.mapPurposes = mapPurposes;
     file.projectionWindows = null;
-    file.mapDemands = mapPurposes?.length === 0 ? [] : undefined;
     if (!keepPreparation) file.nativeZones = [];
     file.revision++;
     file.epoch = ++this.#nextEpoch;
@@ -416,42 +415,74 @@ export class DownloadMaps {
     return this.#observeDemands(file);
   }
 
-  #refreshDemands(file) {
+  #readDemands(file) {
     const { mapPurposes, projectionWindows } = file;
-    if (mapPurposes === undefined || mapPurposes.length === 0) {
-      file.mapDemands = mapPurposes;
-      return;
+    if (mapPurposes === undefined || mapPurposes.length === 0) return { demands: mapPurposes };
+    return (projectionWindows && this.#resolveDemands?.(file.sourceKey, file.fileIndex, mapPurposes, projectionWindows)) || {};
+  }
+
+  #refreshDemands(file, reportSameGap = true) {
+    const { revision, epoch, mapPurposes, projectionWindows, priorityWork } = file;
+    const { demands, reason } = this.#readDemands(file);
+    const prior = file.mapEvidence;
+    // This identity is a generation, not a byte-shape key. A return to the
+    // same purposes must never make an earlier queued observation current.
+    file.mapEvidence = { revision, epoch, mapPurposes, projectionWindows, priorityWork, demands, reason };
+    if (reason && (reportSameGap || !prior || prior.reason !== reason || prior.revision !== revision || prior.epoch !== epoch ||
+      prior.mapPurposes !== mapPurposes || prior.projectionWindows !== projectionWindows)) {
+      this.#observeWait?.(file.sourceKey, "map-purpose-gap", { reason });
     }
-    const evidence = projectionWindows && this.#resolveDemands?.(file.sourceKey, file.fileIndex, mapPurposes, projectionWindows);
-    file.mapDemands = evidence?.demands;
-    if (evidence?.reason) this.#observeWait?.(file.sourceKey, "map-purpose-gap", { reason: evidence.reason });
   }
 
   /** The same publication queue orders evidence and actual map messages, but
    * this message is observation-only and cannot stand for an application. */
   #observeDemands(file) {
-    const mapDemands = file.mapDemands;
-    const key = JSON.stringify(mapDemands);
-    if (key === file.mapDemandsKey) return Promise.resolve();
-    file.mapDemandsKey = key;
-    const publication = { sourceKey: file.sourceKey, fileIndex: file.fileIndex, durationSeconds: file.durationSeconds,
-      zones: [], observeOnly: true, priorityWork: file.priorityWork,
-      ...(mapDemands === undefined ? {} : { mapDemands }) };
-    const pending = file.pending.then(() => {
-      if (this.#files.get(`${file.sourceKey}:${file.fileIndex}`) === file && file.mapDemandsKey === key) {
-        return this.#publish(publication);
+    const observation = file.mapEvidence;
+    const physical = file.mapPublication;
+    if (!physical || physical.queued === observation ||
+      observation.demands === undefined && !observation.mapPurposes?.length && physical.sidecar && physical.sidecar.key === undefined) return Promise.resolve();
+    physical.queued = observation;
+    const pending = file.pending.then(async () => {
+      if (this.#files.get(`${file.sourceKey}:${file.fileIndex}`) !== file || file.mapEvidence !== observation ||
+        file.mapPublication !== physical || file.revision !== observation.revision || file.epoch !== observation.epoch ||
+        file.projectionWindows !== observation.projectionWindows || file.mapPurposes !== observation.mapPurposes) return;
+      let mapDemands = observation.demands;
+      if (observation.mapPurposes?.length) {
+        // A current raw-range proof needs an actual application of the
+        // physical map it describes. A same-shape publication may reuse that
+        // receipt, but a reset, failed application or dirty projection may not.
+        if (!physical.applied || physical.epoch !== observation.epoch || file.shape !== physical.shape) mapDemands = undefined;
+        else {
+          const current = this.#readDemands(file);
+          mapDemands = current.demands;
+          if (current.reason && current.reason !== observation.reason) {
+            this.#observeWait?.(file.sourceKey, "map-purpose-gap", { reason: current.reason });
+          }
+        }
+      }
+      const key = JSON.stringify(mapDemands);
+      if (physical.sidecar && physical.sidecar.key === key) return;
+      const sent = { key };
+      physical.sidecar = sent;
+      try {
+        await this.#publish({ sourceKey: file.sourceKey, fileIndex: file.fileIndex, durationSeconds: file.durationSeconds,
+          zones: [], observeOnly: true, priorityWork: observation.priorityWork,
+          ...(mapDemands === undefined ? {} : { mapDemands }) });
+      } catch {
+        if (physical.sidecar === sent) physical.sidecar = null;
       }
     });
     // Sync post order follows the queued physical map. Do not add the
     // evidence-only acknowledgement to the physical publication queue.
-    void pending.catch(() => {
-      if (file.mapDemandsKey === key) file.mapDemandsKey = undefined;
-    });
+    void pending.finally(() => {
+      if (physical.queued === observation) physical.queued = null;
+    }).catch(() => undefined);
     return Promise.resolve();
   }
 
-  #emit(file, evidence = null) {
+  #emit(file, evidence = null, freshDemands = false) {
     const operation = evidence?.operation;
+    if (!freshDemands) this.#refreshDemands(file, false);
     file.dirty = false;
     if (file.nativeZones.length) {
       const owner = this.#observeWait?.(file.sourceKey, "map-purpose-active");
@@ -483,7 +514,8 @@ export class DownloadMaps {
     // their values.
     const shape = shapeOf(publication);
     if (file.priorityWork) publication.priorityWork = file.priorityWork;
-    if (file.mapDemands !== undefined) publication.mapDemands = file.mapDemands;
+    const mapDemands = file.mapEvidence.demands;
+    if (mapDemands !== undefined) publication.mapDemands = mapDemands;
     // WHAT A PUBLICATION COSTS, stage by stage (torrent-tv/meta#177): building
     // and comparing it here, every time something is stated, sent or not;
     // waiting behind the previous one; the synchronous post, which drops the
@@ -503,7 +535,10 @@ export class DownloadMaps {
       return this.#observeDemands(file);
     }
     file.shape = shape;
-    file.mapDemandsKey = JSON.stringify(file.mapDemands);
+    // The queued physical message and its own sidecar stay paired, even if a
+    // later generation supplies the next observation before this one posts.
+    const physical = { shape, epoch: file.epoch, applied: false, sidecar: { key: JSON.stringify(mapDemands) }, queued: null };
+    file.mapPublication = physical;
     const askedAt = this.#clock();
     operation?.mark("queue", { count: zones.length });
     const pending = file.pending.then(() => {
@@ -520,6 +555,7 @@ export class DownloadMaps {
       const postMs = this.#clock() - postedAt;
       return Promise.resolve(sent).then(reply => {
         const answeredAt = this.#clock();
+        physical.applied = Number.isFinite(reply?.appliedMs);
         // A torrent not yet in the thread applies nothing, so this map was not
         // delivered and the next one, however alike, has to be.
         if (reply?.appliedMs === null) {

@@ -1,3 +1,4 @@
+import { actualTraceRecordKey, reconstructActualTrace } from "../../contract/actual-trace.js";
 import { activation, buildDecisions } from "./activation.js";
 import { choose, currentOccurrenceScope, scoped, slot } from "./action.js";
 import { diagnostic, InputError, OBSERVATION_EVENTS, readinessObservationsForContract } from "./intake.js";
@@ -133,7 +134,7 @@ function auditDeliveryIndex(delivery) {
   return result;
 }
 
-function collect(entries, selected, lifecycle, focused, contractVersion, budget = null, clockWitnesses = false) {
+function collect(entries, selected, lifecycle, focused, contractVersion, budget = null, clockWitnesses = false, subtitleProvenance = false) {
   const opening = new Map();
   const work = new Map();
   const delivery = new Map();
@@ -174,7 +175,10 @@ function collect(entries, selected, lifecycle, focused, contractVersion, budget 
     // that same occurrence rather than another action on the same page.
     if (key === "A0") identity = { page: selected.page, action: selected.action,
       revision: record.revision ?? lifecycle.first?.record.revision, owner: selected.page };
-    const id = occurrenceKey(key, identity);
+    // Distinct native publications/installations retain their own proof;
+    // a later successful install must not complete an earlier unresolved one.
+    const id = occurrenceKey(key, identity) + (subtitleProvenance && key === "SubDelivery" &&
+      record.event === "subtitle-observation" && ["installed", "published"].includes(record.phase) ? slot(record.incarnation, record.sequence) : "");
     const item = represented.get(id) ?? { key, identity, entries: new Map(), proof: proofByOp.get(openKey(record)),
 
       delivery: deliveryProof.get(keyOf(identity.owner, key, identity.op, deliveryScopeKey(identity), identity.attempt)) };
@@ -185,14 +189,14 @@ function collect(entries, selected, lifecycle, focused, contractVersion, budget 
 
   const namedJobs = new Map();
   for (const { record } of entries) if (record.event === "job" && work.has(jobKey(record))) {
-    const keys = recordRows(record, contractVersion, selected.kind);
+    const keys = recordRows(record, contractVersion, selected.kind, subtitleProvenance);
     if (keys?.length) namedJobs.set(jobKey(record), { keys, resource: record.resource });
   }
 
   for (const entry of entries) {
     const { record } = entry;
     if (metadata.has(record.event) || clockWitnesses && record.event === "clock-witness") continue;
-    const keys = recordRows(record, contractVersion, selected.kind);
+    const keys = recordRows(record, contractVersion, selected.kind, subtitleProvenance);
     const direct = scoped(record, selected) && record.event !== "dependency";
     if (record.event === "delivery-range" && direct) {
 
@@ -417,10 +421,113 @@ function frameProof(group, selected, lifecycle, result, mark) {
   if (hold) result.holdPending.push(hold);
 }
 
+// The pinned shared reducer resolves subtitleLinks from undisputed native
+// publication/installation slots and exact material/row/HLC keys. Its
+// aggregate verdict also covers unrelated jobs and stream closure; do not use
+// that verdict for this local lineage. Include every claimant, competing slot
+// assertion and first owner slot (which determines the producer role).
+function subtitlePublicationProof(entries, budget) {
+  const relevant = new Set(), owners = new Set(), first = new Map();
+  for (const { record } of entries) {
+    if (!first.has(record.incarnation) || first.get(record.incarnation) > record.sequence) first.set(record.incarnation, record.sequence);
+    if (record.event === "subtitle-publication" || record.event === "subtitle-observation") {
+      relevant.add(slot(record.incarnation, record.sequence));
+      owners.add(record.incarnation);
+    }
+  }
+  for (const owner of owners) relevant.add(slot(owner, first.get(owner)));
+  const support = [], sources = new Map();
+  for (const entry of entries) {
+    const { record } = entry;
+    if (!relevant.has(slot(record.incarnation, record.sequence))) continue;
+    budget.charge(1 + (Array.isArray(record.records) ? record.records.length : 0), entry.source, "subtitle-publication-proof");
+    support.push(record);
+    if (!sources.has(record)) sources.set(record, entry.source);
+  }
+  const replay = reconstructActualTrace(support);
+  const publications = new Map(), identities = new Map(), installations = new Map();
+  for (const record of replay.publications) {
+    const source = sources.get(record);
+    budget.charge(1, source, "subtitle-publication-proof");
+    const entry = { record, source };
+    publications.set(slot(record.incarnation, record.sequence), entry);
+    const key = keyOf(record.incarnation, record.material, record.track, record.cueRevision);
+    if (!identities.has(key)) identities.set(key, []);
+    identities.get(key).push(entry);
+  }
+  for (const link of replay.subtitleLinks) {
+    const publication = publications.get(slot(link.owner, link.publicationSequence));
+    if (!publication) continue;
+    budget.charge(1, publication.source, "subtitle-publication-proof");
+    const key = slot(link.page, link.sequence);
+    if (!installations.has(key)) installations.set(key, []);
+    installations.get(key).push(publication);
+  }
+  const accepted = new Map(replay.observations.filter(record => record.event === "subtitle-observation").map(record =>
+    [slot(record.incarnation, record.sequence), record]));
+  return { installations, identities, accepts(record) {
+    const canonical = accepted.get(slot(record.incarnation, record.sequence));
+    return canonical && (canonical === record || actualTraceRecordKey(canonical) === actualTraceRecordKey(record));
+  } };
+}
+
+// Native local selection is scoped to the current file, not just the track
+// number. Read the independently declared file in browser publication order;
+// an invalid later choice cannot revive an earlier exact selection.
+function subtitleChoices(entries, selected, lifecycle, proof, budget, disputedChoices) {
+  const scope = lifecycle.scope;
+  const current = record => record.page === selected.page && record.action === selected.action &&
+    record.revision === scope.revision && scope.consumer !== undefined && record.consumer === scope.consumer && record.seekId === scope.seekId;
+  let file, choice = null;
+  const preceding = new Map(), invalid = new Set();
+  const conflicts = [];
+  for (const entry of disputedChoices) {
+    budget.charge(1, entry.source, "subtitle-publication-proof");
+    if (current(entry.record)) conflicts.push(entry);
+  }
+  let conflictIndex = 0;
+  const retractThrough = sequence => {
+    while (conflictIndex < conflicts.length && conflicts[conflictIndex].record.sequence <= sequence) {
+      choice = null;
+      conflictIndex++;
+    }
+  };
+  for (const entry of entries) {
+    const r = entry.record;
+    if (r.producer !== "browser" || r.incarnation !== selected.page || !scoped(r, selected) || r.revision !== scope.revision) continue;
+    retractThrough(r.sequence);
+    if (r.event === "identity" && currentOccurrenceScope(r, scope)) {
+      const named = r.file ?? (r.relation === "file" ? r.value : undefined);
+      if (named !== undefined && named !== file) { file = named; choice = null; }
+    }
+    if (r.event !== "subtitle-observation") continue;
+    budget.charge(1, entry.source, "subtitle-publication-proof");
+    if (!current(r) || !proof.accepts(r)) {
+      // Direct/private inputs can retain both assertions of a denied slot.
+      // A stale scope cannot revoke a current selection.
+      if (current(r) && r.phase === "selection") choice = null;
+      invalid.add(r);
+      continue;
+    }
+    if (r.phase === "selection") {
+      if (!Number.isSafeInteger(file) || r.fileIndex !== file || !["none", "chosen"].includes(r.outcome) ||
+        r.outcome === "chosen" && (r.selection === undefined || !Number.isSafeInteger(r.track))) {
+        invalid.add(r);
+        choice = null;
+      } else choice = entry;
+    } else {
+      if (choice?.record.outcome === "chosen" && r.selection === choice.record.selection && r.track === choice.record.track &&
+        (r.fileIndex === file || r.phase === "veto" && r.fileIndex === undefined) && choice.record.sequence < r.sequence) preceding.set(r, choice);
+    }
+  }
+  retractThrough(Infinity);
+  return { current, choice, preceding, invalid };
+}
+
 // Scoped observations have a separate authority from generic request/job
 // envelopes. Result origins are owner-local; association with a request is
 // proven by the captured browser declaration, not by delay or clock proximity.
-function observationAnalysis(entries, selected, lifecycle, marker, enabled) {
+function observationAnalysis(entries, selected, lifecycle, marker, enabled, subtitleProvenance, budget, disputedChoices) {
   const result = { checks: new Map(), diagnostics: [], rules: new Map(), confirmed: new Set(), reportMissing: [], holdPending: [] };
   if (!enabled) return result;
   const observations = entries.filter(({ record }) => isObservation(record) && scoped(record, selected));
@@ -632,7 +739,16 @@ function observationAnalysis(entries, selected, lifecycle, marker, enabled) {
     if (rows.length) issue("missing-dependency", entry, rows.includes("Confirm") ? "Confirm" : rows.includes("Present") ? "Present" : rows[0], check.reason);
   }
   const subtitles = browser.filter(({ record }) => record.event === "subtitle-observation" && current({ record }));
-  const choice = subtitles.findLast(({ record }) => record.phase === "selection");
+  const subtitleProof = subtitleProvenance ? subtitlePublicationProof(entries, budget) : null;
+  const exactChoices = subtitleProof ? subtitleChoices(entries, selected, lifecycle, subtitleProof, budget, disputedChoices) : null;
+  const choice = exactChoices ? exactChoices.choice : subtitles.findLast(({ record }) => record.phase === "selection");
+  if (exactChoices) for (const entry of browser.filter(({ record }) => record.event === "subtitle-observation")) {
+    const r = entry.record;
+    if (exactChoices.invalid.has(r) || !exactChoices.current(r)) {
+      mark(entry, { state: "unknown", reason: "stale-subtitle-scope", invalid: true });
+      if (r.phase === "installed") issue("unresolved-subtitle-publication", entry, "SubDelivery", "scope", ["integration"]);
+    }
+  }
   const subtitleRows = ["C3", "SubPackets", "SubCues", "SubDelivery", "SubVeto"];
   if (choice?.record.outcome === "none") for (const key of subtitleRows) {
     exclude(key, choice, "explicit-subtitle-off");
@@ -656,6 +772,11 @@ function observationAnalysis(entries, selected, lifecycle, marker, enabled) {
     const reading = readings.at(-1);
     const matchingReading = reading && reading.record.subtitle.state !== "off" && !result.checks.get(reading.record)?.invalid &&
       (choice?.record.track === undefined || reading.record.subtitle.track === choice.record.track);
+    if (subtitleProvenance) for (const key of ["C3", "SubVeto"]) {
+      require(key, witness, terminalDue, "required-embedded-selection");
+      const rule = result.rules.get(key);
+      if (rule && choice) rule.identity = { ...lifecycle.scope, owner: choice.record.incarnation, ...choose(choice.record, ["track", "selection"]) };
+    }
     for (const key of ["SubPackets", "SubCues", "SubDelivery"]) {
       require(key, matchingReading ? reading : witness, terminalDue, "required-embedded-selection");
       const rule = result.rules.get(key);
@@ -673,8 +794,20 @@ function observationAnalysis(entries, selected, lifecycle, marker, enabled) {
       issue("missing-identity", entry, "SubCues", "request");
     }
   }
-  for (const entry of proxySubtitles.filter(current)) {
+  for (const entry of proxySubtitles) {
     const r = entry.record;
+    if (subtitleProof && r.phase === "published") {
+      const candidates = subtitleProof.identities.get(keyOf(r.incarnation, r.material, r.track, r.cueRevision)) ?? [];
+      const publication = candidates.length === 1 ? candidates[0] : null;
+      const valid = exactChoices.current(r) && subtitleProof.accepts(r) && !result.checks.get(r)?.invalid &&
+        publication && publication.record.sequence < r.sequence && publication.record.cueCount === r.cues &&
+        (!choice || choice.record.outcome === "chosen" && choice.record.track === r.track);
+      const complete = valid && !publication.record.truncated && !r.truncated;
+      mark(entry, { state: complete ? "completed" : "unknown", invalid: !complete, noService: true,
+        ...valid ? { evidence: [publication.source] } : {}, ...complete ? {} : { reason: "unresolved-subtitle-publication" } });
+      if (!complete) issue("unresolved-subtitle-publication", entry, "SubDelivery", "material", ["integration"]);
+    }
+    if (!current(entry)) continue;
     if (r.phase === "read" && terminalDue && !proxySubtitles.some(({ record }) => record.incarnation === r.incarnation &&
       record.sequence > r.sequence && sameObservationScope(record, r) && record.request === r.request && record.track === r.track &&
       record.selection === r.selection && ["published", "unchanged", "rejected", "stale"].includes(record.phase))) {
@@ -684,11 +817,20 @@ function observationAnalysis(entries, selected, lifecycle, marker, enabled) {
   for (const entry of subtitles) {
     const r = entry.record;
     if (r.phase === "installed") {
-      // Independent selection aliases and no common cue revision. Zero cue
-      // additions may be a changed/removal install, not an absent operation.
-      issue("unresolved-subtitle-publication", entry, "SubDelivery", "cueRevision", ["integration"]);
+      if (subtitleProof) {
+        const validScope = exactChoices.preceding.has(r) && !result.checks.get(r)?.invalid;
+        const links = validScope ? subtitleProof.installations.get(slot(r.incarnation, r.sequence)) ?? [] : [];
+        const complete = validScope && r.changedCues > 0 && !r.unlinkedCues && !r.truncated && links.length === r.changedCues;
+        mark(entry, { state: complete ? "completed" : "unknown", invalid: !complete, noService: true,
+          evidence: links.map(publication => publication.source), ...complete ? {} : { reason: "unresolved-subtitle-publication" } });
+        if (!complete) issue("unresolved-subtitle-publication", entry, "SubDelivery", "records", ["integration"]);
+      } else {
+        // Independent selection aliases and no common cue revision. Zero cue
+        // additions may be a changed/removal install, not an absent operation.
+        issue("unresolved-subtitle-publication", entry, "SubDelivery", "cueRevision", ["integration"]);
+      }
     }
-    const priorChoice = subtitles.findLast(({ record }) => record.phase === "selection" && record.sequence < r.sequence && sameObservationScope(record, r));
+    const priorChoice = exactChoices ? exactChoices.preceding.get(r) : subtitles.findLast(({ record }) => record.phase === "selection" && record.sequence < r.sequence && sameObservationScope(record, r));
     const request = accepted.get(observationRequestKey(r));
     if (r.phase === "veto" && (!request || !sameObservationScope(request.record, r) || !priorChoice ||
       priorChoice.record.selection !== r.selection || priorChoice.record.track !== r.track)) {
@@ -810,7 +952,7 @@ function operation(item, rule, decisions, facts) {
   if (openingDemand === "detached") state = "cancelled";
   if (openingDemand === "pending" || openingDemand === "conflicted" || noWork) state = "unknown";
   if (openingDemand || noWork) { numbers.work = null; numbers.service = null; numbers.bounds = emptyBounds(); }
-  if (check?.invalid) { numbers.work = null; numbers.service = null; numbers.bounds = emptyBounds(); }
+  if (check?.invalid || check?.noService) { numbers.work = null; numbers.service = null; numbers.bounds = emptyBounds(); }
   for (const reference of [...check?.evidence ?? [], ...span?.evidence ?? []]) addEvidence(reference);
   evidence.sort(locOrder);
   const unavailable = own.findLast(record => record.provenance === "unavailable" ||
@@ -872,12 +1014,13 @@ function frameScopeOperations(queries, terminalDue, diagnostics) {
   return results;
 }
 
-export function projectOperations(entries, selected, lifecycle, facts, focused, { marker = null, producerVersions, audit = false, bindingBudget = null, clockWitnesses = false } = {}) {
+export function projectOperations(entries, selected, lifecycle, facts, focused, { marker = null, producerVersions, audit = false, bindingBudget = null, clockWitnesses = false, subtitleProvenance = false, disputedChoices = [] } = {}) {
   const contractVersion = producerVersions?.contract;
   const inventory = inventoryForContract(contractVersion);
   const budget = audit ? bindingBudget ?? createAuditBindingBudget() : null;
-  const represented = collect(entries, selected, lifecycle, focused, contractVersion, budget, clockWitnesses);
-  const observation = observationAnalysis(entries, selected, lifecycle, marker, readinessObservationsForContract(contractVersion));
+  const represented = collect(entries, selected, lifecycle, focused, contractVersion, budget, clockWitnesses, subtitleProvenance);
+  const observation = observationAnalysis(entries, selected, lifecycle, marker, readinessObservationsForContract(contractVersion),
+    subtitleProvenance, subtitleProvenance ? budget ?? createAuditBindingBudget() : null, disputedChoices);
   const decisions = buildDecisions(entries, selected, lifecycle, marker, focused, { clockWitnesses });
   decisions.observationAnalysis = observation;
   decisions.clockWitnesses = clockWitnesses;
@@ -969,8 +1112,8 @@ export function projectOperations(entries, selected, lifecycle, facts, focused, 
   return { operations, diagnostics };
 }
 
-export function unmappedProducers(entries, producerVersions, { clockWitnesses = false } = {}) {
-  return entries.filter(({ record }) => !(clockWitnesses && record.event === "clock-witness") && recordRows(record, producerVersions?.contract) === null).map(({ record, source }) => diagnostic("unmapped-producer", {
+export function unmappedProducers(entries, producerVersions, { clockWitnesses = false, subtitleProvenance = false } = {}) {
+  return entries.filter(({ record }) => !(clockWitnesses && record.event === "clock-witness") && recordRows(record, producerVersions?.contract, undefined, subtitleProvenance) === null).map(({ record, source }) => diagnostic("unmapped-producer", {
     row: record.row ?? null, identity: { owner: record.incarnation, ...choose(record, ["job", "op", "resource"]) },
     source, field: record.event === "job" ? "process" : "event", affects: ["logging", "integration"] }));
 }

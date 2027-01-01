@@ -142,7 +142,10 @@ const SUBTITLE_PROVENANCE_CONTRACTS = new Set(["0.20.0"]);
 const NATIVE_CHECKPOINT_CONTRACTS = new Set(["0.21.0"]);
 // Independently verified immutable release: contract-v0.22.0 (d82b55cd).
 const FORECAST_PREDICTION_CONTRACTS = new Set(["0.22.0"]);
-const forecastAdapters = new Set(["native-forecast"]);
+// Exact versioned source: contract 0.23.0 (7ee48922); publication is a separate release gate.
+const PLAYLIST_RETENTION_CONTRACTS = new Set(["0.23.0"]);
+const playlistAdapters = new Set(["native-playlist-retention"]);
+const forecastAdapters = new Set(["native-forecast", ...playlistAdapters]);
 const nativeCheckpointAdapters = new Set(["native-checkpoints", ...forecastAdapters]);
 const subtitleAdapters = new Set(["subtitle-provenance", ...nativeCheckpointAdapters]);
 const clockAdapters = new Set(["clock-witnesses", ...subtitleAdapters]);
@@ -152,8 +155,10 @@ export const readinessObservationsForContract = value => readinessAdapters.has(c
 export const subtitleProvenanceForContract = value => subtitleAdapters.has(contractAdapter(value));
 export const nativeCheckpointsForContract = value => nativeCheckpointAdapters.has(contractAdapter(value));
 export const forecastPredictionsForContract = value => forecastAdapters.has(contractAdapter(value));
+export const playlistRetentionForContract = value => playlistAdapters.has(contractAdapter(value));
 
 export function contractAdapter(value) {
+  if (PLAYLIST_RETENTION_CONTRACTS.has(value)) return "native-playlist-retention";
   if (FORECAST_PREDICTION_CONTRACTS.has(value)) return "native-forecast";
   if (NATIVE_CHECKPOINT_CONTRACTS.has(value)) return "native-checkpoints";
   if (SUBTITLE_PROVENANCE_CONTRACTS.has(value)) return "subtitle-provenance";
@@ -336,8 +341,7 @@ function validateTyped(record, source, adapter) {
   { source: safeSource, field: "event" });
   ensure(nativeCheckpointAdapters.has(adapter) || record.event !== "capture-checkpoint", { source: safeSource, field: "event" });
   ensure(forecastAdapters.has(adapter) || !FORECAST_PREDICTION_EVENTS.includes(record.event), { source: safeSource, field: "event" });
-  // The additive playlist-retention dictionary is not enabled for any published capture adapter.
-  ensure(!(record.event === "delivery-edge" && record.row === "B6.a.p" && record.kind === "playlist-retained"), { source: safeSource, field: "event" });
+  ensure(playlistAdapters.has(adapter) || !(record.event === "delivery-edge" && record.row === "B6.a.p" && record.kind === "playlist-retained"), { source: safeSource, field: "event" });
   ensure(OWNERS[source.role].has(producer), { source, field: "producer" });
   const bytes = Buffer.byteLength(JSON.stringify(record));
   if (bytes > MAX_ACTUAL_TRACE_BYTES) throw new InputError("limit-exceeded", { source: safeSource });

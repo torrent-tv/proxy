@@ -1,0 +1,1190 @@
+{
+  "scenarioTemplate": {
+    "version": 1,
+    "captures": {
+      "browser": {
+        "format": "typed-v2",
+        "mode": "stream",
+        "owners": [
+          {
+            "incarnation": "page-replay"
+          }
+        ]
+      },
+      "proxy": {
+        "format": "typed-v2",
+        "mode": "checkpoint-window",
+        "owners": [
+          {
+            "incarnation": "proxy-observer",
+            "producer": "proxy",
+            "capture": "6d55e226-f34b-4dd7-b2a7-f6287ffeebff",
+            "page": "page-replay",
+            "fromSequence": 31,
+            "throughSequence": 39,
+            "start": {
+              "role": "browser",
+              "line": 4,
+              "owner": "page-replay",
+              "sequence": 4
+            },
+            "end": {
+              "role": "browser",
+              "line": 29,
+              "owner": "page-replay",
+              "sequence": 29
+            }
+          },
+          {
+            "incarnation": "playlist-worker-owner",
+            "producer": "worker",
+            "capture": "6d55e226-f34b-4dd7-b2a7-f6287ffeebff",
+            "page": "page-replay",
+            "fromSequence": 17,
+            "throughSequence": 19,
+            "start": {
+              "role": "browser",
+              "line": 4,
+              "owner": "page-replay",
+              "sequence": 4
+            },
+            "end": {
+              "role": "browser",
+              "line": 29,
+              "owner": "page-replay",
+              "sequence": 29
+            }
+          }
+        ]
+      }
+    },
+    "actions": [
+      {
+        "page": "page-replay",
+        "action": "open",
+        "kind": "open",
+        "setup": {
+          "route": "hls",
+          "subtitles": "off"
+        }
+      }
+    ]
+  },
+  "scope": {
+    "page": "page-replay",
+    "action": "open",
+    "revision": 2,
+    "consumer": "viewer-a",
+    "seekId": "new-revision-seek",
+    "generation": 1
+  },
+  "originAt": 1,
+  "oldCut": {
+    "role": "browser",
+    "line": 16,
+    "owner": "page-replay",
+    "sequence": 16
+  },
+  "retained": {
+    "role": "browser",
+    "line": 22,
+    "owner": "page-replay",
+    "sequence": 22
+  },
+  "replacement": {
+    "role": "browser",
+    "line": 25,
+    "owner": "page-replay",
+    "sequence": 25
+  },
+  "sample": {
+    "role": "browser",
+    "line": 21,
+    "owner": "page-replay",
+    "sequence": 21
+  },
+  "start": {
+    "role": "browser",
+    "line": 4,
+    "owner": "page-replay",
+    "sequence": 4
+  },
+  "filtered": {
+    "owner": "proxy-observer",
+    "sequence": 32
+  },
+  "referenceProof": [
+    {
+      "owner": "page-replay",
+      "sequence": 22,
+      "scope": {
+        "action": "open",
+        "consumer": "viewer-a",
+        "generation": 1,
+        "page": "page-replay",
+        "revision": 2,
+        "seekId": "new-revision-seek"
+      },
+      "state": "held",
+      "reason": "retained-page",
+      "evidence": [
+        {
+          "owner": "page-replay",
+          "sequence": 4
+        },
+        {
+          "owner": "page-replay",
+          "sequence": 7
+        },
+        {
+          "owner": "page-replay",
+          "sequence": 8
+        },
+        {
+          "owner": "page-replay",
+          "sequence": 9
+        },
+        {
+          "owner": "page-replay",
+          "sequence": 10
+        },
+        {
+          "owner": "page-replay",
+          "sequence": 11
+        },
+        {
+          "owner": "page-replay",
+          "sequence": 12
+        },
+        {
+          "owner": "page-replay",
+          "sequence": 13
+        },
+        {
+          "owner": "page-replay",
+          "sequence": 14
+        },
+        {
+          "owner": "page-replay",
+          "sequence": 15
+        },
+        {
+          "owner": "page-replay",
+          "sequence": 16
+        },
+        {
+          "owner": "page-replay",
+          "sequence": 21
+        },
+        {
+          "owner": "page-replay",
+          "sequence": 22
+        },
+        {
+          "owner": "playlist-worker-owner",
+          "sequence": 17
+        },
+        {
+          "owner": "playlist-worker-owner",
+          "sequence": 18
+        },
+        {
+          "owner": "proxy-observer",
+          "sequence": 31
+        },
+        {
+          "owner": "proxy-observer",
+          "sequence": 33
+        },
+        {
+          "owner": "proxy-observer",
+          "sequence": 36
+        },
+        {
+          "owner": "proxy-observer",
+          "sequence": 38
+        }
+      ]
+    }
+  ],
+  "browser": [
+    {
+      "version": 2,
+      "producer": "browser",
+      "incarnation": "page-replay",
+      "sequence": 1,
+      "at": 1,
+      "event": "stream",
+      "phase": "begin"
+    },
+    {
+      "version": 2,
+      "producer": "browser",
+      "incarnation": "page-replay",
+      "sequence": 2,
+      "at": 1,
+      "event": "input",
+      "page": "page-replay",
+      "input": "user-gesture",
+      "kind": "open",
+      "phase": "begin",
+      "originAt": 1
+    },
+    {
+      "version": 2,
+      "producer": "browser",
+      "incarnation": "page-replay",
+      "sequence": 3,
+      "at": 1,
+      "event": "action",
+      "page": "page-replay",
+      "action": "open",
+      "revision": 1,
+      "phase": "begin",
+      "originAt": 1
+    },
+    {
+      "version": 2,
+      "producer": "browser",
+      "incarnation": "page-replay",
+      "sequence": 4,
+      "at": 1,
+      "event": "capture-checkpoint",
+      "capture": "6d55e226-f34b-4dd7-b2a7-f6287ffeebff",
+      "checkpoint": "50325dd2-fc14-4a63-84e8-66f391b42774",
+      "page": "page-replay",
+      "phase": "start",
+      "worker": {
+        "owner": "playlist-worker-owner",
+        "sequence": 17,
+        "epoch": "1798811243.5"
+      },
+      "proxy": {
+        "owner": "proxy-observer",
+        "sequence": 31,
+        "epoch": "1798811230.25"
+      }
+    },
+    {
+      "version": 2,
+      "producer": "browser",
+      "incarnation": "page-replay",
+      "sequence": 5,
+      "at": 1,
+      "event": "identity",
+      "page": "page-replay",
+      "action": "open",
+      "revision": 1,
+      "input": "user-gesture"
+    },
+    {
+      "version": 2,
+      "producer": "browser",
+      "incarnation": "page-replay",
+      "sequence": 6,
+      "at": 2,
+      "event": "delivery-edge",
+      "scope": {
+        "page": "page-replay",
+        "action": "open",
+        "revision": 1,
+        "consumer": "viewer-a",
+        "seekId": "seek-a",
+        "generation": 0
+      },
+      "row": "AudioList",
+      "op": "old-audio-inventory",
+      "kind": "inventory",
+      "phase": "end",
+      "player": "playlist-player",
+      "selection": "sound-selection",
+      "audioState": "separate",
+      "trackCount": 1,
+      "outcome": "success"
+    },
+    {
+      "version": 2,
+      "producer": "browser",
+      "incarnation": "page-replay",
+      "sequence": 7,
+      "at": 3,
+      "event": "delivery-edge",
+      "scope": {
+        "page": "page-replay",
+        "action": "open",
+        "revision": 1,
+        "consumer": "viewer-a",
+        "seekId": "seek-a",
+        "generation": 0
+      },
+      "row": "Drain",
+      "op": "old-audio-transport",
+      "kind": "request-dispatch",
+      "phase": "dispatch",
+      "request": "old-audio-request",
+      "wire": "old-audio-wire",
+      "association": "browser-association",
+      "lane": "browser-media",
+      "traffic": "playlist",
+      "direction": "up",
+      "player": "playlist-player",
+      "selection": "sound-selection",
+      "item": "accepted-audio-playlist",
+      "stream": "alt-audio",
+      "attempt": 0
+    },
+    {
+      "version": 2,
+      "producer": "browser",
+      "incarnation": "page-replay",
+      "sequence": 8,
+      "at": 3,
+      "event": "delivery-edge",
+      "scope": {
+        "page": "page-replay",
+        "action": "open",
+        "revision": 1,
+        "consumer": "viewer-a",
+        "seekId": "seek-a",
+        "generation": 0
+      },
+      "row": "B6.a.p",
+      "op": "load-old-audio-transport",
+      "kind": "audio-playlist",
+      "phase": "begin",
+      "request": "old-audio-request",
+      "wire": "old-audio-wire",
+      "association": "browser-association",
+      "lane": "browser-media",
+      "traffic": "playlist",
+      "direction": "down",
+      "player": "playlist-player",
+      "selection": "sound-selection",
+      "item": "accepted-audio-playlist",
+      "stream": "alt-audio",
+      "attempt": 0
+    },
+    {
+      "version": 2,
+      "producer": "browser",
+      "incarnation": "page-replay",
+      "sequence": 9,
+      "at": 5,
+      "event": "delivery-edge",
+      "scope": {
+        "page": "page-replay",
+        "action": "open",
+        "revision": 1,
+        "consumer": "viewer-a",
+        "seekId": "seek-a",
+        "generation": 0
+      },
+      "row": "Drain",
+      "op": "old-audio-transport",
+      "kind": "response-receive",
+      "phase": "receive",
+      "request": "old-audio-request",
+      "wire": "old-audio-wire",
+      "association": "browser-association",
+      "lane": "browser-media",
+      "traffic": "playlist",
+      "direction": "down",
+      "player": "playlist-player",
+      "selection": "sound-selection",
+      "item": "accepted-audio-playlist",
+      "stream": "alt-audio",
+      "attempt": 0,
+      "frameKind": "header",
+      "status": 200,
+      "sizeBytes": 31
+    },
+    {
+      "version": 2,
+      "producer": "browser",
+      "incarnation": "page-replay",
+      "sequence": 10,
+      "at": 5,
+      "event": "delivery-edge",
+      "scope": {
+        "page": "page-replay",
+        "action": "open",
+        "revision": 1,
+        "consumer": "viewer-a",
+        "seekId": "seek-a",
+        "generation": 0
+      },
+      "row": "Drain",
+      "op": "old-audio-transport",
+      "kind": "done-marker",
+      "phase": "receive",
+      "request": "old-audio-request",
+      "wire": "old-audio-wire",
+      "association": "browser-association",
+      "lane": "browser-media",
+      "traffic": "playlist",
+      "direction": "down",
+      "player": "playlist-player",
+      "selection": "sound-selection",
+      "item": "accepted-audio-playlist",
+      "stream": "alt-audio",
+      "attempt": 0,
+      "predecessor": {
+        "owner": "proxy-observer",
+        "sequence": 36,
+        "op": "intake-old-audio-transport",
+        "phase": "dispatch"
+      },
+      "startedAt": 3,
+      "endedAt": 5
+    },
+    {
+      "version": 2,
+      "producer": "browser",
+      "incarnation": "page-replay",
+      "sequence": 11,
+      "at": 5,
+      "event": "delivery-counter",
+      "scope": {
+        "page": "page-replay",
+        "action": "open",
+        "revision": 1,
+        "consumer": "viewer-a",
+        "seekId": "seek-a",
+        "generation": 0
+      },
+      "request": "old-audio-request",
+      "wire": "old-audio-wire",
+      "association": "browser-association",
+      "lane": "browser-media",
+      "traffic": "playlist",
+      "direction": "down",
+      "op": "old-audio-transport",
+      "layer": "body-received",
+      "counter": "received-old-audio-transport",
+      "mark": "last",
+      "bytes": 17,
+      "totalBytes": 17
+    },
+    {
+      "version": 2,
+      "producer": "browser",
+      "incarnation": "page-replay",
+      "sequence": 12,
+      "at": 5,
+      "event": "delivery-edge",
+      "scope": {
+        "page": "page-replay",
+        "action": "open",
+        "revision": 1,
+        "consumer": "viewer-a",
+        "seekId": "seek-a",
+        "generation": 0
+      },
+      "row": "B6.a.p",
+      "op": "load-old-audio-transport",
+      "kind": "body-validated",
+      "phase": "end",
+      "request": "old-audio-request",
+      "wire": "old-audio-wire",
+      "association": "browser-association",
+      "lane": "browser-media",
+      "traffic": "playlist",
+      "direction": "down",
+      "player": "playlist-player",
+      "selection": "sound-selection",
+      "item": "accepted-audio-playlist",
+      "stream": "alt-audio",
+      "attempt": 0,
+      "sizeBytes": 17,
+      "outcome": "success"
+    },
+    {
+      "version": 2,
+      "producer": "browser",
+      "incarnation": "page-replay",
+      "sequence": 13,
+      "at": 5,
+      "event": "delivery-edge",
+      "scope": {
+        "page": "page-replay",
+        "action": "open",
+        "revision": 1,
+        "consumer": "viewer-a",
+        "seekId": "seek-a",
+        "generation": 0
+      },
+      "row": "Drain",
+      "op": "old-audio-transport",
+      "kind": "transfer-accepted",
+      "phase": "end",
+      "request": "old-audio-request",
+      "wire": "old-audio-wire",
+      "association": "browser-association",
+      "lane": "browser-media",
+      "traffic": "playlist",
+      "direction": "down",
+      "player": "playlist-player",
+      "selection": "sound-selection",
+      "item": "accepted-audio-playlist",
+      "stream": "alt-audio",
+      "attempt": 0,
+      "sizeBytes": 17,
+      "outcome": "success"
+    },
+    {
+      "version": 2,
+      "producer": "browser",
+      "incarnation": "page-replay",
+      "sequence": 14,
+      "at": 5,
+      "event": "delivery-counter",
+      "scope": {
+        "page": "page-replay",
+        "action": "open",
+        "revision": 1,
+        "consumer": "viewer-a",
+        "seekId": "seek-a",
+        "generation": 0
+      },
+      "request": "old-audio-request",
+      "wire": "old-audio-wire",
+      "association": "browser-association",
+      "lane": "browser-media",
+      "traffic": "playlist",
+      "direction": "down",
+      "op": "old-audio-transport",
+      "layer": "body-accepted",
+      "counter": "accepted-old-audio-transport",
+      "mark": "terminal",
+      "bytes": 17,
+      "totalBytes": 17
+    },
+    {
+      "version": 2,
+      "producer": "browser",
+      "incarnation": "page-replay",
+      "sequence": 15,
+      "at": 5.2,
+      "event": "delivery-edge",
+      "scope": {
+        "page": "page-replay",
+        "action": "open",
+        "revision": 1,
+        "consumer": "viewer-a",
+        "seekId": "seek-a",
+        "generation": 0
+      },
+      "row": "B6.a.p",
+      "op": "load-old-audio-transport",
+      "kind": "parse-playlist",
+      "phase": "end",
+      "player": "playlist-player",
+      "selection": "sound-selection",
+      "item": "accepted-audio-playlist",
+      "stream": "alt-audio",
+      "attempt": 0,
+      "request": "old-audio-request",
+      "wire": "old-audio-wire",
+      "association": "browser-association",
+      "lane": "browser-media",
+      "traffic": "playlist",
+      "direction": "down",
+      "predecessor": {
+        "owner": "page-replay",
+        "sequence": 12,
+        "op": "load-old-audio-transport",
+        "phase": "end"
+      },
+      "outcome": "success"
+    },
+    {
+      "version": 2,
+      "producer": "browser",
+      "incarnation": "page-replay",
+      "sequence": 16,
+      "at": 5.3,
+      "event": "delivery-cut",
+      "scope": {
+        "page": "page-replay",
+        "action": "open",
+        "revision": 1,
+        "consumer": "viewer-a",
+        "seekId": "seek-a",
+        "generation": 0
+      },
+      "cut": "old-native-playlist",
+      "kind": "body-accepted",
+      "originAt": 1,
+      "op": "old-audio-transport",
+      "player": "playlist-player",
+      "selection": "sound-selection",
+      "item": "accepted-audio-playlist"
+    },
+    {
+      "version": 2,
+      "producer": "browser",
+      "incarnation": "page-replay",
+      "sequence": 17,
+      "at": 6,
+      "event": "action",
+      "page": "page-replay",
+      "action": "open",
+      "revision": 2,
+      "originAt": 1,
+      "kind": "retry",
+      "phase": "revise"
+    },
+    {
+      "version": 2,
+      "producer": "browser",
+      "incarnation": "page-replay",
+      "sequence": 18,
+      "at": 6.1,
+      "event": "delivery-edge",
+      "scope": {
+        "page": "page-replay",
+        "action": "open",
+        "revision": 2,
+        "consumer": "viewer-a",
+        "seekId": "new-revision-seek",
+        "generation": 1
+      },
+      "row": "AudioList",
+      "op": "current-audio-inventory",
+      "kind": "inventory",
+      "phase": "end",
+      "player": "playlist-player",
+      "selection": "sound-selection",
+      "audioState": "separate",
+      "trackCount": 1,
+      "outcome": "success"
+    },
+    {
+      "version": 2,
+      "producer": "browser",
+      "incarnation": "page-replay",
+      "sequence": 19,
+      "at": 6.2,
+      "event": "identity",
+      "page": "page-replay",
+      "action": "open",
+      "revision": 2,
+      "consumer": "viewer-a",
+      "seekId": "new-revision-seek",
+      "request": "current-diagnostic-request"
+    },
+    {
+      "version": 2,
+      "producer": "browser",
+      "incarnation": "page-replay",
+      "sequence": 20,
+      "at": 6.3,
+      "event": "delivery-edge",
+      "scope": {
+        "page": "page-replay",
+        "action": "open",
+        "revision": 2,
+        "consumer": "viewer-a",
+        "seekId": "new-revision-seek",
+        "generation": 1
+      },
+      "kind": "request-dispatch",
+      "op": "current-diagnostic-dispatch",
+      "row": "Drain",
+      "phase": "dispatch",
+      "association": "browser-association",
+      "lane": "browser-media",
+      "request": "current-diagnostic-request",
+      "wire": "current-diagnostic-wire",
+      "traffic": "control",
+      "direction": "up"
+    },
+    {
+      "version": 2,
+      "producer": "browser",
+      "incarnation": "page-replay",
+      "sequence": 21,
+      "at": 6.8,
+      "event": "capture-checkpoint",
+      "capture": "6d55e226-f34b-4dd7-b2a7-f6287ffeebff",
+      "checkpoint": "60325dd2-fc14-4a63-84e8-66f391b42774",
+      "page": "page-replay",
+      "phase": "sample",
+      "scope": {
+        "action": "open",
+        "revision": 2,
+        "consumer": "viewer-a",
+        "seekId": "new-revision-seek",
+        "generation": 1,
+        "request": "current-diagnostic-request"
+      },
+      "worker": {
+        "owner": "playlist-worker-owner",
+        "sequence": 18,
+        "epoch": "1798811243.5"
+      },
+      "proxy": {
+        "owner": "proxy-observer",
+        "sequence": 38,
+        "epoch": "1798811230.25"
+      }
+    },
+    {
+      "version": 2,
+      "producer": "browser",
+      "incarnation": "page-replay",
+      "sequence": 22,
+      "at": 7,
+      "event": "delivery-edge",
+      "scope": {
+        "page": "page-replay",
+        "action": "open",
+        "revision": 2,
+        "consumer": "viewer-a",
+        "seekId": "new-revision-seek",
+        "generation": 1
+      },
+      "row": "B6.a.p",
+      "op": "current-playlist-retention",
+      "kind": "playlist-retained",
+      "phase": "end",
+      "player": "playlist-player",
+      "selection": "sound-selection",
+      "item": "accepted-audio-playlist",
+      "stream": "alt-audio",
+      "predecessor": {
+        "owner": "page-replay",
+        "sequence": 15,
+        "op": "load-old-audio-transport",
+        "phase": "end"
+      },
+      "outcome": "success",
+      "reason": "retained-page"
+    },
+    {
+      "version": 2,
+      "producer": "browser",
+      "incarnation": "page-replay",
+      "sequence": 23,
+      "at": 7.1,
+      "event": "delivery-edge",
+      "scope": {
+        "page": "page-replay",
+        "action": "open",
+        "revision": 2,
+        "consumer": "viewer-a",
+        "seekId": "new-revision-seek",
+        "generation": 1
+      },
+      "row": "B4.alloc",
+      "op": "after-playlist-observation",
+      "kind": "position",
+      "phase": "end",
+      "value": 1,
+      "outcome": "success"
+    },
+    {
+      "version": 2,
+      "producer": "browser",
+      "incarnation": "page-replay",
+      "sequence": 24,
+      "at": 7.2,
+      "event": "delivery-cut",
+      "scope": {
+        "page": "page-replay",
+        "action": "open",
+        "revision": 2,
+        "consumer": "viewer-a",
+        "seekId": "new-revision-seek",
+        "generation": 1
+      },
+      "cut": "after-playlist-retention",
+      "kind": "allocation-ready",
+      "originAt": 1,
+      "op": "after-playlist-observation"
+    },
+    {
+      "version": 2,
+      "producer": "browser",
+      "incarnation": "page-replay",
+      "sequence": 25,
+      "at": 8,
+      "event": "delivery-edge",
+      "scope": {
+        "page": "page-replay",
+        "action": "open",
+        "revision": 2,
+        "consumer": "viewer-a",
+        "seekId": "new-revision-seek",
+        "generation": 1
+      },
+      "row": "AudioChange",
+      "op": "actual-audio-replacement",
+      "kind": "soundtrack",
+      "phase": "end",
+      "player": "playlist-player",
+      "selection": "replacement-selection",
+      "stream": "alt-audio",
+      "outcome": "success"
+    },
+    {
+      "version": 2,
+      "producer": "browser",
+      "incarnation": "page-replay",
+      "sequence": 26,
+      "at": 8.1,
+      "event": "delivery-edge",
+      "scope": {
+        "page": "page-replay",
+        "action": "open",
+        "revision": 2,
+        "consumer": "viewer-a",
+        "seekId": "new-revision-seek",
+        "generation": 1
+      },
+      "row": "B4.alloc",
+      "op": "after-actual-replacement",
+      "kind": "position",
+      "phase": "end",
+      "value": 2,
+      "outcome": "success"
+    },
+    {
+      "version": 2,
+      "producer": "browser",
+      "incarnation": "page-replay",
+      "sequence": 27,
+      "at": 8.2,
+      "event": "delivery-cut",
+      "scope": {
+        "page": "page-replay",
+        "action": "open",
+        "revision": 2,
+        "consumer": "viewer-a",
+        "seekId": "new-revision-seek",
+        "generation": 1
+      },
+      "cut": "after-playlist-replacement",
+      "kind": "allocation-ready",
+      "originAt": 1,
+      "op": "after-actual-replacement"
+    },
+    {
+      "version": 2,
+      "producer": "browser",
+      "incarnation": "page-replay",
+      "sequence": 28,
+      "at": 9,
+      "event": "action",
+      "page": "page-replay",
+      "action": "open",
+      "revision": 2,
+      "phase": "end",
+      "originAt": 1,
+      "endedAt": 9,
+      "outcome": "cancelled"
+    },
+    {
+      "version": 2,
+      "producer": "browser",
+      "incarnation": "page-replay",
+      "sequence": 29,
+      "at": 10,
+      "event": "capture-checkpoint",
+      "capture": "6d55e226-f34b-4dd7-b2a7-f6287ffeebff",
+      "checkpoint": "70325dd2-fc14-4a63-84e8-66f391b42774",
+      "page": "page-replay",
+      "phase": "end",
+      "worker": {
+        "owner": "playlist-worker-owner",
+        "sequence": 19,
+        "epoch": "1798811243.5"
+      },
+      "proxy": {
+        "owner": "proxy-observer",
+        "sequence": 39,
+        "epoch": "1798811230.25"
+      }
+    },
+    {
+      "version": 2,
+      "producer": "browser",
+      "incarnation": "page-replay",
+      "sequence": 30,
+      "at": 10,
+      "event": "stream",
+      "phase": "end",
+      "highWater": 30
+    }
+  ],
+  "proxy": [
+    {
+      "version": 2,
+      "producer": "proxy",
+      "incarnation": "proxy-observer",
+      "sequence": 31,
+      "at": 90000,
+      "event": "capture-checkpoint",
+      "capture": "6d55e226-f34b-4dd7-b2a7-f6287ffeebff",
+      "checkpoint": "50325dd2-fc14-4a63-84e8-66f391b42774",
+      "page": "page-replay",
+      "phase": "start",
+      "epoch": "1798811230.25",
+      "highWater": 31,
+      "worker": {
+        "owner": "playlist-worker-owner",
+        "sequence": 17,
+        "epoch": "1798811243.5"
+      }
+    },
+    {
+      "version": 2,
+      "producer": "proxy",
+      "incarnation": "proxy-observer",
+      "sequence": 32,
+      "at": 90000,
+      "event": "readiness-observation",
+      "page": "page-replay",
+      "action": "open",
+      "revision": 1,
+      "consumer": "viewer-a",
+      "seekId": "seek-a",
+      "request": "unreceived-control-request",
+      "phase": "computed",
+      "result": "not-received",
+      "serviceStart": 90000,
+      "serviceEnd": 90000,
+      "ready": true
+    },
+    {
+      "version": 2,
+      "producer": "proxy",
+      "incarnation": "proxy-observer",
+      "sequence": 33,
+      "at": 90000,
+      "event": "delivery-edge",
+      "scope": {
+        "page": "page-replay",
+        "action": "open",
+        "revision": 1,
+        "consumer": "viewer-a",
+        "seekId": "seek-a",
+        "generation": 0
+      },
+      "row": "Drain",
+      "op": "intake-old-audio-transport",
+      "kind": "request-intake",
+      "phase": "receive",
+      "request": "old-audio-request",
+      "wire": "old-audio-wire",
+      "association": "proxy-association",
+      "lane": "proxy-media",
+      "traffic": "playlist",
+      "direction": "up"
+    },
+    {
+      "version": 2,
+      "producer": "proxy",
+      "incarnation": "proxy-observer",
+      "sequence": 34,
+      "at": 90002,
+      "event": "delivery-counter",
+      "scope": {
+        "page": "page-replay",
+        "action": "open",
+        "revision": 1,
+        "consumer": "viewer-a",
+        "seekId": "seek-a",
+        "generation": 0
+      },
+      "request": "old-audio-request",
+      "wire": "old-audio-wire",
+      "association": "proxy-association",
+      "lane": "proxy-media",
+      "traffic": "playlist",
+      "direction": "down",
+      "op": "intake-old-audio-transport",
+      "layer": "body-read",
+      "counter": "read-old-audio-transport",
+      "mark": "first",
+      "bytes": 0,
+      "totalBytes": 17
+    },
+    {
+      "version": 2,
+      "producer": "proxy",
+      "incarnation": "proxy-observer",
+      "sequence": 35,
+      "at": 90003,
+      "event": "delivery-counter",
+      "scope": {
+        "page": "page-replay",
+        "action": "open",
+        "revision": 1,
+        "consumer": "viewer-a",
+        "seekId": "seek-a",
+        "generation": 0
+      },
+      "request": "old-audio-request",
+      "wire": "old-audio-wire",
+      "association": "proxy-association",
+      "lane": "proxy-media",
+      "traffic": "playlist",
+      "direction": "down",
+      "op": "intake-old-audio-transport",
+      "layer": "body-read",
+      "counter": "read-old-audio-transport",
+      "mark": "last",
+      "bytes": 17,
+      "totalBytes": 17
+    },
+    {
+      "version": 2,
+      "producer": "proxy",
+      "incarnation": "proxy-observer",
+      "sequence": 36,
+      "at": 90004,
+      "event": "delivery-edge",
+      "scope": {
+        "page": "page-replay",
+        "action": "open",
+        "revision": 1,
+        "consumer": "viewer-a",
+        "seekId": "seek-a",
+        "generation": 0
+      },
+      "row": "Drain",
+      "op": "intake-old-audio-transport",
+      "kind": "done-marker",
+      "phase": "dispatch",
+      "request": "old-audio-request",
+      "wire": "old-audio-wire",
+      "association": "proxy-association",
+      "lane": "proxy-media",
+      "traffic": "playlist",
+      "direction": "down"
+    },
+    {
+      "version": 2,
+      "producer": "proxy",
+      "incarnation": "proxy-observer",
+      "sequence": 37,
+      "at": 90005,
+      "event": "delivery-edge",
+      "scope": {
+        "page": "page-replay",
+        "action": "open",
+        "revision": 2,
+        "consumer": "viewer-a",
+        "seekId": "new-revision-seek",
+        "generation": 1
+      },
+      "row": "Drain",
+      "op": "current-diagnostic-intake",
+      "kind": "request-intake",
+      "phase": "receive",
+      "association": "proxy-association",
+      "lane": "proxy-media",
+      "request": "current-diagnostic-request",
+      "wire": "current-diagnostic-wire",
+      "traffic": "control",
+      "direction": "up"
+    },
+    {
+      "version": 2,
+      "producer": "proxy",
+      "incarnation": "proxy-observer",
+      "sequence": 38,
+      "at": 90006,
+      "event": "capture-checkpoint",
+      "capture": "6d55e226-f34b-4dd7-b2a7-f6287ffeebff",
+      "checkpoint": "60325dd2-fc14-4a63-84e8-66f391b42774",
+      "page": "page-replay",
+      "phase": "sample",
+      "scope": {
+        "action": "open",
+        "revision": 2,
+        "consumer": "viewer-a",
+        "seekId": "new-revision-seek",
+        "generation": 1,
+        "request": "current-diagnostic-request"
+      },
+      "epoch": "1798811230.25",
+      "highWater": 38,
+      "worker": {
+        "owner": "playlist-worker-owner",
+        "sequence": 18,
+        "epoch": "1798811243.5"
+      }
+    },
+    {
+      "version": 2,
+      "producer": "worker",
+      "incarnation": "playlist-worker-owner",
+      "sequence": 17,
+      "at": 80000,
+      "event": "capture-checkpoint",
+      "capture": "6d55e226-f34b-4dd7-b2a7-f6287ffeebff",
+      "checkpoint": "50325dd2-fc14-4a63-84e8-66f391b42774",
+      "page": "page-replay",
+      "phase": "start",
+      "epoch": "1798811243.5",
+      "highWater": 17
+    },
+    {
+      "version": 2,
+      "producer": "worker",
+      "incarnation": "playlist-worker-owner",
+      "sequence": 18,
+      "at": 80001,
+      "event": "capture-checkpoint",
+      "capture": "6d55e226-f34b-4dd7-b2a7-f6287ffeebff",
+      "checkpoint": "60325dd2-fc14-4a63-84e8-66f391b42774",
+      "page": "page-replay",
+      "phase": "sample",
+      "scope": {
+        "action": "open",
+        "revision": 2,
+        "consumer": "viewer-a",
+        "seekId": "new-revision-seek",
+        "generation": 1,
+        "request": "current-diagnostic-request"
+      },
+      "epoch": "1798811243.5",
+      "highWater": 18
+    },
+    {
+      "version": 2,
+      "producer": "proxy",
+      "incarnation": "proxy-observer",
+      "sequence": 39,
+      "at": 90016,
+      "event": "capture-checkpoint",
+      "capture": "6d55e226-f34b-4dd7-b2a7-f6287ffeebff",
+      "checkpoint": "70325dd2-fc14-4a63-84e8-66f391b42774",
+      "page": "page-replay",
+      "phase": "end",
+      "epoch": "1798811230.25",
+      "highWater": 39,
+      "worker": {
+        "owner": "playlist-worker-owner",
+        "sequence": 19,
+        "epoch": "1798811243.5"
+      }
+    },
+    {
+      "version": 2,
+      "producer": "worker",
+      "incarnation": "playlist-worker-owner",
+      "sequence": 19,
+      "at": 80011,
+      "event": "capture-checkpoint",
+      "capture": "6d55e226-f34b-4dd7-b2a7-f6287ffeebff",
+      "checkpoint": "70325dd2-fc14-4a63-84e8-66f391b42774",
+      "page": "page-replay",
+      "phase": "end",
+      "epoch": "1798811243.5",
+      "highWater": 19
+    }
+  ]
+}

@@ -7,7 +7,7 @@
  */
 import { FORECAST_PREDICTION_EVENTS, OPENING_ROW_IDS, ownsOpeningRow } from "../../contract/actual-trace.js";
 import { DELIVERY_ROW_IDS } from "../../contract/delivery-trace.js";
-import { contractAdapter, clockWitnessesForContract, readinessObservationsForContract, subtitleProvenanceForContract, nativeCheckpointsForContract, forecastPredictionsForContract, OBSERVATION_EVENTS } from "./intake.js";
+import { contractAdapter, clockWitnessesForContract, readinessObservationsForContract, subtitleProvenanceForContract, nativeCheckpointsForContract, forecastPredictionsForContract, playlistRetentionForContract, OBSERVATION_EVENTS } from "./intake.js";
 
 const audit = [
   ["A0", "E", 596, 282, "Accept viewer action; set `t0`. Input or chosen file → t0 on browser clock. Single file keeps original mark, playlist choice restarts it. Seek starts at intent. Action event, no price.", "+..D"],
@@ -241,6 +241,8 @@ const deliveryKinds = new Map([
   ["Drain", "request-dispatch request-intake response-ready producer-wait reader-wait native-send native-ambiguous backpressure low-water response-receive done-marker transfer-accepted transfer-cancelled"],
   ["AudioClock", "missing-picture-clock clock-available clock-consumed clock-retained"]
 ].flatMap(([group, kinds]) => group.split(" ").map(key => [key, kinds.split(" ")])));
+const deliveryKindsFor = (key, version) => key === "B6.a.p" && playlistRetentionForContract(version) ?
+  [...deliveryKinds.get(key), "playlist-retained"] : deliveryKinds.get(key);
 const deliveryOwners = key => sharedDelivery.has(key) ? ["browser", "proxy"] : proxyDelivery.has(key) ? ["proxy"] : ["browser"];
 const deliverySelector = key => ({ event: ["delivery-edge"], row: key, kind: deliveryKinds.get(key),
   owner: deliveryOwners(key), identity: ["incarnation", "op"] });
@@ -422,6 +424,9 @@ export const rowsByKey = new Map(rows.map(row => [row.key, row]));
 export function inventoryForContract(contractVersion) {
   if (readinessObservationsForContract(contractVersion)) {
     return { ...inventory, rows: inventory.rows.map(row => {
+      if (row.key === "B6.a.p" && playlistRetentionForContract(contractVersion)) return { ...row,
+        mapping: { ...row.mapping, anchor: "torrent-tv/proxy@7ee489221402:contract/delivery-trace.js#DELIVERY_ROW_IDS",
+          selectors: row.mapping.selectors.map(rule => ({ ...rule, kind: deliveryKindsFor(row.key, contractVersion) })) } };
       const selectors = observationSelectors.get(row.key);
       if (row.producerIssue !== 601 && !selectors) return row;
       if (row.producerIssue !== 601) return { ...row, mapping: { ...row.mapping, selectors: [...row.mapping.selectors, ...selectors] } };
@@ -475,6 +480,7 @@ export function recordRows(record, contractVersion, actionKind = undefined, subt
   if (OBSERVATION_EVENTS.has(event)) return observations ? observationRows(record, actionKind) : null;
   if (event === "opening-cut" || event === "delivery-cut") return [];
   if (event.startsWith("opening-")) return openingRows.has(row) ? [row] : null;
+  if (event === "delivery-edge" && kind === "playlist-retained") return row === "B6.a.p" && playlistRetentionForContract(contractVersion) ? [row] : null;
   if (event === "delivery-edge") return deliveryRows.has(row) ||
     row === "SessionRetry" && contractAdapter(contractVersion) === "session-retry" ? [row] : null;
   if (event === "input" || event === "action") {
@@ -530,7 +536,7 @@ export function orphanRequirements(contractVersion) {
     const covered = row.producerIssue === 597 ? selectors.some(selector => selector.row === row.key &&
       selector.event.includes("opening-op") && exactSet(selector.owner, openingOwners(row.key))) :
       row.producerIssue === 600 ? selectors.some(selector => selector.row === row.key &&
-        selector.event.includes("delivery-edge") && exactSet(selector.kind, deliveryKinds.get(row.key)) &&
+        selector.event.includes("delivery-edge") && exactSet(selector.kind, deliveryKindsFor(row.key, contractVersion)) &&
         exactSet(selector.owner, deliveryOwners(row.key))) :
       row.producerIssue === 596 ? (actionSelectors.get(row.key) ?? []).every(expected => selectors.some(actual =>
         exactSet(actual.event, expected.event) && exactSet(actual.owner, expected.owner) &&

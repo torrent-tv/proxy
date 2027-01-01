@@ -195,7 +195,7 @@ function allocatedPosition(entries, bySlot, selected, lifecycle) {
   return null;
 }
 
-export function buildDecisions(entries, selected, lifecycle, marker, focused, { clockWitnesses = false } = {}) {
+export function buildDecisions(entries, selected, lifecycle, marker, focused, { clockWitnesses = false, playlistRetention = false } = {}) {
   const { scope } = lifecycle;
   const active = entries.filter(({ record }) => scoped(record, selected) &&
 
@@ -204,11 +204,20 @@ export function buildDecisions(entries, selected, lifecycle, marker, focused, { 
   const adopted = new Map();
   for (const entry of active) {
     const { record } = entry;
-    if (record.row !== undefined && (record.event === "opening-witness" && record.phase === "adopt" ||
+    if (record.kind !== "playlist-retained" && record.row !== undefined && (record.event === "opening-witness" && record.phase === "adopt" ||
       ["opening-link", "delivery-edge"].includes(record.event) && ready(record))) adopted.set(record.row, entry);
   }
   const audio = active.findLast(({ record }) => record.event === "delivery-edge" && record.row === "AudioList" &&
     record.kind === "inventory" && known(record.audioState));
+  let playlistAudio = null;
+  if (playlistRetention) for (const entry of active) {
+    const { record } = entry;
+    if (record.event !== "delivery-edge" || record.row !== "AudioList" || record.kind !== "inventory" ||
+      record.producer !== "browser" || record.incarnation !== selected.page) continue;
+    if (record.phase === "end" && record.outcome === "success") playlistAudio = entry;
+    else if (record.phase === "observe" && record.audioState === "unknown" && record.reason === "audio-unknown" &&
+      (record.player === undefined || !playlistAudio || record.player === playlistAudio.record.player)) playlistAudio = entry;
+  }
   const parsed = first(adopted, "A0.2", "A1");
   const sourceNamed = active.findLast(({ record }) => record.event === "identity" && record.source !== undefined);
   const source = active.findLast(({ record }) => record.event === "identity" && record.source !== undefined && record.file !== undefined);
@@ -253,7 +262,7 @@ export function buildDecisions(entries, selected, lifecycle, marker, focused, { 
   const overlay = active.findLast(({ record }) => record.event === "identity" && record.producer === "browser" &&
     (record.overlaySequence !== undefined || record.relation === "overlaySequence"));
   const allocation = allocatedPosition(entries, index, selected, lifecycle);
-  return { active, adopted, audio, parsed, source, sourceNamed, request, noFile, direct, buffer, excluded, queries, poll, p14Request, overlay, allocation,
+  return { active, adopted, audio, playlistRetention, playlistAudio, parsed, source, sourceNamed, request, noFile, direct, buffer, excluded, queries, poll, p14Request, overlay, allocation,
     terminal, success: terminal && lifecycle.outcome === "success", first: lifecycle.first, inputBegin: lifecycle.inputBegin, scope };
 }
 
@@ -315,6 +324,12 @@ export function activation(row, selected, facts) {
     return required(facts.request, Boolean(facts.success), "issued-seek");
   }
   if (["S1.1", "SeekCommand"].includes(key) && selected.kind === "seek" && facts.first) return required(facts.first);
+  if (key === "B6.a.p" && facts.playlistRetention) {
+    const witness = facts.playlistAudio;
+    if (witness?.record.audioState === "separate") return required(witness, Boolean(facts.success || adopt("B5", "B11")), "separate-soundtrack-selected");
+    if (["absent", "muxed"].includes(witness?.record.audioState)) return excluded(witness, "no-separate-soundtrack");
+    return { applicability: "undecided", due: false, ...(witness ? { witness } : {}), reason: "branch-decision-unobserved" };
+  }
   if (audioOnly.has(key) && facts.audio) {
     const { record } = facts.audio;
     if (["absent", "muxed"].includes(record.audioState)) return excluded(facts.audio, "no-separate-soundtrack");

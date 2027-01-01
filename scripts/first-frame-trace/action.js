@@ -93,7 +93,7 @@ export function actionLifecycle(entries, selected, { prospective = false } = {})
   return { originAt, terminal, outcome, scope, first, latest, end, begins, ends, input, inputBegin, inputEnd, own, browser, diagnostics };
 }
 
-export function cutMarkers(lifecycle) {
+export function cutMarkers(lifecycle, { playlistRetention = false } = {}) {
   const { first, originAt, terminal, end, own, browser } = lifecycle;
   if (!first) return [];
   const stamps = [{
@@ -108,6 +108,7 @@ export function cutMarkers(lifecycle) {
   }
 
   const decisions = new Map();
+  const retainedPlayers = new Map();
   for (const entry of own) {
     const { record } = entry;
     if (record.event === "action" && record.phase === "end") {
@@ -122,7 +123,19 @@ export function cutMarkers(lifecycle) {
     // to the existing cut and expansion limits. A render is a stated number,
     // not a clock-aligned forecast or proof of a paint.
     const render = record.event === "display-observation" && record.phase === "rendered";
-    const change = observation || record.event === "capture-checkpoint" && record.phase === "sample" || ["opening-state", "delivery-range", "identity", "clock"].includes(record.event) ||
+    let playlistChange = false;
+    if (playlistRetention && record.event === "delivery-edge" && record.scope) {
+      const key = JSON.stringify([record.scope.page, record.scope.action, record.scope.revision, record.scope.consumer, record.scope.generation, record.scope.seekId]);
+      const players = retainedPlayers.get(key) ?? new Set();
+      if (record.row === "B6.a.p" && record.kind === "playlist-retained") {
+        players.add(record.player);
+        retainedPlayers.set(key, players);
+        playlistChange = true;
+      } else if (players.has(record.player) && (record.row === "AudioChange" && record.kind === "soundtrack" ||
+          record.row === "Quality" && record.kind === "picture-quality" || record.row === "B9" && record.kind === "buffer-retired") &&
+          record.phase === "end" && record.outcome === "success") playlistChange = true;
+    }
+    const change = playlistChange || observation || record.event === "capture-checkpoint" && record.phase === "sample" || ["opening-state", "delivery-range", "identity", "clock"].includes(record.event) ||
       record.event === "action" && record.phase === "revise" ||
       record.event === "opening-link" && ["attach", "detach", "satisfy", "retain"].includes(record.phase) ||
       record.event === "delivery-edge" && ["release", "ack", "discard"].includes(record.phase) ||
@@ -136,7 +149,7 @@ export function cutMarkers(lifecycle) {
         ...observation ? [record.event === "display-observation" ? null : record.phase, record.request, record.result, record.gate, record.selection, record.track,
           record.owner, record.overlaySequence, record.forecastRevision] : []]);
       const value = JSON.stringify(fact);
-      if (decisions.get(subject) === value) continue;
+      if (decisions.get(subject) === value && !(playlistRetention && record.kind === "playlist-retained")) continue;
       decisions.set(subject, value);
     }
     if (marker && record.kind === "intent" && record.sequence === first.record.sequence) continue;

@@ -366,6 +366,7 @@ function remoteCursor(remote, counters, charge, visit, setMember) {
       observationDirty.clear();
       return { ownerChanges, requestChanges, orderingDirty };
     },
+    currentPrefix: id => owners.get(id)?.current,
     orderedOwners() {
       visit(owners.size);
       return [...owners].filter(([, state]) => state.current).sort(([, a], [, b]) => {
@@ -427,7 +428,7 @@ export function createIndexedAdmission(index, selected, captures, limits = {}) {
   };
   const pageEntries = index.owners.get(selected.page) ?? [];
   visit(pageEntries.length);
-  const markers = cutMarkers(actionLifecycle(markerEvidence(index, selected.page), selected, { prospective: true }));
+  const markers = cutMarkers(actionLifecycle(markerEvidence(index, selected.page), selected, { prospective: true }), { playlistRetention: index.playlistRetention === true });
   if (!markers.length) throw new InputError("invalid-input", { field: "indexed-admission-selector" });
   const markerOrder = new Map(markers.map((marker, order) => [tuple(marker.kind, marker.at, marker.sequence), { marker, order }]));
   let priorMarkerOrder = -1;
@@ -463,6 +464,7 @@ export function createIndexedAdmission(index, selected, captures, limits = {}) {
     setMember(nativeSlot(next ?? previous), next);
   });
   let diagnostics = [];
+  let playlistApertureKey = null;
   indexing = false;
   return {
     get counters() { return { ...counters }; },
@@ -491,6 +493,15 @@ export function createIndexedAdmission(index, selected, captures, limits = {}) {
       const proofUpdate = proofs.advance(scope, marker, lifecycle.checkpointIntervals);
       counters.receiptKeyRecomputes = proofUpdate.receiptKeyRecomputes;
       const { ownerChanges, requestChanges, orderingDirty } = owner.advance(proofUpdate);
+      let playlistApertureChanged = false;
+      if (index.playlistRetention && index.playlistClaims.has(tuple(selected.page, selected.action))) {
+        const native = [...proofs.windowStarts()].filter(([, start]) => start.checkpoint);
+        charge(native.length, "native-playlist-aperture-dependencies");
+        const key = tuple(native.map(([id, start]) => [id, owner.currentPrefix(id) ?? null,
+          ...[start.startMarker, start.startReceipt].map(entry => entry ? [actualTraceRecordKey(entry.record), entry.source] : null)]));
+        playlistApertureChanged = key !== playlistApertureKey;
+        playlistApertureKey = key;
+      }
       let ownerOrderChanged = false;
       if (orderingDirty || ownerMembershipChanged) {
         const nextOrder = [selected.page, ...owner.orderedOwners()].filter(id => memberCounts.has(id));
@@ -511,11 +522,28 @@ export function createIndexedAdmission(index, selected, captures, limits = {}) {
       counters.emittedMembershipDeltas += added.length + removed.length;
       const membershipDigest = tree.digest;
       return { marker: currentMarker, scope, added, removed, ownerChanges, requestChanges,
-        ownerOrder: ownerOrder.slice(), ownerOrderRevision, ownerOrderChanged, orderDigest: hash(tuple(membershipDigest, ownerOrder)),
+        ...(index.playlistRetention ? { playlistApertureChanged } : {}), ownerOrder: ownerOrder.slice(), ownerOrderRevision, ownerOrderChanged, orderDigest: hash(tuple(membershipDigest, ownerOrder)),
         perMarker: { cursorCandidateVisits: markerVisits, receiptCandidateComparisons: markerComparisons },
         diagnostics, diagnosticChanges: browserUpdate.diagnosticChanges,
         slotDictionaryDigest: tree.dictionaryDigest, membershipDigest, membershipCount: members.size,
         counters: { ...counters }, largestDirtyGroup };
+    },
+    playlistApertures(charge) {
+      const starts = proofs.windowStarts();
+      const prefixes = new Map();
+      for (const [id, start] of starts) {
+        if (!start.checkpoint || !start.startMarker || !start.startReceipt) continue;
+        const prefix = owner.currentPrefix(id);
+        if (!prefix || prefix.from !== start.fromSequence) continue;
+        const raw = [];
+        for (let sequence = prefix.from; sequence <= prefix.through; sequence++) {
+          const entry = remote.entry(id, sequence, prefix.at, charge);
+          if (!entry) { raw.length = 0; break; }
+          raw.push(entry);
+        }
+        if (raw.length) prefixes.set(id, raw);
+      }
+      return { starts, prefixes };
     },
     materialize() {
       const entries = [];

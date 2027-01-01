@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readdir } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import * as envelope from "../../contract/envelope.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { readCaptureCheckpointReceipt, readCaptureCheckpointRef, matchesCaptureCheckpointReceipt, validateActualTrace } from "../../contract/actual-trace.js";
+import { readCaptureCheckpointRequest, readCaptureCheckpointReceipt, readCaptureCheckpointRef, matchesCaptureCheckpointReceipt, validateActualTrace } from "../../contract/actual-trace.js";
 import * as intake from "../../scripts/first-frame-trace/intake.js";
 import { actionLifecycle, cutMarkers } from "../../scripts/first-frame-trace/action.js";
 import { admittedEvidence, evidenceIndex, markerEvidence } from "../../scripts/first-frame-trace/evidence.js";
@@ -235,10 +238,220 @@ test("historical public manifests reject checkpoint mode and widened event with 
     const historical = structuredClone(t.scenario);
     historical.producerVersions.contract = contract;
     assert.equal(run(historical).status, 2);
+    historical.captures.proxy.mode = "window";
+    const widenedOwners = run(historical);
+    assert.equal(widenedOwners.status, 2);
+    assert.ok(widenedOwners.report.diagnostics.some(row => row.code === "invalid-input" && row.field === "owners"));
     historical.captures.proxy = { format: "typed-v2", mode: "partial", owners: [{ incarnation: proxyOwner }, { incarnation: workerOwner }] };
     const rejected = run(historical);
     assert.equal(rejected.status, 2);
     assert.ok(rejected.report.diagnostics.some(row => row.code === "invalid-input" && row.source?.owner === t.start.br.incarnation &&
       row.source?.sequence === t.start.br.sequence));
   }
+});
+
+// Immutable versioned producer source e4598826, contract 0.21.0.
+// The public acceptance gate remains red until the official artifact and
+// source parity are verified and the exact literal is enabled by review.
+const officialContract = "0.21.0";
+const hash = bytes => createHash("sha256").update(bytes).digest("hex");
+function preparePublic(context, t) {
+  const dir = mkdtempSync(join(tmpdir(), "checkpoint-public-"));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
+  const scenario = structuredClone(t.scenario);
+  scenario.producerVersions = { ...versions, proxy: "2.123.10", contract: officialContract };
+  const paths = {};
+  for (const [role, rows] of [["browser", t.v.rows], ["proxy", [...t.proxy, ...t.worker]]]) {
+    const data = Buffer.from(rows.map(row => JSON.stringify(row) + "\n").join(""));
+    const name = role + ".ndjson";
+    paths[role] = join(dir, name);
+    writeFileSync(paths[role], data);
+    scenario.captures[role].fragments = [{ id: role, path: name, bytes: data.length, records: rows.length, sha256: hash(data), sourceLineStart: 1 }];
+  }
+  const auditManifest = join(dir, "audit.json"), standardManifest = join(dir, "standard.json");
+  writeFileSync(auditManifest, JSON.stringify(scenario));
+  for (const capture of Object.values(scenario.captures)) delete capture.fragments;
+  writeFileSync(standardManifest, JSON.stringify(scenario));
+  const script = fileURLToPath(new URL("../../scripts/check-first-frame-trace.mjs", import.meta.url));
+  const guard = fileURLToPath(new URL("./support/refuse-torrent.cjs", import.meta.url));
+  function run(args) {
+    const child = spawnSync(process.execPath, ["--require", guard, script, ...args],
+      { encoding: "utf8", timeout: 10000, maxBuffer: 8 * 1024 * 1024 });
+    assert.ifError(child.error); assert.equal(child.signal, null); assert.ok(child.stdout, child.stderr);
+    return { status: child.status, report: JSON.parse(child.stdout) };
+  }
+  const captured = Object.fromEntries(Object.entries(paths).map(([role, file]) => [role,
+    readFileSync(file, "utf8").trim().split("\n").map(line => JSON.parse(line))]));
+  return { dir, captured, standard: () => run(["--scenario", standardManifest, "--browser", paths.browser, "--proxy", paths.proxy]),
+    audit: (output, args = []) => run(["--audit", "--scenario", auditManifest, "--page", t.v.scope.page, "--action", t.v.scope.action,
+      "--output-dir", join(dir, output), ...args]) };
+}
+function partRows(directory, descriptor, section) {
+  const parts = descriptor.parts.filter(part => part.section === section);
+  assert.ok(parts.length, section + " exact part");
+  return parts.flatMap(part => {
+    const bytes = readFileSync(join(directory, part.path));
+    assert.equal(bytes.length, part.bytes);
+    assert.equal(hash(bytes), part.sha256);
+    const rows = bytes.toString("utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
+    assert.equal(rows.length, part.rows);
+    return rows;
+  });
+}
+function commonLocations(value, captured) {
+  if (Array.isArray(value)) return value.map(child => commonLocations(child, captured));
+  if (!value || typeof value !== "object") return value;
+  if (Object.hasOwn(value, "role") && Number.isSafeInteger(value.line) && value.line > 0 &&
+      Object.hasOwn(value, "owner") && Object.hasOwn(value, "sequence")) {
+    const { fragment, fragmentLine, sourceLine, ...native } = value;
+    assert.equal(fragment, native.role);
+    assert.equal(fragmentLine, native.line);
+    assert.equal(sourceLine, fragmentLine);
+    const source = captured[native.role][fragmentLine - 1];
+    assert.ok(source);
+    assert.deepEqual([native.owner, native.sequence], [source.incarnation, source.sequence]);
+    return native;
+  }
+  return Object.fromEntries(Object.entries(value).map(([name, child]) => [name, commonLocations(child, captured)]));
+}
+const graphKey = (section, value) => section === "nodes" || section === "jobs" ? value.id :
+  section === "edges" ? JSON.stringify([value.from, value.to, value.kind]) : JSON.stringify([value.owner, value.resource, value.epoch]);
+function graphAt(cutRows, globalDirectory, globalDescriptor) {
+  const sections = ["jobs", "nodes", "edges", "resources"];
+  const graph = Object.fromEntries(sections.map(section => [section, []]));
+  const global = Object.fromEntries(sections.map(section => [section,
+    new Map(partRows(globalDirectory, globalDescriptor, section).map(row => [graphKey(section, row), row]))]));
+  for (const row of cutRows) {
+    const value = row.value ?? global[row.section].get(row.key);
+    assert.ok(value, "exact global native row reference");
+    graph[row.section].push(value);
+  }
+  return graph;
+}
+function assertNoCausalWork(t, facts, graph) {
+  for (const row of [t.pJob, t.wJob]) {
+    const node = graph.nodes.find(candidate => candidate.id === key(row));
+    assert.ok(node);
+    assert.deepEqual(node.bounds, { min: null, max: null });
+    assert.ok(!graph.edges.some(edge => edge.from === node.id || edge.to === node.id));
+  }
+  assert.ok(!facts.operations.some(op => op.key === "Age" && op.state === "completed"));
+  assert.ok(!facts.operations.some(op => op.evidence.some(loc => loc.owner === proxyOwner && loc.sequence === t.scopedObservation.sequence)));
+  const checkpointSlots = new Set(t.entries.filter(entry => entry.record.event === "capture-checkpoint").map(entry => key(entry.record)));
+  assert.ok(!graph.nodes.some(node => checkpointSlots.has(node.id)), "checkpoint receipt is not a physical work node");
+  assert.ok(!facts.operations.some(op => (op.work !== null || op.service !== null) &&
+    op.evidence.some(loc => checkpointSlots.has(JSON.stringify([loc.owner, loc.sequence])))),
+    "checkpoint receipt is not measured service or work");
+}
+function exactPublicPrefix(t, cut, captured) {
+  const expected = cut.sequence < t.sample.br.sequence ? [] : expectedPrefix(t).map(entry => entry.source);
+  const actual = captured ? commonLocations(cut.facts.admittedSources, captured) : cut.facts.admittedSources;
+  assert.deepEqual(actual, expected);
+}
+
+test("literal 0.21.0 public checkpoint aperture agrees across standard, selected audit and resumed chunks", { timeout: 120000 }, async context => {
+  const t = tape(), p = preparePublic(context, t);
+  const standard = p.standard();
+  assert.ok([0, 1].includes(standard.status), JSON.stringify(standard.report.diagnostics));
+  const cuts = standard.report.actions[0].cuts;
+  for (const cut of cuts) exactPublicPrefix(t, cut);
+  const std = cuts.find(cut => cut.sequence === t.sample.br.sequence);
+  assert.ok(std, "actual browser sample publication is the marker");
+  assertNoCausalWork(t, std.facts, std.facts.physical);
+  const chosen = p.audit("selected", ["--cut-sequence", String(t.sample.br.sequence), "--cut-kind", "evidence-change"]);
+  assert.ok([0, 1].includes(chosen.status));
+  const selectedDir = join(p.dir, "selected"), selected = chosen.report.audit;
+  assert.equal(selected.owners.length, 3);
+  assert.equal(selected.owners.find(row => row.owner === t.v.scope.page).state, "stream");
+  for (const declaration of t.captures.proxy.owners) {
+    const found = selected.owners.find(row => row.owner === declaration.incarnation);
+    assert.equal(found?.state, "checkpoint-window");
+    assert.equal(found.role, "proxy");
+    assert.deepEqual([found.fromSequence, found.throughSequence, found.bounds.start, found.bounds.end],
+      [declaration.fromSequence, declaration.throughSequence, declaration.start, declaration.end]);
+  }
+  const selectedCuts = partRows(selectedDir, selected, "cuts");
+  assert.equal(selectedCuts.length, 1);
+  exactPublicPrefix(t, selectedCuts[0], p.captured);
+  assert.deepEqual(commonLocations(selectedCuts[0].facts.operations, p.captured), std.facts.operations);
+  const selectedGraph = graphAt(partRows(selectedDir, selected, "cut-graph"), selectedDir, selected);
+  assertNoCausalWork(t, selectedCuts[0].facts, selectedGraph);
+
+  // The actual fragment coordinates are part of the native membership/
+  // order digest; compare against the existing independent batch+index oracle.
+  const auditEntries = t.entries.map(entry => ({ ...entry, source: { ...entry.source,
+    fragment: entry.source.role, fragmentLine: entry.source.line, sourceLine: entry.source.line } }));
+  const oracle = inspectCuts(t, auditEntries);
+  async function replay(output, chunk) {
+    const args = ["--all-cuts", "--chunk-markers", chunk, "--chunk-ms", "120000"];
+    const root = join(p.dir, output);
+    let result = p.audit(output, args);
+    let frozen;
+    if (chunk === "1") {
+      assert.equal(result.report.runStatus, "pending");
+      const first = (await readdir(root)).find(name => /^cut-\d+$/.test(name));
+      assert.ok(first);
+      frozen = { path: join(root, first, "descriptor.json"), digest: hash(readFileSync(join(root, first, "descriptor.json"))) };
+    }
+    for (let i = 0; result.report.runStatus === "pending" && i < 50; i++) result = p.audit(output, [...args, "--resume"]);
+    assert.equal(result.report.runStatus, "finished", JSON.stringify(result.report.diagnostics));
+    if (frozen) assert.equal(hash(readFileSync(frozen.path)), frozen.digest);
+    assert.equal(result.report.counters.globalGraphBuilds, 1);
+    assert.equal(result.report.counters.completedCutReducerReplays, 0);
+    assert.equal(result.report.counters.admission.fullPrefixScans, 0);
+    const session = JSON.parse(readFileSync(join(root, "session.json")));
+    const names = (await readdir(root)).filter(name => /^cut-\d+$/.test(name)).sort();
+    assert.equal(names.length, oracle.length);
+    const semantic = names.map((name, i) => {
+      const dir = join(root, name), d = JSON.parse(readFileSync(join(dir, "descriptor.json")));
+      const want = oracle[i];
+      assert.deepEqual(d.marker, { kind: want.marker.kind, at: want.marker.at, sequence: want.marker.sequence });
+      assert.deepEqual([d.membershipDigest, d.orderDigest, d.ownerOrder, d.membershipCount],
+        [want.delta.membershipDigest, want.delta.orderDigest, want.delta.ownerOrder, want.delta.membershipCount]);
+      const values = partRows(dir, d, "cuts");
+      for (const cut of values) exactPublicPrefix(t, cut, p.captured);
+      return { marker: d.marker, membershipDigest: d.membershipDigest, orderDigest: d.orderDigest, ownerOrder: d.ownerOrder,
+        proofStatus: d.proofStatus, values, graph: graphAt(partRows(dir, d, "cut-graph"), root, session), proof: partRows(dir, d, "proofs") };
+    });
+    const final = JSON.parse(readFileSync(join(root, "final.json")));
+    return { semantic, operations: partRows(root, final, "operations") };
+  }
+  const full = await replay("full", "128"), resumed = await replay("resumed", "1");
+  assert.deepEqual(resumed, full);
+  const at = resumed.semantic.find(cut => cut.marker.sequence === t.sample.br.sequence);
+  assert.deepEqual(at.values, selectedCuts);
+  assert.deepEqual(at.graph, selectedGraph);
+});
+
+test("public checkpoint alias loss remains genuine incomplete capture while exact native sample is observed", { timeout: 20000 }, context => {
+  const t = tape({ loss: "source-resource-alias" }), p = preparePublic(context, t);
+  const chosen = p.audit("selected", ["--cut-sequence", String(t.sample.br.sequence), "--cut-kind", "evidence-change"]);
+  assert.equal(chosen.status, 1, JSON.stringify(chosen.report.diagnostics));
+  assert.equal(chosen.report.verdict.logging, "incomplete");
+  assert.ok(chosen.report.coverage.all.measurement.counts.full < chosen.report.coverage.all.denominator);
+  const audit = chosen.report.audit;
+  for (const nativeOwner of [proxyOwner, workerOwner]) assert.equal(audit.owners.find(row => row.owner === nativeOwner).state, "partial");
+  assert.equal(audit.owners.find(row => row.owner === workerOwner).losses, 1);
+  const loss = t.worker.find(row => row.event === "loss");
+  assert.ok(chosen.report.diagnostics.some(row => row.source?.owner === workerOwner && row.source.sequence === loss.sequence));
+  const dir = join(p.dir, "selected"), cut = partRows(dir, audit, "cuts")[0];
+  exactPublicPrefix(t, cut, p.captured);
+  assert.ok(cut.facts.admittedSources.some(loc => loc.owner === workerOwner && loc.sequence === loss.sequence));
+  assertNoCausalWork(t, cut.facts, graphAt(partRows(dir, audit, "cut-graph"), dir, audit));
+});
+
+test("native checkpoint shared decoder exports and named runtime checker modules are packaged", () => {
+  const root = new URL("../../", import.meta.url);
+  const contract = JSON.parse(readFileSync(new URL("contract/package.json", root)));
+  const proxy = JSON.parse(readFileSync(new URL("package.json", root)));
+  for (const name of ["actual-trace", "envelope", "validators-inside"]) assert.equal(contract.exports["./" + name + ".js"], "./" + name + ".js");
+  assert.equal(envelope.readCaptureCheckpointRequest, readCaptureCheckpointRequest);
+  assert.equal(envelope.readCaptureCheckpointRef, readCaptureCheckpointRef);
+  assert.equal(envelope.readCaptureCheckpointReceipt, readCaptureCheckpointReceipt);
+  assert.equal(envelope.matchesCaptureCheckpointReceipt, matchesCaptureCheckpointReceipt);
+  for (const file of ["contract/actual-trace.js", "contract/envelope.js", "contract/asyncapi.json", "contract/validators-inside.js",
+    "scripts/check-first-frame-trace.mjs", ...["action", "activation", "coverage", "evidence", "intake", "inventory", "operations",
+      "physical-graph", "physical-utils", "physical-work", "physical", "report", "indexed-admission", "indexed-admission-proofs",
+      "indexed-admission-remote", "chunk-dependencies", "chunked-audit"].map(name => "scripts/first-frame-trace/" + name + ".js")])
+    assert.ok(proxy.files.includes(file) && existsSync(new URL(file, root)), file);
 });

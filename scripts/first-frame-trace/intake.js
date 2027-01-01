@@ -138,7 +138,8 @@ export const OBSERVATION_EVENTS = new Set(["readiness-observation", "subtitle-ob
 const CLOCK_WITNESS_CONTRACTS = new Set(["0.19.0"]);
 // Independently verified immutable release: contract-v0.20.0 (ddab32d6).
 const SUBTITLE_PROVENANCE_CONTRACTS = new Set(["0.20.0"]);
-const NATIVE_CHECKPOINT_CONTRACTS = new Set();
+// Independently verified immutable release: contract-v0.21.0 (e4598826).
+const NATIVE_CHECKPOINT_CONTRACTS = new Set(["0.21.0"]);
 const clockAdapters = new Set(["clock-witnesses", "subtitle-provenance", "native-checkpoints"]);
 const readinessAdapters = new Set(["readiness-observations", ...clockAdapters]);
 export const clockWitnessesForContract = value => clockAdapters.has(contractAdapter(value));

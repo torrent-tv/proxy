@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.123.7
+
+### Patch Changes
+
+- Bound offline first-frame trace clock lookup by relevant native owner and epoch intervals instead of rescanning every bracket for each physical node, retaining exact overlap proofs and the existing comparison limit.
+
 ## 2.123.6
 
 ### Patch Changes

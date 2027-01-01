@@ -265,6 +265,103 @@ export function resolveClockQuartet(clockEntry, lookup, { scope, sameSegment, in
   return Number.isFinite(min) && Number.isFinite(max) && min <= max ? { ...witnesses, min, max } : null;
 }
 
+// Selected audits can prove several clock/receipt boundaries in one witnessed
+// native aperture. Compile only the slots actually reached by those queries,
+// keeping the independent batch oracle and regular-stream plan unchanged.
+function witnessedPrefixIndex(index, charge) {
+  const slots = new Map(), plans = new Map();
+  function nativeSlot(owner, sequence) {
+    charge(1);
+    const identity = slot(owner, sequence);
+    if (slots.has(identity)) return slots.get(identity);
+    const candidates = index.slots.get(identity) ?? [];
+    charge(candidates.length);
+    let earliest = null, key, at = Infinity, conflictAt = Infinity;
+    for (const entry of candidates) {
+      const time = publication(entry.record), candidateKey = actualTraceRecordKey(entry.record);
+      if (!earliest || time < at) {
+        conflictAt = at;
+        earliest = entry;
+        key = candidateKey;
+        at = time;
+      } else if (candidateKey !== key) conflictAt = Math.min(conflictAt, time);
+    }
+    const value = earliest ? { entry: earliest, key, at, conflictAt } : null;
+    slots.set(identity, value);
+    return value;
+  }
+
+  function extend(plan, owner, length, start, markerKey) {
+    const { rows, nonces } = plan;
+    while (!plan.blocked && rows.length < length) {
+      charge(1);
+      const previous = rows.at(-1);
+      // A checkpoint end is itself observable, but cannot be interior to
+      // another prefix from the same aperture.
+      if (start.checkpoint && previous?.entry.record.event === "capture-checkpoint" && previous.entry.record.phase === "end") {
+        plan.blocked = true;
+        break;
+      }
+      const value = nativeSlot(owner, plan.from + rows.length), record = value?.entry.record;
+      const interrupted = record && ["loss", "discontinuity"].includes(record.event);
+      if (!value || value.at < (previous?.at ?? -1) || interrupted && (!record.owner || record.owner === owner) ||
+        start.checkpoint && (record.producer !== start.producer || record.event === "stream" ||
+          interrupted && record.owner === start.partner || !previous && value.key !== markerKey)) {
+        plan.blocked = true;
+        break;
+      }
+      if (start.checkpoint && record.event === "capture-checkpoint") {
+        if (record.capture !== start.capture || record.page !== start.page || record.epoch !== start.epoch ||
+          nonces.has(record.checkpoint) || record.phase === "start" && previous) {
+          plan.blocked = true;
+          break;
+        }
+        nonces.add(record.checkpoint);
+      }
+      // Native publication is nondecreasing. The endpoint's time is the
+      // cumulative maximum; one earlier visible dispute denies this range.
+      rows.push({ ...value, conflictAt: Math.min(previous?.conflictAt ?? Infinity, value.conflictAt) });
+    }
+  }
+
+  return (boundary, start) => {
+    charge(1);
+    const owner = boundary.incarnation, through = boundary.sequence, at = publication(boundary);
+    if (!Number.isSafeInteger(through) || through < 1) return [];
+    let from = start.fromSequence;
+    let markerKey;
+    if (start.checkpoint) {
+      if (!Number.isSafeInteger(start.throughSequence) || through > start.throughSequence || !start.startMarker?.record) return [];
+      markerKey = actualTraceRecordKey(start.startMarker.record);
+    } else {
+      // The decoder requires a real stream begin at native sequence one.
+      // Its own visible, undisputed assertion may override an old window.
+      const first = nativeSlot(owner, 1);
+      if (first && first.at <= at && first.conflictAt > at && first.entry.record.event === "stream" && first.entry.record.phase === "begin") from = 1;
+    }
+    if (!Number.isSafeInteger(from) || from < 1 || from > through) return [];
+    const length = through - from + 1;
+    if (length > (index.owners.get(owner)?.length ?? 0)) return [];
+    const identity = tuple(owner, from, Boolean(start.checkpoint), ...start.checkpoint ?
+      [start.throughSequence, start.capture, start.page, start.producer, start.partner, start.epoch, markerKey] : []);
+    let plan = plans.get(identity);
+    if (!plan) {
+      charge(1);
+      plans.set(identity, plan = { from, rows: [], nonces: new Set(), blocked: false, results: new Map() });
+    }
+    extend(plan, owner, length, start, markerKey);
+    const end = plan.rows[length - 1];
+    if (!end || end.at > at || end.conflictAt <= at || end.key !== actualTraceRecordKey(boundary)) return [];
+    // A successful endpoint at this ordinal must have the same exact
+    // canonical key (which includes publication). Only materialize it once.
+    if (!plan.results.has(length)) {
+      charge(length);
+      plan.results.set(length, Object.freeze(Array.from({ length }, (_, i) => plan.rows[i].entry)));
+    }
+    return plan.results.get(length);
+  };
+}
+
 function auditJoins(index) {
   let comparisons = 0;
   const charge = count => {
@@ -332,14 +429,10 @@ function auditJoins(index) {
     plans.set(owner, rows);
     return rows;
   };
+  const witnessed = witnessedPrefixIndex(index, charge);
   const prefix = (boundary, starts) => {
     const owner = boundary.incarnation;
-    if (starts.has(owner)) {
-      // Independent window starts are uncommon; use the exact standard
-      // algorithm, charging its owner-local candidate scan up front.
-      charge((index.owners.get(owner) ?? []).length);
-      return provedPrefix(index, boundary, starts);
-    }
+    if (starts.has(owner)) return witnessed(boundary, starts.get(owner));
     const rows = planFor(owner);
     const end = rows[boundary.sequence - 1];
     if (!end || end.at > publication(boundary) || end.conflictAt <= publication(boundary) ||

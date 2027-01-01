@@ -3,7 +3,7 @@ import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openS
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { actualTraceRecordKey } from "../../contract/actual-trace.js";
-import { actionLifecycle } from "./action.js";
+import { actionLifecycle, scoped } from "./action.js";
 import { coverageFor } from "./coverage.js";
 import { clockWindowStarts, focusedEvidence, focusedMarkers, focusedProof, subtitleChoiceConflicts } from "./evidence.js";
 import { createIndexedAdmission } from "./indexed-admission.js";
@@ -370,14 +370,19 @@ function compactLife(life) {
   const { scope, first, latest, end, begins, ends, input, inputBegin, inputEnd, originAt, terminal, outcome, diagnostics } = life;
   return { scope, first, latest, end, begins: [...begins], ends: [...ends], input, inputBegin, inputEnd, originAt, terminal, outcome, diagnostics };
 }
-function hydrateLife(life, deps) {
+function hydrateLife(life, deps, selected) {
   const native = entry => {
     if (!entry) return entry;
     const found = deps.nativeEntry(entry.record.incarnation, entry.record.sequence);
     if (!found || !exactJson(found, entry)) throw badCheckpoint("checkpoint-lifecycle-entry");
     return found;
   };
-  return { ...life, first: native(life.first), latest: native(life.latest), end: native(life.end), input: life.input.map(native),
+  // Continuation checks use the admitted declarations of this action. The
+  // indexed view is already in owner sequence order; keep it ephemeral, not
+  // another copy of the native prefix in the checkpoint descriptor.
+  const own = deps.lifecycleEntries().filter(({ record }) => record.producer === "browser" &&
+    record.incarnation === selected.page && scoped(record, selected));
+  return { ...life, own, first: native(life.first), latest: native(life.latest), end: native(life.end), input: life.input.map(native),
     inputBegin: native(life.inputBegin), inputEnd: native(life.inputEnd),
     begins: new Map(life.begins.map(([revision, entry]) => [revision, native(entry)])),
     ends: new Map(life.ends.map(([revision, entry]) => [revision, native(entry)])) };
@@ -494,7 +499,7 @@ export function runChunkedAudit(input, args) {
       const cached = store.readRows(last.descriptor, "cuts", last.directory);
       if (cached.length !== 1 || !exactJson(stamp(cached[0]), last.descriptor.marker)) throw badCheckpoint("checkpoint-cut-cache");
       lastCut = cached[0];
-      baseLife = hydrateLife(last.descriptor.cache.lifecycle, deps);
+      baseLife = hydrateLife(last.descriptor.cache.lifecycle, deps, action);
       liveExport = restoreGraph(store, last, global).exported;
       const savedDisplay = last.descriptor.cache.activeDisplay;
       if (savedDisplay) {
@@ -520,7 +525,7 @@ export function runChunkedAudit(input, args) {
       const lifeKey = state.lifecycleToken;
       if (lifeKey !== prev?.stages.lifecycle.token) {
         const entries = deps.lifecycleEntries();
-        baseLife = hydrateLife(compactLife(actionLifecycle(entries, action, { prospective: true })), deps);
+        baseLife = hydrateLife(compactLife(actionLifecycle(entries, action, { prospective: true })), deps, action);
         stageMeta.lifecycle = stage(lifeKey, prev?.stages.lifecycle, state.dirtyKeys.lifecycle, entries.length, 1);
       } else stageMeta.lifecycle = stage(lifeKey, prev.stages.lifecycle, []);
       // The marker scope splice is an independent exact native-slot lookup.
@@ -558,7 +563,10 @@ export function runChunkedAudit(input, args) {
       // A disputed choice can become visible without any admitted slot
       // changing. Its exact retraction therefore belongs to the operation
       // dependency token, not physical membership or the focused proof.
-      const opKey = jsonDigest([state.operationToken, physicalKey, prefix.scope, prefix.first, prefix.input, prefix.outcome, terminal, proofContext,
+      // Immutable input and original gate continuation also depend on
+      // earlier admitted action declarations, even when the current scope
+      // and the physical projection have not changed.
+      const opKey = jsonDigest([state.operationToken, state.lifecycleToken, physicalKey, prefix.scope, prefix.first, prefix.input, prefix.outcome, terminal, proofContext,
         ...subtitleProvenance ? [disputedChoices.map(entry => [actualTraceRecordKey(entry.record), entry.source])] : []]);
       const pathKey = jsonDigest([physicalKey, terminal, terminal ? prefix.terminal : null, prefix.originAt]);
       const operationDirty = opKey !== prev?.stages.operations.token;

@@ -527,6 +527,178 @@ function subtitleChoices(entries, selected, lifecycle, proof, budget, disputedCh
 // Scoped observations have a separate authority from generic request/job
 // envelopes. Result origins are owner-local; association with a request is
 // proven by the captured browser declaration, not by delay or clock proximity.
+// Carry only the same actual action through witnessed revision transitions.
+// A retry, changed original input or contradictory declared scope is not a
+// continuation, even if the application reused its action label.
+function continuedRevision(lifecycle, from, to, through, expected = {}) {
+  const first = lifecycle.begins.get(from)?.record;
+  const last = lifecycle.begins.get(to)?.record;
+  if (!first || !last || from >= to || first.sequence >= last.sequence || last.sequence > through ||
+      first.originAt !== last.originAt || lifecycle.diagnostics.some(d => d.code === "invalid-order" &&
+        d.field === "phase" && d.source?.sequence <= through)) return false;
+  for (const [revision, entry] of lifecycle.begins) {
+    if (revision > from && revision <= to && (entry.record.kind === "retry" ||
+      entry.record.originAt !== first.originAt || entry.record.phase !== "revise")) return false;
+  }
+  for (const [revision, entry] of lifecycle.ends) if (revision >= from && revision <= to && entry.record.sequence < through) return false;
+  const values = new Map(Object.entries(expected).filter(([, value]) => value !== undefined));
+  const fields = ["consumer", "seekId", "generation", "input", "source"];
+  for (const { record } of lifecycle.own) {
+    if (record.sequence > through || !["identity", "opening-cut", "delivery-cut"].includes(record.event)) continue;
+    const scope = record.scope ?? record;
+    if (scope.revision < from || scope.revision > to) continue;
+    for (const field of fields) {
+      const value = record.relation === field ? record.value : scope[field];
+      if (value === undefined) continue;
+      if (values.has(field) && values.get(field) !== value) return false;
+      values.set(field, value);
+    }
+    const attempt = scope.attempt ?? record.attempt;
+    // A numeric request/append retry is not the immutable opening attempt.
+    if (typeof attempt === "string" && (record.event === "opening-cut" || record.event === "identity" && record.request === undefined)) {
+      const key = "attempt:" + typeof attempt;
+      if (values.has(key) && values.get(key) !== attempt) return false;
+      values.set(key, attempt);
+    }
+  }
+  return true;
+}
+
+function immutablePrerequisite(key, group, lifecycle, entriesBySlot, marker, budget, facts) {
+  if (!["A0.1", "A1"].includes(key)) return false;
+  const through = marker?.entry?.record.sequence ?? lifecycle.end?.record.sequence ?? lifecycle.latest?.record.sequence;
+  const { inputBegin, inputEnd, scope } = lifecycle;
+  if (!through || !inputBegin || !inputEnd || inputEnd.record.outcome !== "success" ||
+      inputBegin.record.sequence >= inputEnd.record.sequence || inputEnd.record.sequence > through) return false;
+  const input = inputBegin.record.input;
+  const identities = lifecycle.own.filter(({ record }) => record.event === "identity" && record.sequence <= through);
+  const named = (entry, field) => entry.record[field] ?? (entry.record.relation === field ? entry.record.value : undefined);
+  const inputIds = new Set(identities.map(entry => named(entry, "input")).filter(value => value !== undefined));
+  if (inputIds.size !== 1 || !inputIds.has(input)) return false;
+  const candidates = new Set();
+  for (const { value } of group) {
+    const { identity } = value;
+    if (identity.owner !== scope.page || identity.revision >= scope.revision || !identity.op || !identity.resource) continue;
+    budget?.charge(value.evidence.length + identities.length, value.evidence[0], "retained-input-evidence");
+    const rows = value.evidence.map(reference => entriesBySlot.get(slot(reference.owner, reference.sequence))?.record)
+      .filter(record => record?.incarnation === scope.page && record.sequence <= through);
+    const ends = rows.filter(r => r.event === "opening-op" && r.row === key && r.op === identity.op && r.phase === "end" && r.outcome === "success");
+    const starts = rows.filter(r => r.event === "opening-op" && r.row === key && r.op === identity.op && r.phase === "start");
+    if (ends.length !== 1 || starts.length !== 1 || starts[0].sequence >= ends[0].sequence ||
+      starts[0].sequence < inputBegin.record.sequence || key === "A0.1" && ends[0].sequence > inputEnd.record.sequence) continue;
+    const end = ends[0];
+    const expected = { input, consumer: identity.consumer, generation: identity.generation, seekId: identity.seekId,
+      ...identity.attempt === undefined ? {} : { ["attempt:" + typeof identity.attempt]: identity.attempt } };
+    if (key === "A1") {
+      const previous = identities.filter(entry => entry.record.revision === identity.revision && named(entry, "source") !== undefined);
+      const current = identities.filter(entry => entry.record.revision === scope.revision && named(entry, "source") !== undefined);
+      const source = previous[0] && named(previous[0], "source");
+      if (source === undefined || !current.length || [...previous, ...current].some(entry => named(entry, "source") !== source)) continue;
+      expected.source = source;
+    }
+    if (!continuedRevision(lifecycle, identity.revision, scope.revision, through, expected)) continue;
+    // The association must be real and still owned at this cut, not merely
+    // an operation of the same action. One retained occurrence may point
+    // to original execution before the later revision adopted it.
+    const links = rows.filter(r => r.event === "opening-link" && r.row === key && r.op === identity.op &&
+      r.resource === identity.resource && r.scope.revision === identity.revision && r.attempt === identity.attempt &&
+      r.scope.consumer === identity.consumer && r.scope.generation === identity.generation);
+    const direct = identity.resource === (key === "A0.1" ? input : expected.source);
+    const held = links.some(attach => attach.phase === "attach" && links.some(settle =>
+      (settle.phase === "satisfy" && direct && attach.sequence < end.sequence || settle.phase === "retain") &&
+      settle.edge === attach.edge && settle.sequence > Math.max(attach.sequence, end.sequence) &&
+      !links.some(detach => detach.edge === attach.edge && detach.phase === "detach" && detach.sequence > attach.sequence) &&
+      facts.openingAssociation?.(starts[0], end, attach, settle, through)));
+    if (!held) continue;
+    candidates.add(keyOf(identity.owner, identity.op, identity.resource));
+  }
+  return candidates.size === 1;
+}
+
+// A scheduled callback belongs to its original observation scope. Ask on a
+// later revision only when the unique live timer (and its actual optional
+// wake) reaches the next accepted/evaluated request of the same action.
+function carryGateTimers(bReady, gate, lifecycle, requested, accepted, checks, mark, prefix, budget) {
+  let timer = null, wake = null, waiting = null, lastWait = null, ambiguous = false, carried = null, pending = null;
+  const sameGateLife = (a, b) => a.page === b.page && a.action === b.action && a.incarnation === b.incarnation &&
+    a.consumer !== undefined && a.consumer === b.consumer && a.seekId === b.seekId;
+  const requests = new Map();
+  for (const entry of bReady) if (entry.record.request !== undefined) {
+    const id = observationRequestKey(entry.record);
+    if (!requests.has(id)) requests.set(id, []);
+    requests.get(id).push(entry);
+  }
+  const reset = () => { timer = wake = waiting = null; ambiguous = false; };
+  for (const entry of bReady) {
+    const r = entry.record;
+    // A next ask is only a candidate, not gate completion. Resolve it
+    // at its actual accepted evaluation/release, before any competing
+    // schedule, request or end of the original gate.
+    if (pending) {
+      if (entry === pending.completion) {
+        const { original, awakened, wait, next, receipt, evaluated, release } = pending;
+        if (continuedRevision(lifecycle, original.record.revision, next.record.revision, r.sequence,
+          { consumer: next.record.consumer, seekId: next.record.seekId })) {
+          const evidence = [next.source, receipt.source, evaluated.source, ...release ? [release.source] : [],
+            ...awakened ? [awakened.source] : []];
+          const fact = { state: "completed", noService: true, evidence: [original.source, ...evidence] };
+          mark(original, fact);
+          if (awakened) mark(awakened, fact);
+          carried = { key: prefix + ".6", wait };
+        }
+        pending = null;
+      } else if (r.phase === "requested" || r.gate === gate &&
+        (["scheduled", "woken", "ended", "released"].includes(r.phase) ||
+          r.phase === "evaluated" && entry !== pending.evaluated)) pending = null;
+    }
+    if (r.gate === gate && r.phase === "evaluated") {
+      const id = observationRequestKey(r);
+      const receipt = accepted.get(id);
+      lastWait = r.verdict === "wait" && receipt && receipt.record.sequence < r.sequence &&
+        sameGateLife(receipt.record, r) && !checks.get(r)?.invalid ? entry : null;
+    }
+    if (r.gate === gate && r.phase === "scheduled") {
+      if (timer) ambiguous = true;
+      else { timer = entry; waiting = lastWait; }
+      continue;
+    }
+    if (r.gate === gate && r.phase === "woken") {
+      if (!timer) continue;
+      if (wake || !sameObservationScope(timer.record, r) || !sameGateLife(timer.record, r)) ambiguous = true;
+      else wake = entry;
+      continue;
+    }
+    if (r.gate === gate && ["ended", "released"].includes(r.phase)) { reset(); lastWait = null; continue; }
+    if (!timer || r.phase !== "requested") continue;
+    const old = timer.record;
+    if (!ambiguous && waiting && sameGateLife(waiting.record, old) && waiting.record.sequence < old.sequence &&
+        old.revision < r.revision && r.revision === lifecycle.scope.revision && sameGateLife(old, r) && old.at <= r.at && (r.requestedAt >= old.dueAt || wake &&
+          wake.record.sequence < r.sequence && wake.record.at <= r.requestedAt) &&
+        continuedRevision(lifecycle, old.revision, r.revision, r.sequence, { consumer: r.consumer, seekId: r.seekId })) {
+      const id = observationRequestKey(r);
+      const receipt = accepted.get(id);
+      const list = requests.get(id) ?? [];
+      budget?.charge(list.length, entry.source, "gate-continuation");
+      const evaluations = list.filter(({ record }) => record.phase === "evaluated" && record.gate === gate);
+      const released = list.filter(({ record }) => record.phase === "released" && record.gate === gate);
+      const evaluated = evaluations.length === 1 ? evaluations[0] : null;
+      const release = released.length === 1 ? released[0] : null;
+      if (requested.get(id) === entry && receipt && receipt.record.sequence > r.sequence && sameGateLife(receipt.record, r) && evaluated &&
+        evaluated.record.sequence > receipt.record.sequence && sameGateLife(evaluated.record, r) && sameObservationScope(evaluated.record, r) &&
+        !checks.get(evaluated.record)?.invalid && !checks.get(receipt.record)?.invalid &&
+        (releases(evaluated.record.verdict) ? release && release.record.outcome === "released" &&
+          release.record.sequence > evaluated.record.sequence && sameGateLife(release.record, r) &&
+          sameObservationScope(release.record, r) && !checks.get(release.record)?.invalid : evaluated.record.verdict === "wait" && !released.length)) {
+        pending = { original: timer, awakened: wake, wait: waiting, next: entry, receipt, evaluated, release,
+          completion: release ?? evaluated };
+      }
+    }
+    reset();
+    lastWait = null;
+  }
+  return carried;
+}
+
 function observationAnalysis(entries, selected, lifecycle, marker, enabled, subtitleProvenance, budget, disputedChoices) {
   const result = { checks: new Map(), diagnostics: [], rules: new Map(), confirmed: new Set(), reportMissing: [], holdPending: [] };
   if (!enabled) return result;
@@ -695,6 +867,7 @@ function observationAnalysis(entries, selected, lifecycle, marker, enabled, subt
       require(prefix + ".6", entry, terminalDue, "waiting-gate-next-ask");
     }
   }
+  result.carriedGate = carryGateTimers(bReady, gate, lifecycle, requested, accepted, result.checks, mark, prefix, budget);
   const frameGroups = group(browser.filter(({ record }) => record.event === "frame-observation"), observationActionKey);
   for (const list of frameGroups.values()) frameProof(list, selected, lifecycle, result, mark);
   if (terminalDue && lifecycle.outcome === "success") {
@@ -912,11 +1085,15 @@ function operation(item, rule, decisions, facts) {
   const span = item.key === "C6" ? check?.frameSpan : item.key === "C6a" ? check?.tail : null;
   let state = own.map(record => isObservation(record) ? observedState(record, item.key, decisions.observationAnalysis.checks.get(record)) : status(record)).filter(Boolean).at(-1) ?? "unknown";
   if (check?.invalid && typed.length) state = "unknown";
+  const numbers = facts.operationFacts(evidence);
   const openingOps = own.filter(record => record.event === "opening-op");
-  const starts = openingOps.find(record => ["start", "dispatch", "demand", "acquire", "queue"].includes(record.phase));
   const ends = openingOps.findLast(record => ["end", "discard"].includes(record.phase));
-  const noWork = !starts && ends?.outcome === "success" && ends.reason === "route-not-used" &&
-    openingOps.some(record => record.phase === "milestone" && record.mark === "branch-selected" && record.reason === ends.reason && record.sequence < ends.sequence);
+  const starts = openingOps.find(record => ["start", "dispatch", "demand", "acquire", "queue"].includes(record.phase) ||
+    record.phase === "suspend" && numbers.openingLifecycleValid && own.some(link => link.event === "opening-link" &&
+      link.phase === "attach" && (!ends || link.sequence < ends.sequence) &&
+      link.row === record.row && link.op === record.op && link.resource === record.resource));
+  const disposition = !starts && numbers.disposition;
+  const noWork = Boolean(disposition);
   const openingComplete = !ends || starts && starts.sequence < ends.sequence || noWork;
   const jobs = own.filter(record => record.event === "job");
   const jobStart = jobs.find(record => ["start", "begin"].includes(record.phase));
@@ -938,7 +1115,14 @@ function operation(item, rule, decisions, facts) {
   }
   // Supporting result, response, and frame evidence must not clone the
   // physical sample from its original measured operation.
-  const numbers = facts.operationFacts(evidence);
+  const allocationHeld = item.key === "Memory" && numbers.allocationHeld;
+  const retainedAllocation = allocationHeld && numbers.allocationDemandReleased;
+  if (allocationHeld) {
+    state = "executing";
+    numbers.work = null; numbers.service = null;
+    numbers.bounds.end = emptyBounds().end;
+    numbers.reason = "allocation-held-at-cut";
+  }
   if (decisions.clockWitnesses && item.key === "Age") {
     const clock = entries.findLast(entry => entry.record.event === "clock" && entry.record.incarnation === item.identity.owner);
     const witnesses = clock && facts.clockEvidence?.(clock.source);
@@ -950,7 +1134,8 @@ function operation(item, rule, decisions, facts) {
   const openingDemand = facts.openingDemand?.(evidence);
   if (openingDemand === "retained") state = "cached";
   if (openingDemand === "detached") state = "cancelled";
-  if (openingDemand === "pending" || openingDemand === "conflicted" || noWork) state = "unknown";
+  if (openingDemand === "pending" || openingDemand === "conflicted") state = "unknown";
+  else if (noWork) state = disposition === "cache" ? "cached" : disposition === "blocked" ? "blocked" : "unknown";
   if (openingDemand || noWork) { numbers.work = null; numbers.service = null; numbers.bounds = emptyBounds(); }
   if (check?.invalid || check?.noService) { numbers.work = null; numbers.service = null; numbers.bounds = emptyBounds(); }
   for (const reference of [...check?.evidence ?? [], ...span?.evidence ?? []]) addEvidence(reference);
@@ -963,7 +1148,12 @@ function operation(item, rule, decisions, facts) {
   const scopedDemand = Boolean(parseStart) || own.some(record => record.event === "opening-link" && record.phase === "attach" ||
     record.event === "dependency" && record.phase === "attach");
   const priorSubtitle = typed.some(record => record.event === "subtitle-observation") && rule.reason === "explicit-subtitle-off";
-  const applicability = noWork && rule.reason === "verified-native-route-disposition" || state === "cached" || rule.applicability === "excluded" && !priorSubtitle && (typed.length > 0 || !terminal.has(state)) && !scopedDemand ?
+  const explicitNotRequired = disposition === "not-required" && own.some(record => record.event === "opening-state" &&
+    record.state === "inapplicable" && record.reason === "not-required" && record.sequence > ends.sequence &&
+    record.scope.revision === item.identity.revision && record.scope.consumer === item.identity.consumer &&
+    record.scope.generation === item.identity.generation && record.attempt === item.identity.attempt);
+  const applicability = disposition === "route" && rule.reason === "verified-native-route-disposition" || explicitNotRequired ||
+    state === "cached" || rule.applicability === "excluded" && !priorSubtitle && (typed.length > 0 || !terminal.has(state)) && !scopedDemand ?
     "excluded" : rule.applicability === "required" || scopedDemand || state !== "unknown" && state !== "eligible" ?
       "required" : rule.applicability;
   const demandReleased = own.some(record => ["opening-link", "dependency"].includes(record.event) && record.phase === "detach");
@@ -973,7 +1163,7 @@ function operation(item, rule, decisions, facts) {
     facts.physical?.jobs?.some(job => job.owner === item.identity.owner &&
       job.job === (item.identity.job ?? item.identity.op) && job.dependants.some(dependant =>
         dependant.page !== item.identity.page || dependant.action !== item.identity.action)));
-  const awaitingTerminal = Boolean(startedWithoutTerminal && !otherDemand);
+  const awaitingTerminal = Boolean(startedWithoutTerminal && !otherDemand && !retainedAllocation);
   const settled = !awaitingTerminal && !check?.invalid && (terminal.has(state) || explicitUnknown.has(reason) && own.some(record =>
     ["opening-state", "opening-work", "delivery-edge", "work-service"].includes(record.event)));
   const work = applicability === "excluded" ? null : numbers.work;
@@ -981,7 +1171,7 @@ function operation(item, rule, decisions, facts) {
   return { value: { key: item.key, identity: item.identity, applicability, state: applicability === "excluded" && state !== "cached" ?
     "not-applicable" : state, evidence, work, service, bounds: span?.bounds ?? numbers.bounds ?? emptyBounds(), reason,
     ...typed.length ? { observations: typed.map(record => { const { version: _version, ...observation } = record; return observation; }) } : {} },
-  settled, openingComplete, awaitingTerminal, scopedDemand };
+  settled, openingComplete, awaitingTerminal, scopedDemand, retainedAllocation };
 }
 
 function frameScopeOperations(queries, terminalDue, diagnostics) {
@@ -1041,6 +1231,7 @@ export function projectOperations(entries, selected, lifecycle, facts, focused, 
   for (const row of inventory.rows) dueByKey.set(row.key, activation(row, selected, decisions));
   const byKey = new Map();
   const scopedRevision = lifecycle.scope.revision;
+  const entriesBySlot = new Map(entries.map(entry => [slot(entry.record.incarnation, entry.record.sequence), entry]));
   for (const item of represented.values()) {
 
     const isCurrent = item.identity.revision === scopedRevision && currentOccurrenceScope(item.identity, lifecycle.scope);
@@ -1069,7 +1260,7 @@ export function projectOperations(entries, selected, lifecycle, facts, focused, 
     const terminalDue = Boolean(decisions.terminal && isCurrent && (observed.scopedDemand || rule.due));
     const missingBegin = !observed.openingComplete && (!marker || decisions.terminal || rule.due);
     const missingEnd = observed.awaitingTerminal && (terminalDue || rule.due);
-    const unaccounted = rule.due && !observed.settled && lifecycle.outcome === "success";
+    const unaccounted = rule.due && !observed.settled && !observed.retainedAllocation && lifecycle.outcome === "success";
     if ((missingBegin || missingEnd || unaccounted) && observed.value.applicability === "required") {
       const code = missingEnd && !missingBegin ? "missing-terminal" : "missing-operation";
       if (missingEnd) observed.value.reason = "missing-terminal";
@@ -1093,7 +1284,9 @@ export function projectOperations(entries, selected, lifecycle, facts, focused, 
       (!decisions.releasedObservations || rule.applicability !== "excluded" || value.applicability === "excluded") &&
       (rule.identity === undefined || (key === "B4.alloc" ? ["owner", "consumer", "generation", "seekId", "request", "op"] : ["owner", "track", "selection"])
         .every(field => rule.identity[field] === undefined || (value.identity[field] ?? null) === rule.identity[field])));
-    if (current || group.length === 0 && marker && rule.applicability === "undecided") continue;
+    if (current || observation.carriedGate?.key === key && observation.carriedGate.wait === rule.witness ||
+      immutablePrerequisite(key, group, lifecycle, entriesBySlot, marker, budget, facts) ||
+      group.length === 0 && marker && rule.applicability === "undecided") continue;
     const due = rule.due;
     const state = rule.applicability === "required" ? due ? "unknown" : "eligible" :
       rule.applicability === "undecided" ? "unknown" : "not-applicable";

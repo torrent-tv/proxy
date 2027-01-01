@@ -27,23 +27,83 @@ function makeModel(kind, owner, job, resource, qualifier = null) {
     intervals: [], work: null, service: null, evidence: [], reason: null };
 }
 
+// These are dispositions at a diagnostic owner, not alternatives to a
+// missing execution lifecycle. The marker/cache/state and terminal must
+// belong to the same native operation and clock segment.
+function openingDisposition(model, end, epochs) {
+  const r = end.record;
+  if (r.phase !== 'end') return null;
+  const before = model.entries.filter(entry => entry.record.sequence < r.sequence && entry.record.at <= r.at &&
+    epochs.of(entry) === epochs.of(end));
+  const markers = before.filter(({ record }) => record.event === 'opening-op' && record.phase === 'milestone');
+  const branch = reason => markers.filter(({ record }) => record.mark === 'branch-selected' && record.reason === reason);
+  // Preserve the existing route disposition: a browser may first retain it
+  // after its terminal. That still needs independent route applicability.
+  if (r.outcome === 'success' && r.reason === 'route-not-used' && branch(r.reason).length === 1) {
+    return { kind: 'route', reason: r.reason };
+  }
+  const active = new Map(), disputed = new Set();
+  for (const entry of before) {
+    const record = entry.record;
+    if (record.event !== 'opening-link') continue;
+    const prior = active.get(record.edge);
+    if (record.phase === 'attach') {
+      if (prior) disputed.add(record.edge);
+      else active.set(record.edge, entry);
+    } else if (prior && !sameOpeningEdge(prior.record, record)) disputed.add(record.edge);
+    else if (record.phase === 'detach') active.delete(record.edge);
+  }
+  const attached = [...active.values()].filter(entry => !disputed.has(entry.record.edge));
+  if (!attached.length) return null;
+  const proof = (kind, reason, witnessed = attached) => witnessed.length ? { kind, reason, attached: witnessed } : null;
+  const beforeMarker = marker => attached.filter(entry => entry.record.sequence < marker.record.sequence);
+
+  if (r.outcome === 'success') {
+    if (r.row === 'A4' && [undefined, 'already-held'].includes(r.reason) && branch('already-held').length === 1) return proof('held', 'already-held', beforeMarker(branch('already-held')[0]));
+    if (r.row === 'A9' && r.reason === 'not-required' && branch(r.reason).length === 1) return proof('not-required', r.reason, beforeMarker(branch(r.reason)[0]));
+    if (['P3', 'P5'].includes(r.row)) {
+      const expected = r.row === 'P3' ? ['container', 'returned-container'] : ['keyframes', 'answer-returned'];
+      const returned = before.filter(({ record }) => record.event === 'opening-cache' && record.cache === 'hit' &&
+        record.kind === expected[0] && record.proof === expected[1]);
+      if (returned.length === 1) {
+        return proof('cache', 'cache-hit', beforeMarker(returned[0]));
+      }
+    }
+  }
+  if (r.outcome === 'no-change' && r.reason === 'no-change' && ['P4', 'P4.1', 'P4.2'].includes(r.row) &&
+      markers.filter(({ record }) => record.mark === 'no-change' &&
+        (record.reason === undefined && r.row === 'P4' || record.reason === 'no-change' ||
+          r.row === 'P4.2' && record.reason === 'stale-result')).length === 1) return proof('no-change', r.reason);
+  if (r.outcome === 'skipped' && (r.row === 'X1' && r.reason === 'skipped-native' ||
+      ['P4', 'P4.1'].includes(r.row) && r.reason === 'not-reached') && branch(r.reason).length === 1) return proof('skipped', r.reason);
+  if (r.row === 'P4.2' && r.outcome === 'pending' && ['dependency-pending', 'source-ranges-missing'].includes(r.reason)) {
+    const blocked = before.filter(({ record }) => record.event === 'opening-state' && record.state === 'blocked' &&
+      record.reason === r.reason && same(record, r, ['output', 'segment']) &&
+      attached.some(({ record: attach }) => same(attach.scope, record.scope, actionFields) &&
+        same(attach, record, ['attempt', 'request']) && attach.sequence < record.sequence));
+    if (blocked.length === 1) {
+      const reading = blocked[0].record;
+      return proof('blocked', r.reason, attached.filter(({ record: attach }) =>
+        same(attach.scope, reading.scope, actionFields) && same(attach, reading, ['attempt', 'request']) && attach.sequence < reading.sequence));
+    }
+  }
+  return null;
+}
+
 function lifecycle(model, epochs, diagnostics) {
   const isGeneric = model.kind === 'job';
   const events = model.entries.filter(({ record }) => record.event === (isGeneric ? 'job' : 'opening-op'));
   let phase = null;
   let previousState = 'unknown';
-  let branch = null;
   for (const entry of events) {
     const record = entry.record;
-    if (!isGeneric && !model.start && !phase && !model.end && !model.disposition && record.phase === 'milestone' &&
-        record.mark === 'branch-selected' && record.reason === 'route-not-used') branch = entry;
-    if (!isGeneric && branch && !model.start && !phase && !model.end && !model.disposition && model.lifecycleValid &&
-        record.phase === 'end' && record.outcome === 'success' && record.reason === 'route-not-used' &&
-        epochs.of(branch) === epochs.of(entry) && branch.record.sequence < record.sequence && branch.record.at <= record.at) {
-      // A witnessed local no-work disposition is not an executing lifecycle.
-      // Only the independent scoped route proof may exclude the operation.
+    const disposition = !isGeneric && !model.start && !phase && !model.end && !model.disposition && model.lifecycleValid &&
+      openingDisposition(model, entry, epochs);
+    if (disposition) {
       model.disposition = entry;
-      model.reason = 'route-not-used';
+      model.dispositionProof = disposition;
+      model.reason = disposition.reason;
+      model.state = disposition.kind === 'cache' ? 'cached' : disposition.kind === 'blocked' ? 'blocked' : 'unknown';
       continue;
     }
     if (model.end || model.disposition || record.phase === 'suspend' && (isGeneric && !model.start || previousState === 'paused') ||
@@ -103,17 +163,23 @@ function openingEdgeAuthorities(entries) {
     const id = openingEdgeKey(record);
     const first = edges.get(id);
     if (!first) edges.set(id, { record, conflicted: false });
-    else if (!sameOpeningEdge(first.record, record)) first.conflicted = true;
+    else if (!sameOpeningEdge(first.record, record)) {
+      first.conflicted = true;
+      first.conflictSequence ??= record.sequence;
+    }
   }
   return edges;
 }
 
-function dependants(model, terminals, diagnostics, audit = false, openingEdges = new Map()) {
+function dependants(model, terminals, diagnostics, epochs, audit = false, openingEdges = new Map()) {
   const history = audit ? [] : null;
   const attached = new Map();
   const allScopes = new Map();
   const pending = new Map();
+  const allocationDetaches = model.kind === 'job' && model.resource === 'input-memory' ? new Map() : null;
   model.openingDemands = new Map();
+  model.openingAssociations = new Map();
+  const retired = new Set();
   model.satisfactionDemands = new Map();
   let cacheHit = null;
   let cacheIndex = 0;
@@ -139,10 +205,12 @@ function dependants(model, terminals, diagnostics, audit = false, openingEdges =
       continue;
     }
     while (cacheIndex < cacheEntries.length && cacheEntries[cacheIndex].record.sequence < record.sequence) cacheHit = cacheEntries[cacheIndex++];
-    const completed = model.lifecycleValid && model.end?.record.outcome === 'success' && model.end.record.sequence < record.sequence;
-    const afterEnd = model.kind === 'opening' && model.end && model.end.record.sequence < record.sequence;
+    const terminal = model.end ?? model.disposition;
+    const completed = model.lifecycleValid && terminal?.record.outcome === 'success' && terminal.record.sequence < record.sequence;
+    const afterEnd = model.kind === 'opening' && (model.end ||
+      ['held', 'not-required', 'cache'].includes(model.dispositionProof?.kind)) && terminal.record.sequence < record.sequence;
     const sameCoordinates = candidate => candidate && tuple(candidate.coordinates) === tuple(coordinates) && candidate.key === key;
-    if (afterEnd && record.phase === 'attach' && !prior && !pending.has(id) && completed) {
+    if (afterEnd && record.phase === 'attach' && !prior && !retired.has(id) && !pending.has(id) && completed) {
       pending.set(id, { coordinates, key, source: entry });
       certify(entry, 'pending');
       continue;
@@ -152,7 +220,7 @@ function dependants(model, terminals, diagnostics, audit = false, openingEdges =
       const browser = record.producer === 'browser';
       const currentCache = cacheHit && (!waiting || cacheHit.record.sequence > waiting.source.record.sequence) &&
         compatible(cacheHit.record, record, ['attempt', 'request', 'track', 'item', 'selection', 'output', 'segment']);
-      if (!completed && !currentCache || prior || waiting && !sameCoordinates(waiting) || !browser && !currentCache) {
+      if (!completed && !currentCache || prior || retired.has(id) || waiting && !sameCoordinates(waiting) || !browser && !currentCache) {
         diagnostics.push(diagnostic('invalid-order', entry, { field: 'phase' }));
         continue;
       }
@@ -162,6 +230,7 @@ function dependants(model, terminals, diagnostics, audit = false, openingEdges =
         history.push(demand.history);
       }
       for (const source of demand.retainedSources) certify(source, 'retained');
+      if (waiting) model.openingAssociations.set(entryKey(entry), waiting.source);
       pending.delete(id);
       attached.set(id, demand);
       allScopes.set(key, coordinates);
@@ -173,7 +242,7 @@ function dependants(model, terminals, diagnostics, audit = false, openingEdges =
       continue;
     }
     if (record.phase === 'attach' || record.phase === 'retain') {
-      if (prior || model.end && model.end.record.sequence < record.sequence && record.phase !== 'retain') {
+      if (prior || retired.has(id) || model.end && model.end.record.sequence < record.sequence && record.phase !== 'retain') {
         diagnostics.push(diagnostic('invalid-order', entry, { field: 'phase' }));
         continue;
       }
@@ -184,6 +253,7 @@ function dependants(model, terminals, diagnostics, audit = false, openingEdges =
       }
       attached.set(id, demand);
       allScopes.set(key, coordinates);
+      allocationDetaches?.delete(id);
     } else if (['detach', 'satisfy'].includes(record.phase)) {
       // A pending post-completion binding may be withdrawn, but historical
       // completion alone cannot satisfy it. Foreign identities were already
@@ -196,8 +266,18 @@ function dependants(model, terminals, diagnostics, audit = false, openingEdges =
         if (history) history.push({ identity: waiting.coordinates, state: 'detached', evidence: [waiting.source.source, entry.source] });
         continue;
       }
-      if (!prior?.active || record.event === 'opening-link' && !sameCoordinates(prior) || record.phase === 'satisfy' &&
-          (prior.retainedSources || !model.end || model.end.record.sequence >= record.sequence || model.end.record.outcome !== 'success')) {
+      // The input owner explicitly retires the original already-satisfied
+      // association once. It does not undo the operation's completed work.
+      const retiringInput = record.event === 'opening-link' && record.phase === 'detach' &&
+        ['A0.0', 'A0.1', 'A0.2', 'A1'].includes(record.row) && prior?.satisfied &&
+        prior.satisfied.record.sequence < record.sequence && sameCoordinates(prior) &&
+        epochs.of(prior.satisfied) === epochs.of(entry);
+      const dispositionAttach = !model.dispositionProof?.attached ||
+        model.dispositionProof.attached.includes(prior?.source);
+      if ((!prior?.active && !retiringInput) || record.event === 'opening-link' && !sameCoordinates(prior) || record.phase === 'satisfy' &&
+          (prior.retainedSources || !terminal || terminal.record.sequence >= record.sequence || terminal.record.outcome !== 'success' ||
+            record.event === 'opening-link' && (!completed || !dispositionAttach || epochs.of(terminal) !== epochs.of(entry) ||
+              epochs.of(prior.source) !== epochs.of(terminal) || model.disposition && prior.source.record.sequence >= terminal.record.sequence))) {
         diagnostics.push(diagnostic('missing-dependency', entry, { field: 'phase' }));
         continue;
       }
@@ -206,6 +286,12 @@ function dependants(model, terminals, diagnostics, audit = false, openingEdges =
         prior.history.evidence.push(entry.source);
       }
       if (record.phase === 'detach') {
+        if (retiringInput) {
+          retired.add(id);
+          certify(prior.source, 'detached');
+          certify(prior.satisfied, 'detached');
+          certify(entry, 'detached');
+        }
         // Retract certification on every accepted attach/retain source of
         // this exact demand, not merely the new detach record. Their original
         // physical evidence and historical state remain inspectable.
@@ -214,10 +300,13 @@ function dependants(model, terminals, diagnostics, audit = false, openingEdges =
           certify(entry, 'detached');
         }
         attached.delete(id);
+        allocationDetaches?.set(id, entryKey(entry));
       } else {
         prior.active = false;
+        prior.satisfied = entry;
         model.satisfied.push(entry);
         model.satisfactionDemands.set(entry, prior.source);
+        if (record.event === 'opening-link') model.openingAssociations.set(entryKey(entry), prior.source);
       }
     }
   }
@@ -236,6 +325,7 @@ function dependants(model, terminals, diagnostics, audit = false, openingEdges =
   for (const demand of pending.values()) diagnostics.push(diagnostic('missing-dependency', demand.source, { field: 'retain' }));
   model.dependants = [...new Map([...attached.values()].map(item => [item.key, item.coordinates])).values()];
   model.scopeWitnesses = [...allScopes.values()];
+  if (allocationDetaches) model.allocationDetaches = new Set(allocationDetaches.values());
   if (history) model.demandHistory = history;
 }
 
@@ -453,7 +543,7 @@ export function buildPhysical(input, opts = {}) {
     if (model.kind === 'delivery') deliveryLifecycle(model, epochs, diagnostics);
     else {
       lifecycle(model, epochs, diagnostics);
-      dependants(model, terminals, diagnostics, opts.audit === true, openingEdges);
+      dependants(model, terminals, diagnostics, epochs, opts.audit === true, openingEdges);
     }
     model.evidence = locators(model.entries.map(entry => entry.source));
   }
@@ -462,8 +552,8 @@ export function buildPhysical(input, opts = {}) {
     attach(model, entry);
     model.evidence = [entry.source];
   }
-  const shared = projectWork(entries, models, genericJobs, entryModels, epochs, diagnostics);
-  const resources = projectResources(entries, models, genericJobs, shared, epochs, diagnostics);
+  const work = projectWork(entries, models, genericJobs, entryModels, epochs, diagnostics);
+  const resources = projectResources(entries, models, genericJobs, work, epochs, diagnostics);
   const graph = buildGraph(entries, models, entryModels, genericJobs, openingJobs, opts, epochs, diagnostics);
   const jobs = [...models.values()].map(model => ({ id: model.id, owner: model.owner, job: model.job, resource: model.resource,
     dependants: model.dependants, state: model.state, intervals: model.intervals, work: model.work, service: model.service,
@@ -484,7 +574,15 @@ export function buildPhysical(input, opts = {}) {
     const endAt = ['delivery', 'observation'].includes(model.kind) ? model.intervals.findLast(span => span.end !== null)?.end : undefined;
     const start = model.start ? queryBounds(model.start, startAt) : emptyBounds();
     const end = model.end ? queryBounds(model.end, endAt) : emptyBounds();
-    return { work: model.work, service: model.service, bounds: { start, end }, reason: model.reason };
+    const disposition = model.lifecycleValid && model.dispositionProof &&
+      (!model.dispositionProof.attached || model.dispositionProof.attached.some(entry => evidence.some(source =>
+        source.owner === entry.record.incarnation && source.sequence === entry.record.sequence)) ||
+        evidence.some(source => model.openingDemands.get(tuple(source.owner, source.sequence)) === 'retained')) ?
+      model.dispositionProof.kind : null;
+    const allocationHeld = model.allocationHeld && !model.end;
+    return { work: model.work, service: model.service, bounds: { start, end }, reason: model.reason,
+      ...(model.kind === 'opening' ? { openingLifecycleValid: model.lifecycleValid, disposition } : {}),
+      ...(allocationHeld ? { allocationHeld, allocationDemandReleased: evidence.some(source => model.allocationDetaches?.has(tuple(source.owner, source.sequence))) } : {}) };
   }
   function openingDemand(evidence) {
     let pending = false, detached = false, conflicted = false;
@@ -498,10 +596,27 @@ export function buildPhysical(input, opts = {}) {
     }
     return conflicted ? 'conflicted' : pending ? 'pending' : detached ? 'detached' : null;
   }
+  // The immutable input may outlive its original revision, but only
+  // an accepted native association can carry it. A later retirement does
+  // not erase historical completion, and neither does a conflict which
+  // lies strictly after the selected prefix.
+  function openingAssociation(start, end, attach, settle, through) {
+    const byRecord = record => tuple(record.incarnation, record.sequence);
+    const model = entryModels.get(byRecord(settle));
+    const accepted = model?.openingAssociations?.get(byRecord(settle));
+    const authority = openingEdges.get(openingEdgeKey(settle));
+    return Boolean(model?.kind === 'opening' && model.lifecycleValid && model.start && model.end &&
+      model.end.record.outcome === 'success' && accepted && authority &&
+      (authority.conflictSequence === undefined || authority.conflictSequence > through) &&
+      byRecord(model.start.record) === byRecord(start) && byRecord(model.end.record) === byRecord(end) &&
+      byRecord(accepted.record) === byRecord(attach) && sameOpeningEdge(attach, settle) &&
+      epochs.of(model.start) === epochs.of(model.end) && epochs.of(model.end) === epochs.of(accepted) &&
+      epochs.of(model.end) === epochs.at({ owner: settle.incarnation, sequence: settle.sequence }));
+  }
   function createQuery() {
     const query = graph.createQuery();
     return { physical, diagnostics: query.diagnostics,
-      operationFacts: evidence => operationFacts(evidence, query.bounds), openingDemand, clockEvidence: query.clockEvidence, criticalPath: query.criticalPath };
+      operationFacts: evidence => operationFacts(evidence, query.bounds), openingDemand, openingAssociation, clockEvidence: query.clockEvidence, criticalPath: query.criticalPath };
   }
-  return { physical, diagnostics, operationFacts, openingDemand, clockEvidence: graph.clockEvidence, criticalPath: graph.criticalPath, createQuery };
+  return { physical, diagnostics, operationFacts, openingDemand, openingAssociation, clockEvidence: graph.clockEvidence, criticalPath: graph.criticalPath, createQuery };
 }

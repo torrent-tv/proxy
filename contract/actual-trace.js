@@ -252,6 +252,20 @@ export function readActualContext(raw) {
   return Object.fromEntries(CONTEXT.map(key => [key, raw[key]]));
 }
 
+// Only a native proxy stream and its numeric time origin can identify a
+// transport clock. A role alias is not an incarnation.
+const nativeClockOwner = value => opaque(value) && value !== "unknown" && value !== "proxy";
+const nativeClockEpoch = value => typeof value === "string" && /^\d{1,16}(?:\.\d{1,6})?$/.test(value) &&
+  number(Number(value)) && String(Number(value)) === value;
+
+/** Read the exact response-bound clock identity, not an ambient request scope. */
+export function readTraceClock(raw) {
+  if (!object(raw) || !only(raw, [...CONTEXT, "owner", "epoch"]) ||
+      !nativeClockOwner(raw.owner) || !nativeClockEpoch(raw.epoch)) return null;
+  const context = readActualContext(Object.fromEntries(CONTEXT.map(key => [key, raw[key]])));
+  return context ? { ...context, owner: raw.owner, epoch: raw.epoch } : null;
+}
+
 function ownAction(record) {
   return opaque(record.page) && opaque(record.action);
 }
@@ -561,10 +575,17 @@ function validateVariant(record) {
             unit(record.unit) && fields.every(key => number(record[key])) && record.sampleStart <= record.sampleEnd &&
             record.sampleEnd <= record.at && validServiceProgress(record) && record.reason === undefined);
     }
+    case "clock-witness":
+      return only(record, [...BASE, ...CONTEXT, "owner", "epoch", "phase", "boundaryAt"]) &&
+        readTraceClock(Object.fromEntries([...CONTEXT, "owner", "epoch"].map(key => [key, record[key]]))) !== null &&
+        number(record.boundaryAt) && record.boundaryAt <= record.at &&
+        (record.producer === "browser" ? record.incarnation === record.page && oneOf(phase, ["send", "receipt"]) :
+          record.producer === "proxy" && record.incarnation === record.owner && oneOf(phase, ["accept", "prepare"]));
     case "clock":
-      return only(record, [...BASE, "page", "action", "request", "revision", "seekId", "epoch", "owner", "receivedAt", "captureStart", "captureEnd", "preparedAt",
+      return only(record, [...BASE, ...CONTEXT, "epoch", "owner", "receivedAt", "captureStart", "captureEnd", "preparedAt",
         "sentAt", "receiptAt", "ageMinMs", "ageMaxMs", "reason"]) &&
-        ownAction(record) && identity(record.request) && ordinal(record.revision) && seekName(record.seekId) && epoch(record.epoch) && opaque(record.owner) && validClock(record);
+        ownAction(record) && identity(record.request) && ordinal(record.revision) && seekName(record.seekId) &&
+        (record.consumer === undefined || opaque(record.consumer)) && epoch(record.epoch) && opaque(record.owner) && validClock(record);
     case "loss":
     case "discontinuity":
       return only(record, [...BASE, "reason", "count", "owner"]) && OPENING_REASON.has(record.reason) &&

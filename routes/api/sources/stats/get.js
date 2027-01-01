@@ -1,5 +1,6 @@
 import { escapeLogLine, logger } from "../../../../utils/logger.js";
 import { performance } from "node:perf_hooks";
+import { traceSnapshotTransport } from "../../../../utils/wait-trace.js";
 import { replyProblem, statusOf } from "../../../../services/server/http-responses.js";
 
 /**
@@ -55,9 +56,9 @@ export async function handleApiSourceStatsGet(req, reply, { sourceRegistry, torr
     const valid = capture?.validity === "valid" && capture.owner === "torrent-worker" && capture.clock === "performance" &&
       Number.isFinite(capture.clockEpoch) && Number.isSafeInteger(capture.revision) &&
       Number.isFinite(capture.startedAt) && Number.isFinite(capture.completedAt) && capture.completedAt >= capture.startedAt;
-    return { clockEpoch: performance.timeOrigin, snapshotClockEpoch: capture?.clockEpoch ?? null,
+    return traceSnapshotTransport(req, { clockEpoch: performance.timeOrigin, snapshotClockEpoch: capture?.clockEpoch ?? null,
       requestReceivedAtProxyMs, snapshotStartedAtProxyMs: valid ? capture.startedAt : null,
-      snapshotCompletedAtProxyMs: valid ? capture.completedAt : null, responsePreparedAtProxyMs: performance.now() };
+      snapshotCompletedAtProxyMs: valid ? capture.completedAt : null, responsePreparedAtProxyMs: performance.now() });
   };
   const pending = (reason, capture = null) => {
     const frameForecast = frameForecastOf(reason);

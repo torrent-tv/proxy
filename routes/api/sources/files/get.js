@@ -2,7 +2,7 @@ import { performance } from "node:perf_hooks";
 import { contentsOf } from "../../../../services/torrent/Contents.js";
 import { escapeLogLine, logger } from "../../../../utils/logger.js";
 import { isStated } from "../../../../utils/own-words.js";
-import { openingForRequest } from "../../../../utils/wait-trace.js";
+import { openingForRequest, traceSnapshotTransport } from "../../../../utils/wait-trace.js";
 import { replyProblem } from "../../../../services/server/http-responses.js";
 
 /**
@@ -109,8 +109,8 @@ export async function handleApiSourceFilesGet(req, reply, { sourceRegistry, torr
     return frameForecast ? { ...file, frameForecast } : file;
   });
   const responsePreparedAtProxyMs = performance.now();
-  return reply.send({ name, infoHash, files, items, shape, ...(frameScope ? { sourceSnapshotTransport: {
+  return reply.send({ name, infoHash, files, items, shape, ...(frameScope ? { sourceSnapshotTransport: traceSnapshotTransport(req, {
     clockEpoch: performance.timeOrigin, snapshotClockEpoch: performance.timeOrigin,
     requestReceivedAtProxyMs, snapshotStartedAtProxyMs, snapshotCompletedAtProxyMs, responsePreparedAtProxyMs
-  } } : {}) });
+  }) } : {}) });
 }

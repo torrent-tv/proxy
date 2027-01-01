@@ -998,6 +998,20 @@ stable until release; capacity refuses further aliases with explicit loss. A
 late-traced acquisition uses the original owner-captured start and reports
 missing earlier evidence.
 
+#### Exact request clock witnesses
+
+`clock-witness` names `page`, `action`, `revision`, `consumer`, `seekId` and
+`request`, the native proxy incarnation `owner` and its performance time
+origin `epoch`. Its phase is `accept` or `prepare` on the proxy and `send` or
+`receipt` in the browser. `boundaryAt` is the captured mark on the emitting
+clock; `at` is when the evidence was written. The proxy uses its route receive
+and response preparation marks, even when the ordinary opening hook marks
+occur at other instants. The browser may learn the native proxy identity on
+the reply, so its captured send is published with receipt before the clock
+observation, not backdated. These records do not replace or repeat an
+`opening-witness`. Only a complete exact request quartet can place the remote
+clock; an old role alias, missing identity or incompatible epoch cannot.
+
 #### Readiness, subtitles, frames and display
 
 The observation rows identify the browser `page`, `action`, `revision` and

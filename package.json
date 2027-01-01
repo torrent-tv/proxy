@@ -1,6 +1,6 @@
 {
   "name": "@torrent-tv/proxy",
-  "version": "2.123.5",
+  "version": "2.123.6",
   "description": "Torrent proxy client that exposes webseed-like HTTP stream endpoint.",
   "license": "GPL-3.0-or-later",
   "repository": {
@@ -54,7 +54,12 @@
     "scripts/first-frame-trace/physical-utils.js",
     "scripts/first-frame-trace/physical-work.js",
     "scripts/first-frame-trace/physical.js",
-    "scripts/first-frame-trace/report.js"
+    "scripts/first-frame-trace/report.js",
+    "scripts/first-frame-trace/indexed-admission.js",
+    "scripts/first-frame-trace/indexed-admission-proofs.js",
+    "scripts/first-frame-trace/indexed-admission-remote.js",
+    "scripts/first-frame-trace/chunk-dependencies.js",
+    "scripts/first-frame-trace/chunked-audit.js"
   ],
   "scripts": {
     "start": "node ./bin/cli.js",

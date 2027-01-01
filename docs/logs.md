@@ -1593,3 +1593,53 @@ value is the earlier assertion. `cuts` contains the admitted-prefix facts
 and estimate without embedding another copy of the full graph. Resource
 limits are explicit invalid results, never a partial graph represented as
 complete. Standard mode and its inline report retain their existing limits.
+
+For a complete, checkpointed offline replay of the selected action, use
+`--audit --all-cuts` instead of the selected-cut options. For example:
+
+```sh
+node scripts/check-first-frame-trace.mjs --audit --all-cuts --scenario scenario.json \
+  --page PAGE --action ACTION --output-dir audit-session --chunk-markers 8 --chunk-ms 15000
+```
+
+Each invocation evaluates at most eight tasks by default, stopping sooner
+when the soft 15-second chunk budget has elapsed between completed tasks.
+Use the same arguments with `--resume` to continue an existing session.
+Count and duration options may be changed without changing the evidence
+semantics. No background replay or network request is started. Exit 1
+with `runStatus: pending` means more checkpointed work remains, not that
+the entire evidence verdict is known. Stop on `blocked` (exit 2). A
+`finished` session may still have incomplete evidence (exit 1).
+
+The initialization identity is sealed before global analysis; the immutable
+session manifest binds the analyzer bytes, exact raw manifest, validated
+capture digests, selectors and query limits. If initialization was interrupted
+before global publication, resume can restart that uncommitted phase using
+its initialization identity or a verified dead checker lock. Unrelated files
+are refused. Every committed cut or retrospective native proof has its own
+checked descriptor and parts;
+resume validates their integrity and reconstructs admission indexes, not
+previous expensive cut or proof results. `session.json` contains the global
+graph and planned marker journal; committed cut/proof descriptors establish
+which marks were evaluated. `final.json` provides retrospective operations
+and the final evidence verdict. Interrupted unpublished staging does not
+count as a completed task. Keep the entire private output directory intact.
+
+The checker reuses physical, operation and coverage results when their
+proven dependency tokens and marker context are unchanged. The first
+implementation still invokes the released batch reducers on affected or
+conservatively invalidated input groups, including distinct native focused
+proof selectors; it does not claim complete differential graph processing.
+A reused physical graph starts each affected cut query with its original
+construction comparison budget and diagnostics, never the previous cut's
+consumed budget or query failures.
+Native sequence proof reuse follows the ordinary inspector's first proof
+at that sequence. The retrospective proof phase is separate. An admitted
+native selector whose contract reducer returns no proof has status
+`proof-omitted` and `proofCoverage: false`; it cannot produce a complete
+session verdict. A missing native marker, source loss or unknown physical
+observation remains missing or unknown; finishing replay is not evidence
+that these gaps are fixed.
+The summary reports actual task throughput, peak resident memory, NDJSON
+part bytes, free disk space and batch/reuse counters. The soft chunk timer
+is not a hard bound on an individual synchronous contract proof.

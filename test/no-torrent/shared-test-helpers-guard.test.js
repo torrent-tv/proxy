@@ -64,6 +64,8 @@ const ABOUT_A_RUNTIME_DIRECTORY = new Set([
   "client-log-file.test.js", // the client log directory: its files by name
   "copy-piece-boundary-proof.test.js", // the segment store's directory: named notices do not rescan it
   "even-grid-cut-by-list.test.js", // the encode directory: what a cut removes
+  "first-frame-trace-chunked-audit.test.js", // generated audit checkpoint directory: committed cut/proof bundles
+  "first-frame-trace-clock-public.test.js", // generated audit checkpoint directory: resumed and uninterrupted cut bundles
   "host-calibration-store.test.js", // the state directory: the one store file and no temporary file left behind
   "proxy-key.test.js", // the state directory and a working directory: the key file alone, and nothing written without one
   "segment-store.test.js" // the segment store's directory: what is written and swept

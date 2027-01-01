@@ -1,8 +1,8 @@
 import { actualTraceRecordKey } from "../../contract/actual-trace.js";
 import { actionLifecycle, currentOccurrenceScope, cutMarkers, publication, slot } from "./action.js";
 import { coverageFor } from "./coverage.js";
-import { admittedEvidence, evidenceIndex, focusedEvidence, markerEvidence } from "./evidence.js";
-import { diagnostic, InputError } from "./intake.js";
+import { admittedEvidence, clockWindowStarts, evidenceIndex, focusedEvidence, markerEvidence } from "./evidence.js";
+import { diagnostic, InputError, clockWitnessesForContract } from "./intake.js";
 import { inventory, inventoryForContract, orphanRequirements, rowsByKey } from "./inventory.js";
 import { createAuditBindingBudget, projectOperations, unmappedProducers } from "./operations.js";
 import { buildPhysical } from "./physical.js";
@@ -19,7 +19,7 @@ const criticalFailure = finding => finding.affects.some(axis => ["logging", "int
 const exactText = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 const sortAction = (a, b) => exactText(a.page, b.page) || exactText(a.action, b.action);
 
-function sortedDiagnostics(values) {
+export function sortedDiagnostics(values) {
   const items = new Map();
   for (const value of values) {
     const normalized = diagnostic(value.code, Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined)));
@@ -33,7 +33,7 @@ function sortedDiagnostics(values) {
 export const invalidReport = diagnostics => ({ version: 1, verdict: invalidVerdict(), inventory, actions: [],
   physical: emptyPhysical(), coverage: coverageFor(), diagnostics: sortedDiagnostics(diagnostics) });
 
-function status(diagnostics, actual, coverage) {
+export function status(diagnostics, actual, coverage) {
   if (diagnostics.some(finding => finding.code === "limit-exceeded")) return invalidVerdict();
   if (diagnostics.some(criticalFailure)) return { logging: "incomplete", readiness: "incomplete" };
   const expected = actual.operations.filter(entry => entry.applicability === "required" && rowsByKey.get(entry.key)?.type === "W");
@@ -56,7 +56,7 @@ function historicalOperations(entries, action, scenario) {
   });
 }
 
-function spliceMarkerScope(lifecycle, marker, entries) {
+export function spliceMarkerScope(lifecycle, marker, entries) {
   if (!marker.entry || !entries.some(({ record }) => slot(record.incarnation, record.sequence) ===
     slot(marker.entry.record.incarnation, marker.entry.record.sequence))) return lifecycle;
   const { record } = marker.entry;
@@ -72,6 +72,7 @@ function belongs(finding, action) {
 export function checkTrace(input, selectors) {
   const { scenario, records, candidates = records, boundedOwners } = input;
   const { producerVersions } = scenario;
+  const clockWitnesses = clockWitnessesForContract(producerVersions.contract);
   const currentInventory = inventoryForContract(producerVersions.contract);
   const selected = scenario.actions.filter(action => selectors.page === undefined ||
     action.page === selectors.page && action.action === selectors.action).sort(sortAction);
@@ -81,7 +82,7 @@ export function checkTrace(input, selectors) {
     throw new InputError("limit-exceeded", { field: "action-record-expansion" });
   }
 
-  const index = evidenceIndex(candidates);
+  const index = evidenceIndex(candidates, { clockWitnesses });
   const lifecycles = selected.map(action => actionLifecycle(records, action));
   // Retrospective conflict denial is separate from previously witnessed
   // publication cut identity. A later disputed slot cannot erase a cut.
@@ -90,9 +91,9 @@ export function checkTrace(input, selectors) {
   if (markerCount > MAX_CUTS || markerCount * candidates.length > MAX_PREFIX_RECORD_PAIRS) {
     throw new InputError("limit-exceeded", { field: "cut-expansion" });
   }
-  const global = sortedDiagnostics([...input.diagnostics, ...unmappedProducers(records, producerVersions),
+  const global = sortedDiagnostics([...input.diagnostics, ...unmappedProducers(records, producerVersions, { clockWitnesses }),
     ...orphanRequirements(producerVersions.contract).map(row => diagnostic("orphan-requirement", { row }))]);
-  const model = buildPhysical(records, { boundedOwners, maxTraversal: selectors.maxTraversal });
+  const model = buildPhysical(records, { boundedOwners, clockWitnesses, maxTraversal: selectors.maxTraversal });
 
   const contradictions = lifecycles.flatMap(lifecycle => lifecycle.diagnostics.filter(finding => finding.code === "invalid-order"));
   let reportBudget = Buffer.byteLength(JSON.stringify({ inventory: currentInventory, physical: model.physical, diagnostics: global }));
@@ -105,7 +106,7 @@ export function checkTrace(input, selectors) {
   const actions = selected.map((action, indexInReport) => {
     const lifecycle = lifecycles[indexInReport];
     const focused = focusedEvidence(records, action);
-    const projection = projectOperations(records, action, lifecycle, model, focused, { producerVersions });
+    const projection = projectOperations(records, action, lifecycle, model, focused, { producerVersions, clockWitnesses });
     const pathStart = model.diagnostics.length;
     const criticalPath = model.criticalPath({ ...action, originAt: lifecycle.originAt, terminal: lifecycle.terminal });
     const pathDiagnostics = model.diagnostics.slice(pathStart);
@@ -128,14 +129,15 @@ export function checkTrace(input, selectors) {
     const cuts = markers[indexInReport].map(marker => {
       const { entries: admitted, diagnostics: visibleDiagnostics } = admittedEvidence(index, action, marker, scenario.captures);
       const prefix = spliceMarkerScope(actionLifecycle(admitted, action, { prospective: true }), marker, admitted);
-      const cutGraph = buildPhysical(admitted, { scope: prefix.scope, prospective: true, maxTraversal: selectors.maxTraversal });
+      const cutGraph = buildPhysical(admitted, { scope: prefix.scope, prospective: true, clockWitnesses,
+        ...(clockWitnesses ? { boundedOwners: clockWindowStarts(index, scenario.captures, admitted) } : {}), maxTraversal: selectors.maxTraversal });
       const used = priorFocused.get(marker.sequence) ?? focusedEvidence(admitted, action, marker.sequence);
       priorFocused.set(marker.sequence, used);
       const availableFocused = [...priorFocused.entries()].filter(([sequence]) => sequence <= marker.sequence).flatMap(([, proofs]) => proofs);
-      const current = projectOperations(admitted, action, prefix, cutGraph, availableFocused, { marker, producerVersions });
+      const current = projectOperations(admitted, action, prefix, cutGraph, availableFocused, { marker, producerVersions, clockWitnesses });
       const cutPath = cutGraph.criticalPath({ ...action, originAt: prefix.originAt, terminal: marker.kind === "terminal" ? prefix.terminal : null });
       const diagnostics = sortedDiagnostics([...prefix.diagnostics, ...current.diagnostics, ...cutGraph.diagnostics,
-        ...unmappedProducers(admitted, producerVersions), ...visibleDiagnostics]);
+        ...unmappedProducers(admitted, producerVersions, { clockWitnesses }), ...visibleDiagnostics]);
       cutLimits.push(...diagnostics.filter(finding => finding.code === "limit-exceeded"));
       // Some prefix witnesses (for example the relay's signal forward and
       // answer) are evidence of an admitted owner, not a local service job.
@@ -188,14 +190,14 @@ export function checkTrace(input, selectors) {
 // models, but never expands the journal into a replay of every prior cut.
 const proofEvents = new Set(["opening-cut", "delivery-cut"]);
 const stampKey = marker => JSON.stringify([marker.sequence, marker.kind]);
-const graphKey = (section, value) => section === "jobs" || section === "nodes" ? value.id : section === "edges" ?
+export const graphKey = (section, value) => section === "jobs" || section === "nodes" ? value.id : section === "edges" ?
   JSON.stringify([value.from, value.to, value.kind]) : JSON.stringify([value.owner, value.resource, value.epoch]);
-const graphCounts = graph => Object.fromEntries(Object.entries(graph).map(([section, rows]) => [section, rows.length]));
+export const graphCounts = graph => Object.fromEntries(Object.entries(graph).map(([section, rows]) => [section, rows.length]));
 
 // Audit output preserves the validated demand lifetimes even when a viewer
 // detached before another viewer completed the one physical job. Keep the
 // standard current-dependant set for calculations and ordinary reports.
-function auditGraphProjection(graph) {
+export function auditGraphProjection(graph) {
   return { ...graph, jobs: graph.jobs.map(job => {
     if (!job.demandHistory) return job;
     const dependants = [...new Map(job.demandHistory.map(demand => [JSON.stringify(demand.identity), demand.identity])).values()];
@@ -204,7 +206,7 @@ function auditGraphProjection(graph) {
 }
 
 
-function auditEstimate(admitted, action, prefix, marker) {
+export function auditDisplay(admitted, action, prefix, marker) {
   const displays = admitted.filter(({ record }) => record.producer === "browser" && record.event === "display-observation" &&
     record.page === action.page && record.action === action.action && record.revision === prefix.scope.revision &&
     record.sequence <= marker.sequence && currentOccurrenceScope(record, prefix.scope));
@@ -214,6 +216,10 @@ function auditEstimate(admitted, action, prefix, marker) {
     if (record.phase === "rendered" || record.phase === "unshown") display = entry;
     else if (!display || ["overlaySequence", "forecastRevision", "deadline"].every(field => record[field] === display.record[field])) display = entry;
   }
+  return display;
+}
+
+export function auditDisplayEstimate(display, marker) {
   if (!display) return null;
   const record = display.record;
   return record.phase === "rendered" && marker.at < record.deadline ? {
@@ -223,10 +229,14 @@ function auditEstimate(admitted, action, prefix, marker) {
     evidence: [display.source] };
 }
 
+export function auditEstimate(admitted, action, prefix, marker) {
+  return auditDisplayEstimate(auditDisplay(admitted, action, prefix, marker), marker);
+}
+
 // A cut graph is represented by membership keys and changed values. A key
 // without a value refers to the identical global graph row in its section;
 // a value is the bounded earlier assertion, not a later graph fact.
-function* auditCutGraph(global, selected) {
+export function* auditCutGraph(global, selected) {
   for (const { marker, physical } of selected) for (const [section, rows] of Object.entries(physical)) {
     for (const row of rows) {
       const key = graphKey(section, row);
@@ -236,21 +246,22 @@ function* auditCutGraph(global, selected) {
   }
 }
 
-export function checkAudit(input, args) {
-  const { scenario, records, candidates, boundedOwners } = input;
+export function prepareAudit(input, args, { allCuts = false } = {}) {
+  const { scenario, records, candidates } = input;
   const { producerVersions } = scenario;
   const action = scenario.actions.find(row => row.page === args.page && row.action === args.action);
   if (!action) throw new InputError("invalid-input", { field: "action" });
   if (candidates.length > MAX_ACTION_RECORD_PAIRS) throw new InputError("limit-exceeded", { field: "action-record-expansion" });
+  const clockWitnesses = clockWitnessesForContract(producerVersions.contract);
   const currentInventory = inventoryForContract(producerVersions.contract);
-  const index = evidenceIndex(candidates, { audit: true });
+  const index = evidenceIndex(candidates, { audit: !allCuts, clockWitnesses });
   const lifecycle = actionLifecycle(records, action);
   const prospectiveLifecycle = actionLifecycle(markerEvidence(index, action.page), action, { prospective: true });
   const markers = cutMarkers(prospectiveLifecycle);
-  const selected = args.cutSequence === undefined ? markers.filter(marker => ["intent", "first-second"].includes(marker.kind)) :
+  const selected = allCuts ? markers : args.cutSequence === undefined ? markers.filter(marker => ["intent", "first-second"].includes(marker.kind)) :
     markers.filter(marker => marker.sequence === args.cutSequence && marker.kind === args.cutKind);
   if (args.cutSequence !== undefined && selected.length !== 1) throw new InputError("invalid-input", { field: "cut" });
-  if (selected.length > MAX_CUTS || selected.length > MAX_REPLAY_MARKERS || selected.length * candidates.length > MAX_PREFIX_RECORD_PAIRS) {
+  if (!allCuts && (selected.length > MAX_CUTS || selected.length > MAX_REPLAY_MARKERS || selected.length * candidates.length > MAX_PREFIX_RECORD_PAIRS)) {
     throw new InputError("limit-exceeded", { field: "cut-expansion" });
   }
   const replayed = new Set(selected.map(stampKey));
@@ -259,8 +270,8 @@ export function checkAudit(input, args) {
     kind: marker.kind, at: marker.at, sequence: marker.sequence,
     source: marker.entry?.source ?? null, event: marker.entry?.record.event ?? null, cut: marker.entry?.record.cut ?? null,
     nativeKind: proofEvents.has(marker.entry?.record.event) ? marker.entry.record.kind : null,
-    status: replayed.has(stampKey(marker)) ? "replayed" : "not-replayed",
-    reason: replayed.has(stampKey(marker)) ? null : "bounded-audit-cut-not-selected" }));
+    status: allCuts ? "pending" : replayed.has(stampKey(marker)) ? "replayed" : "not-replayed",
+    reason: allCuts ? "checkpoint-not-committed" : replayed.has(stampKey(marker)) ? null : "bounded-audit-cut-not-selected" }));
   // Preserve native cut markers even when there was no usable lifecycle or an
   // assertion did not enter the publication journal because its slot conflicts.
   const known = new Set(markers.filter(marker => proofEvents.has(marker.entry?.record.event))
@@ -288,24 +299,57 @@ export function checkAudit(input, args) {
     row.revision = latestBegin && publication(latestBegin.record) <= row.at ? latestBegin.record.revision : null;
   }
   journal.sort((a, b) => a.at - b.at || a.sequence - b.sequence || a.kind.localeCompare(b.kind));
-  const omittedProof = journal.find(row => row.status !== "replayed" && proofEvents.has(row.event));
+  const omittedProof = journal.find(row => row.status === "not-replayed" && proofEvents.has(row.event));
   const selectedAction = { page: action.page, action: action.action };
   const counters = { indexBuilds: 1, globalGraphBuilds: 1, prefixScans: 0 };
   const audit = { selectedAction, input: input.auditInput, owners: input.owners, counters,
     markers: { total: journal.length, replayed: selected.length, notReplayed: journal.length - selected.length } };
-  const global = sortedDiagnostics([...input.diagnostics, ...unmappedProducers(records, producerVersions),
+  const global = sortedDiagnostics([...input.diagnostics, ...unmappedProducers(records, producerVersions, { clockWitnesses }),
     ...orphanRequirements(producerVersions.contract).map(row => diagnostic("orphan-requirement", { row }))]);
+  return { input, action, lifecycle, markers, selected, journal, currentInventory, index, producerVersions, clockWitnesses, selectedAction, audit, counters, global, omittedProof };
+}
+
+export function rejectLimits(diagnostics) {
+  const limits = diagnostics.filter(finding => finding.code === "limit-exceeded");
+  if (limits.length) throw new InputError("limit-exceeded", Object.fromEntries(Object.entries(limits[0]).filter(([key]) => key !== "code")), limits.slice(1));
+}
+
+// One exact audit query. Stage providers can supply validated immutable
+// results for unchanged dependencies; the selected audit uses the batch
+// providers and its existing cumulative binding budget.
+export function projectAuditCut(ctx, marker, admitted, visibleDiagnostics, focused, args, stages = {}) {
+  const { action, producerVersions, currentInventory, clockWitnesses, index } = ctx;
+  const prefix = stages.prefix ?? spliceMarkerScope(actionLifecycle(admitted, action, { prospective: true }), marker, admitted);
+  const cutGraph = stages.graph ?? buildPhysical(admitted, { scope: prefix.scope, prospective: true, clockWitnesses,
+    ...(clockWitnesses ? { boundedOwners: clockWindowStarts(index, ctx.input.scenario.captures, admitted) } : {}), maxTraversal: args.maxTraversal, audit: true });
+  rejectLimits(cutGraph.diagnostics);
+  const current = stages.operations ?? projectOperations(admitted, action, prefix, cutGraph, typeof focused === "function" ? focused() : focused, { marker, producerVersions, clockWitnesses, audit: true, bindingBudget: stages.bindingBudget ?? createAuditBindingBudget() });
+  const cutPath = stages.path === undefined ? cutGraph.criticalPath({ ...action, originAt: prefix.originAt, terminal: marker.kind === "terminal" ? prefix.terminal : null }) : stages.path;
+  const unmapped = stages.unmapped ?? unmappedProducers(admitted, producerVersions, { clockWitnesses });
+  const diagnostics = sortedDiagnostics([...prefix.diagnostics, ...current.diagnostics, ...cutGraph.diagnostics, ...unmapped, ...visibleDiagnostics]);
+  rejectLimits(diagnostics);
+  const physical = stages.exportedGraph ?? auditGraphProjection(cutGraph.physical);
+  const admittedSources = stages.admittedSources ?? admitted.filter(({ record }) => record.producer !== "browser").map(({ source }) => source)
+    .sort((a, b) => exactText(a.owner, b.owner) || a.sequence - b.sequence);
+  const estimate = Object.hasOwn(stages, "estimate") ? stages.estimate : auditEstimate(admitted, action, prefix, marker);
+  const coverage = stages.coverage ?? coverageFor(current.operations, cutGraph.physical, marker.kind === "terminal" ? [cutPath] : null, currentInventory);
+  const facts = { operations: current.operations, physical: { counts: graphCounts(cutGraph.physical), section: "cut-graph" },
+    estimate, admittedSources, diagnostics, coverage };
+  return { cut: { kind: marker.kind, at: marker.at, sequence: marker.sequence, scope: prefix.scope, facts },
+    physical, cutGraph, current, cutPath, prefix, unmapped, admittedSources };
+}
+
+export function checkAudit(input, args) {
+  const ctx = prepareAudit(input, args);
+  const { action, lifecycle, selected, journal, currentInventory, index, producerVersions, clockWitnesses, selectedAction, audit, counters, global, omittedProof } = ctx;
+  const { scenario, records, boundedOwners } = input;
   const bindingBudget = createAuditBindingBudget();
   try {
-    const model = buildPhysical(records, { boundedOwners, maxTraversal: args.maxTraversal, audit: true });
-    const rejectLimits = diagnostics => {
-      const limits = diagnostics.filter(finding => finding.code === "limit-exceeded");
-      if (limits.length) throw new InputError("limit-exceeded", Object.fromEntries(Object.entries(limits[0]).filter(([key]) => key !== "code")), limits.slice(1));
-    };
+    const model = buildPhysical(records, { boundedOwners, clockWitnesses, maxTraversal: args.maxTraversal, audit: true });
     rejectLimits(model.diagnostics);
     // Retrospective operations are not licensed by a prospective marker. Their
     // physical facts remain present but an unperformed focused proof is unknown.
-    const actualProjection = projectOperations(records, action, lifecycle, model, [], { producerVersions, audit: true, bindingBudget });
+    const actualProjection = projectOperations(records, action, lifecycle, model, [], { producerVersions, clockWitnesses, audit: true, bindingBudget });
     const criticalPath = model.criticalPath({ ...action, originAt: lifecycle.originAt, terminal: lifecycle.terminal });
     rejectLimits([...model.diagnostics, ...actualProjection.diagnostics]);
     const actualDiagnostics = sortedDiagnostics([...lifecycle.diagnostics, ...actualProjection.diagnostics,
@@ -324,22 +368,10 @@ export function checkAudit(input, args) {
     const cuts = selected.map(marker => {
       counters.prefixScans++;
       const { entries: admitted, diagnostics: visibleDiagnostics } = admittedEvidence(index, action, marker, scenario.captures, { audit: true });
-      const prefix = spliceMarkerScope(actionLifecycle(admitted, action, { prospective: true }), marker, admitted);
-      const cutGraph = buildPhysical(admitted, { scope: prefix.scope, prospective: true, maxTraversal: args.maxTraversal, audit: true });
-      rejectLimits(cutGraph.diagnostics);
-      const focused = proofEvents.has(marker.entry?.record.event) ? focusedEvidence(admitted, action, marker.sequence) : [];
-      const current = projectOperations(admitted, action, prefix, cutGraph, focused, { marker, producerVersions, audit: true, bindingBudget });
-      const cutPath = cutGraph.criticalPath({ ...action, originAt: prefix.originAt, terminal: marker.kind === "terminal" ? prefix.terminal : null });
-      const diagnostics = sortedDiagnostics([...prefix.diagnostics, ...current.diagnostics, ...cutGraph.diagnostics,
-        ...unmappedProducers(admitted, producerVersions), ...visibleDiagnostics]);
-      rejectLimits(diagnostics);
-      selectedGraphs.push({ marker, physical: auditGraphProjection(cutGraph.physical) });
-      const admittedSources = admitted.filter(({ record }) => record.producer !== "browser").map(({ source }) => source)
-        .sort((a, b) => exactText(a.owner, b.owner) || a.sequence - b.sequence);
-      const facts = { operations: current.operations, physical: { counts: graphCounts(cutGraph.physical), section: "cut-graph" },
-        estimate: auditEstimate(admitted, action, prefix, marker), admittedSources, diagnostics,
-        coverage: coverageFor(current.operations, cutGraph.physical, marker.kind === "terminal" ? [cutPath] : null, currentInventory) };
-      return { kind: marker.kind, at: marker.at, sequence: marker.sequence, scope: prefix.scope, facts };
+      const projected = projectAuditCut(ctx, marker, admitted, visibleDiagnostics,
+        () => proofEvents.has(marker.entry?.record.event) ? focusedEvidence(admitted, action, marker.sequence) : [], args, { bindingBudget });
+      selectedGraphs.push({ marker, physical: projected.physical });
+      return projected.cut;
     });
     counters.bindingExpansions = bindingBudget.used;
     counters.evidenceComparisons = index.audit.used;

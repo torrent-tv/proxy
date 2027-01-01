@@ -4,11 +4,12 @@ import { closeSync, constants, lstatSync, mkdirSync, openSync, readdirSync, unli
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { diagnostic, InputError, MAX_AUDIT_RECORDS, MAX_RECORDS, readAuditInputs, readInputs } from "./first-frame-trace/intake.js";
+import { runChunkedAudit } from "./first-frame-trace/chunked-audit.js";
 import { MAX_TRAVERSAL } from "./first-frame-trace/physical.js";
 import { checkAudit, checkTrace, invalidReport, MAX_REPORT_BYTES } from "./first-frame-trace/report.js";
 
 const OPTIONS = { ...Object.fromEntries(["scenario", "browser", "proxy", "relay", "page", "action", "max-records", "max-traversal",
-  "output-dir", "cut-sequence", "cut-kind"].map(name => [name, { type: "string" }])), audit: { type: "boolean" } };
+  "output-dir", "cut-sequence", "cut-kind", "chunk-markers", "chunk-ms"].map(name => [name, { type: "string" }])), audit: { type: "boolean" }, "all-cuts": { type: "boolean" }, resume: { type: "boolean" } };
 const EXIT = { complete: 0, incomplete: 1, invalid: 2 };
 
 function parse(argv) {
@@ -18,6 +19,15 @@ function parse(argv) {
   } catch {
     throw new InputError("invalid-input", { field: "arguments" });
   }
+  if (options["all-cuts"]) {
+    if (!options.audit || options["cut-sequence"] !== undefined || options["cut-kind"] !== undefined) throw new InputError("invalid-input", { field: "arguments" });
+    for (const [field, fallback] of [["chunk-markers", 8], ["chunk-ms", 15000]]) {
+      const raw = options[field];
+      const value = raw === undefined ? fallback : Number(raw);
+      if (raw !== undefined && (!/^\d+$/.test(raw) || !Number.isSafeInteger(value) || value < 1)) throw new InputError("invalid-input", { field });
+      options[field] = value;
+    }
+  } else if (options.resume || options["chunk-markers"] !== undefined || options["chunk-ms"] !== undefined) throw new InputError("invalid-input", { field: "arguments" });
   if (options.audit) {
     if (["scenario", "page", "action", "output-dir"].some(key => !options[key]) ||
       ["browser", "proxy", "relay", "max-records"].some(key => options[key] !== undefined) ||
@@ -144,11 +154,12 @@ async function main(argv) {
     const args = parse(argv);
     if (args.audit) {
       const inputs = await readAuditInputs(args);
-      outputDirectory(args["output-dir"]);
-      const result = checkAudit(inputs, args);
-      report = result.report;
-      if (result.sections) {
-        report.audit.parts = writeParts(args["output-dir"], result.sections, created);
+      if (args["all-cuts"]) report = runChunkedAudit(inputs, args);
+      else {
+        outputDirectory(args["output-dir"]);
+        const result = checkAudit(inputs, args);
+        report = result.report;
+        if (result.sections) report.audit.parts = writeParts(args["output-dir"], result.sections, created);
       }
     } else {
       const inputs = await readInputs(args);

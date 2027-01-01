@@ -1,6 +1,6 @@
 /** Bounded, opt-in startup observations. No torrent or application imports. */
-import { ACTUAL_TRACE_HEADER, createActualTrace, OPENING_GENERATION_HEADER, readActualContext, readOpeningContext, readOpeningGeneration, readTraceClock, validateActualTrace } from "../contract/envelope.js";
-import { PLAN_INTAKE_REJECTION } from "../contract/actual-trace.js";
+import { ACTUAL_TRACE_HEADER, createActualTrace, OPENING_GENERATION_HEADER, readActualContext, readCaptureCheckpointRequest, readCaptureCheckpointRef, readCaptureCheckpointReceipt, readOpeningContext, readOpeningGeneration, readTraceClock, validateActualTrace } from "../contract/envelope.js";
+import { actualTraceRecordKey, PLAN_INTAKE_REJECTION } from "../contract/actual-trace.js";
 
 import { startWork } from "./work-trace.js";
 import { bindDeliveryRequest, deliveryForwarding, deliveryOutcome, deliveryReplica, deliveryStatus } from "./delivery-observation.js";
@@ -8,6 +8,7 @@ import { bindDeliveryRequest, deliveryForwarding, deliveryOutcome, deliveryRepli
 const MAX_SOURCES = 64;
 const MAX_DEMANDS = 64;
 const MAX_JOBS = 128;
+const CHECKPOINT_BACKSTOP_MS = 5000;
 const SOURCE_CONTEXT_TTL_MS = 30 * 60_000;
 const requestOpenings = new WeakMap();
 const registrations = new WeakMap();
@@ -76,30 +77,163 @@ export function beginOpeningRegistration(req, source) {
   return outcome => stream.write("opening-op", { ...fields, phase: "end", outcome });
 }
 
+function checkpointRequestOf(record) {
+  const { capture, checkpoint, page, phase, scope } = record;
+  return readCaptureCheckpointRequest({ capture, checkpoint, page, phase, ...(scope ? { scope } : {}) });
+}
+
 export class SourceWaitTrace {
-  constructor({ emit, now = () => performance.now(), incarnation, ownsContext = () => true }) {
+  #pendingCheckpoint;
+  #checkpointClosed = false;
+  #observedWorker;
+  #checkpointGeneration = 0;
+  #checkpointState = "unobserved";
+  #checkpointDemands = new WeakMap();
+
+  constructor({ emit, now = () => performance.now(), incarnation, ownsContext = () => true, captureWorkerCheckpoint }) {
     Object.assign(this, { emit, now, sources: new Map(), requests: new WeakMap(), ownsContext });
+    this.captureWorkerCheckpoint = captureWorkerCheckpoint;
     this.actual = createActualTrace({ producer: "proxy", incarnation, now, emit });
     this.openingTrace = Object.freeze({ stream: this.actual, now, deliveryForwarding: deliveryForwarding(), deliveryReplica: deliveryReplica() });
   }
 
   close() {
+    this.#checkpointClosed = true;
+    this.#checkpointGeneration++;
+    this.#checkpointState = "closed";
+    this.#pendingCheckpoint?.finish();
     for (const key of this.sources.keys()) this.expire(key, "closed");
     this.actual.close();
   }
 
+  checkpointLifecycle() {
+    return Object.freeze({ proxyOwner: this.actual.incarnation, generation: this.#checkpointGeneration,
+      state: this.#checkpointState, workerOwner: this.#observedWorker ?? null });
+  }
+
+  checkpointDemandOf(page, scope) {
+    if (!scope || Object.keys(scope).length !== 6) return;
+    const { action, revision, consumer, generation, seekId, request } = scope;
+    if (!readActualContext({ page, action, revision, consumer, seekId, request }) ||
+        !readOpeningContext({ page, action, revision, consumer, generation, request })) return;
+    const find = () => {
+      let found;
+      for (const [sourceKey, entry] of this.sources) {
+        if (this.now() - entry.seen > SOURCE_CONTEXT_TTL_MS) continue;
+        for (const [key, demand] of entry.demands) {
+          const witness = this.#checkpointDemands.get(demand);
+          if (!witness || !witness() || demand.actual?.page !== page || entry.demands.get(key) !== demand ||
+              actualTraceRecordKey({ ...demand.opening, seekId: demand.actual.seekId }) !==
+              actualTraceRecordKey({ page, ...scope })) continue;
+          if (found) return;
+          found = { sourceKey, entry, key, demand };
+        }
+      }
+      return found;
+    };
+    const exact = find();
+    if (exact) return () => {
+      const current = find();
+      return !!current && current.entry === exact.entry && current.demand === exact.demand && current.key === exact.key;
+    };
+  }
+
+  // The actual worker observation and the actual correlated command answer
+  // are independent facts. Neither alone authorizes a proxy checkpoint.
+  captureCheckpoint(input, { isCurrent, signal } = {}) {
+    const request = readCaptureCheckpointRequest(input);
+    const current = () => {
+      try { return !this.#checkpointClosed && !signal?.aborted && isCurrent?.() === true; } catch { return false; }
+    };
+    if (!request || this.#pendingCheckpoint || !current() || !this.captureWorkerCheckpoint) return Promise.resolve();
+    return new Promise(resolve => {
+      const abort = new AbortController();
+      const token = { request, current, owner: this.#observedWorker, event: null, reply: null, finish: receipt => {
+        if (this.#pendingCheckpoint !== token) return;
+        this.#pendingCheckpoint = undefined;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", cancel);
+        abort.abort();
+        resolve(receipt);
+      } };
+      const cancel = () => token.finish();
+      const timer = setTimeout(cancel, CHECKPOINT_BACKSTOP_MS);
+      this.#pendingCheckpoint = token;
+      signal?.addEventListener("abort", cancel, { once: true });
+      try {
+        Promise.resolve(this.captureWorkerCheckpoint(request, { signal: abort.signal })).then(record => {
+          if (this.#pendingCheckpoint !== token) return;
+          if (validateActualTrace(record) || record.producer !== "worker" || record.event !== "capture-checkpoint" ||
+              actualTraceRecordKey(checkpointRequestOf(record)) !== actualTraceRecordKey(request)) return token.finish();
+          if (token.owner && token.owner !== record.incarnation) return token.finish();
+          token.reply = structuredClone(record);
+          this.#completeCheckpoint(token);
+        }, cancel);
+      } catch { cancel(); }
+    });
+  }
+
+  #completeCheckpoint(token) {
+    if (!token.current()) return token.finish();
+    if (!token.event || !token.reply) return;
+    const worker = readCaptureCheckpointRef({ owner: token.event.incarnation, sequence: token.event.sequence, epoch: token.event.epoch });
+    if (!token.owner || token.owner !== this.workerIncarnation || token.owner !== worker?.owner ||
+        actualTraceRecordKey(token.event) !== actualTraceRecordKey(token.reply)) return token.finish();
+    const marker = this.actual.checkpoint({ ...token.request, epoch: String(performance.timeOrigin), worker });
+    if (!marker || !token.current() || this.#pendingCheckpoint !== token) return token.finish();
+    const proxy = readCaptureCheckpointRef({ owner: marker.incarnation, sequence: marker.sequence, epoch: marker.epoch });
+    token.finish(readCaptureCheckpointReceipt({ ...token.request, worker, proxy }) ?? undefined);
+  }
+
   worker(record) {
-    if (validateActualTrace(record) || record.producer !== "worker") return;
-    if (record.event === "stream" && record.phase === "begin") this.workerIncarnation = record.incarnation;
-    if (record.event === "stream" && record.phase === "end" && this.workerIncarnation === record.incarnation) this.workerIncarnation = null;
+    if (this.#checkpointClosed || validateActualTrace(record) || record.producer !== "worker") return;
+    const pending = this.#pendingCheckpoint;
+    if (record.event === "stream" && record.phase === "begin") {
+      if (pending?.owner) pending.finish();
+      this.#checkpointGeneration++;
+      this.#checkpointState = "invalid";
+      this.#observedWorker = undefined;
+      this.workerIncarnation = record.incarnation;
+    }
+    if (record.event === "stream" && record.phase === "end" && this.workerIncarnation === record.incarnation) {
+      pending?.finish();
+      this.#checkpointGeneration++;
+      this.#checkpointState = "invalid";
+      this.#observedWorker = undefined;
+      this.workerIncarnation = null;
+    }
+    if (record.event === "discontinuity" && (record.owner === this.workerIncarnation || record.incarnation === this.workerIncarnation && record.owner === undefined)) {
+      pending?.finish();
+      this.#checkpointGeneration++;
+      this.#checkpointState = "invalid";
+      this.#observedWorker = undefined;
+    }
+    const candidate = pending && record.event === "capture-checkpoint" && record.capture === pending.request.capture && record.checkpoint === pending.request.checkpoint;
     try {
       this.emit(record);
     } catch {
+      if (candidate || record.event === "stream" && record.phase === "begin") pending?.finish();
       this.actual.write("loss", { reason: "unavailable", owner: record.incarnation });
+      return;
     }
+    if (record.event === "stream" && record.phase === "begin" && !this.#checkpointClosed) {
+      this.#observedWorker = record.incarnation;
+      this.#checkpointState = "active";
+    }
+    if (this.#pendingCheckpoint !== pending || !pending) return;
+    if (record.event === "stream" && record.phase === "begin" && !pending.owner) pending.owner = record.incarnation;
+    if (!candidate) return;
+    if (pending.event || !pending.owner || pending.owner !== record.incarnation ||
+        actualTraceRecordKey(checkpointRequestOf(record)) !== actualTraceRecordKey(pending.request)) return pending.finish();
+    pending.event = structuredClone(record);
+    this.#completeCheckpoint(pending);
   }
 
   workerEnded() {
+    this.#checkpointGeneration++;
+    if (!this.#checkpointClosed) this.#checkpointState = "invalid";
+    this.#pendingCheckpoint?.finish();
+    this.#observedWorker = undefined;
     if (!this.workerIncarnation) return;
     this.actual.write("discontinuity", { reason: "worker-restart", owner: this.workerIncarnation });
     this.workerIncarnation = null;
@@ -215,6 +349,8 @@ export class SourceWaitTrace {
   }
 
   #prune(sourceKey, entry, context, viewers) {
+    const captured = this.#checkpointDemands.get(context);
+    if (captured && !captured()) this.#checkpointDemands.delete(context);
     const viewer = viewers.get(context.actual.consumer);
     const isLeftSeek = context.actual.seekId !== null && viewer?.seek && context.actual.seekId !== viewer.seek.id;
     if (!viewer?.isPresent() || viewer.source?.sourceKey !== sourceKey || context.scope?.viewer && context.scope.viewer !== viewer ||
@@ -378,6 +514,20 @@ export class SourceWaitTrace {
       entry.demands.get(key)?.opening === openingContext && viewer.isPresent() &&
       viewer.source?.sourceKey === sourceKey && (viewer.seek?.id ?? null) === seekId &&
       (fileIndex == null || viewer.source.selectedFileIndex === fileIndex);
+    const admitted = entry.demands.get(key);
+    const selected = viewer.source;
+    const seek = viewer.seek;
+    const outputId = admitted.scope.outputId;
+    const output = outputId == null ? undefined : this.outputOf?.(outputId);
+    if (Number.isSafeInteger(fileIndex) && fileIndex >= 0 && selected?.selectedFileIndex === fileIndex &&
+        context.scope.sourceKey === sourceKey && context.openingGeneration === openingContext.generation &&
+        context.actual.page === openingContext.page && context.actual.action === openingContext.action &&
+        context.actual.revision === openingContext.revision && context.actual.consumer === openingContext.consumer &&
+        context.actual.request === openingContext.request) {
+      this.#checkpointDemands.set(admitted, () => isDemandCurrent() && viewer.source === selected && viewer.seek === seek &&
+        (outputId == null || output !== undefined && this.outputOf?.(outputId) === output &&
+          this.viewerOfOutput?.(output, context.actual.consumer) === viewer));
+    }
     const opening = Object.freeze({ openingTrace: this.openingTrace, openingContext, resource, seekId,
       isCurrent: () => !context.closed && isDemandCurrent(), isDemandCurrent });
     requestOpenings.set(req, opening);
@@ -652,6 +802,10 @@ export class SourceWaitTrace {
 
   install(app) {
     app.addHook("onRequest", async (req, reply) => {
+      if (req.url?.split("?")[0] === "/api/trace-checkpoint") {
+        reply.header("cache-control", "no-store");
+        return;
+      }
       const legacy = legacyRequest(req.headers);
       const supplied = req.headers[ACTUAL_TRACE_HEADER];
       if (!legacy && supplied === undefined) return;

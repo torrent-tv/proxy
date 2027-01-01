@@ -64,19 +64,28 @@ export function createCaller(port) {
      * @param {{ opening?: object | null, causationid?: string }} [about] - The trace of an opening, and the read that
      *   the question is about.
      */
-    call(command, data = {}, { opening = null, causationid } = {}) {
+    call(command, data = {}, { opening = null, causationid, signal } = {}) {
       if (closedReason) {
         return Promise.reject(closedReason);
       }
+      if (signal?.aborted) return Promise.reject(signal.reason);
       return new Promise((resolve, reject) => {
         const openingLink = opening ? crypto.randomUUID() : null;
         const question = writeObject(command, MAIN_THREAD,
           openingLink ? { ...data, openingLink, openingContext: opening.context } : data, { causationid });
-        pending.set(question.id, { command, resolve, reject, openingLink, opening });
+        const abort = () => {
+          if (!pending.delete(question.id)) return;
+          cleanup();
+          reject(signal.reason);
+        };
+        const cleanup = () => signal?.removeEventListener("abort", abort);
+        pending.set(question.id, { command, resolve, reject, openingLink, opening, cleanup });
+        signal?.addEventListener("abort", abort, { once: true });
         try {
           port.postMessage(question);
         } catch (error) {
           pending.delete(question.id);
+          cleanup();
           reject(error);
           return;
         }
@@ -100,6 +109,7 @@ export function createCaller(port) {
         return null;
       }
       pending.delete(event.causationid);
+      entry.cleanup();
       // Keep the command result independent of optional evidence. A reply
       // belongs to this diagnostic only with BOTH the caller's id and nonce.
       if (entry.openingLink && entry.openingLink === event.data.openingLink) noteIpc(entry.opening?.received, entry.openingLink);
@@ -117,6 +127,7 @@ export function createCaller(port) {
     fail(id, error) {
       const entry = pending.get(id);
       pending.delete(id);
+      entry?.cleanup();
       entry?.reject(error);
     },
 
@@ -126,6 +137,7 @@ export function createCaller(port) {
     close(reason) {
       closedReason ??= reason;
       for (const [, entry] of pending) {
+        entry.cleanup();
         entry.reject(closedReason);
       }
       pending.clear();

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { actualTraceRecordKey } from "../../contract/actual-trace.js";
 import { actionLifecycle, choose, cutMarkers, publication, scoped, slot } from "./action.js";
-import { hasObservationRequest, markerEvidence, observationRequestKey, proxyObservation, sameObservationScope } from "./evidence.js";
+import { checkpointActionIntervals, hasObservationRequest, markerEvidence, observationRequestKey, proxyObservation, sameObservationScope } from "./evidence.js";
 import { createProofIndex } from "./indexed-admission-proofs.js";
 import { createRemoteIndex } from "./indexed-admission-remote.js";
 import { canonicalRecords, InputError, MAX_AUDIT_RECORDS } from "./intake.js";
@@ -87,11 +87,11 @@ function liveHeap(compare) {
 // effective scope. Cut markers with unchanged coordinates do not replay all
 // earlier identities or actions. A transition rechecks the affected action
 // lifecycle against the existing reducer, with exact bounded work charged.
-function lifecycleCursor(selected, counters, charge, visit) {
+function lifecycleCursor(selected, counters, charge, visit, nativeCheckpoints = false) {
   const actions = new Map();
   const revisions = new Map();
   let dirty = false;
-  let actionRevision;
+  let actionRevision, checkpointIntervals;
   const update = (entry, adding) => {
     const { record } = entry;
     if (!scoped(record, selected) || !["action", "identity", "opening-cut", "delivery-cut"].includes(record.event)) return;
@@ -118,12 +118,18 @@ function lifecycleCursor(selected, counters, charge, visit) {
   };
   return {
     update,
+    get checkpointIntervals() { return checkpointIntervals; },
     scope(marker) {
       if (dirty) {
         counters.lifecycleDirtyGroups++;
         visit(actions.size);
         charge(actions.size, "action-lifecycle", marker.entry?.source);
-        actionRevision = actionLifecycle([...actions.values()].sort(compareSequence), selected, { prospective: true }).latest?.record.revision;
+        const observed = actionLifecycle([...actions.values()].sort(compareSequence), selected, { prospective: true });
+        actionRevision = observed.latest?.record.revision;
+        if (nativeCheckpoints) checkpointIntervals = checkpointActionIntervals(observed, count => {
+          charge(count, "checkpoint-action-interval", marker.entry?.source);
+          visit(count);
+        });
         dirty = false;
       }
       const fields = {};
@@ -132,7 +138,7 @@ function lifecycleCursor(selected, counters, charge, visit) {
         if (current) fields[field] = current.value;
       }
       return { ...choose(selected, ["page", "action"]), ...(actionRevision === undefined ? {} : { revision: actionRevision }),
-        ...fields, ...marker.entry?.record.scope,
+        ...fields, ...(marker.entry?.record.event === "capture-checkpoint" ? {} : marker.entry?.record.scope),
         ...(marker.entry?.record.attempt === undefined ? {} : { attempt: marker.entry.record.attempt }) };
     }
   };
@@ -268,7 +274,7 @@ function remoteCursor(remote, counters, charge, visit, setMember) {
         else heap.remove(id);
       }
       ownerDirty.add(prefix.owner);
-      if (boundary.request === undefined) continue;
+      if (value.observational || boundary.request === undefined) continue;
       const [watermarkId, state] = requestState(prefix.owner, observationRequestKey(boundary));
       if (adding) state.best.put(id, value);
       else state.best.remove(id);
@@ -448,8 +454,8 @@ export function createIndexedAdmission(index, selected, captures, limits = {}) {
     return true;
   };
   const remote = createRemoteIndex(index, charge, visit);
-  const lifecycle = lifecycleCursor(selected, counters, charge, visit);
-  const proofs = createProofIndex(selected, remote, captures, charge, visit, index.clockWitnesses === true);
+  const lifecycle = lifecycleCursor(selected, counters, charge, visit, index.nativeCheckpoints === true);
+  const proofs = createProofIndex(selected, remote, captures, charge, visit, index.clockWitnesses === true, index.nativeCheckpoints === true);
   const owner = remoteCursor(remote, counters, charge, visit, setMember);
   const browser = browserCursor(pageEntries, charge, visit, (previous, next) => {
     if (previous) { lifecycle.update(previous, false); proofs.update(previous, false); }
@@ -482,7 +488,7 @@ export function createIndexedAdmission(index, selected, captures, limits = {}) {
       diagnostics = browserUpdate.diagnostics;
       counters.diagnosticDeltaCount += browserUpdate.diagnosticChanges.added.length + browserUpdate.diagnosticChanges.removed.length;
       const scope = lifecycle.scope(marker);
-      const proofUpdate = proofs.advance(scope, marker);
+      const proofUpdate = proofs.advance(scope, marker, lifecycle.checkpointIntervals);
       counters.receiptKeyRecomputes = proofUpdate.receiptKeyRecomputes;
       const { ownerChanges, requestChanges, orderingDirty } = owner.advance(proofUpdate);
       let ownerOrderChanged = false;

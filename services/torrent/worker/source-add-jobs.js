@@ -1,5 +1,5 @@
 import { startWork } from "../../../utils/work-trace.js";
-import { createActualTrace, isOpeningId, OPENING_MAX_OPERATIONS, readActualContext, readOpeningContext } from "../../../contract/envelope.js";
+import { createActualTrace, isOpeningId, OPENING_MAX_OPERATIONS, readActualContext, readCaptureCheckpointRequest, readOpeningContext } from "../../../contract/envelope.js";
 import { openingScope, openingScopeKey } from "../../../utils/wait-trace.js";
 import { addOrJoin } from "./handle-state.js";
 import { detachSwarmDemand, releaseSwarmDemands } from "./trace-swarm-lifecycle.js";
@@ -208,6 +208,10 @@ export function createSourceAddJobs({ incarnation, now = () => performance.now()
   }
 
   return {
+    checkpoint(input) {
+      const request = readCaptureCheckpointRequest(input);
+      if (request) return trace.checkpoint({ ...request, epoch: String(performance.timeOrigin) });
+    },
     observedSource,
     work(sourceKey, process, resource) {
       const source = observedSource(sourceKey);

@@ -20,6 +20,7 @@ export const CACHE_THREAD = "/threads/cache";
 const SOURCE_KEY = "torrent:e62576f738aed82a5b68997264e9f8f3590a5b6b";
 const FILE = { sourceKey: SOURCE_KEY, fileIndex: 2 };
 const TOKEN = "0b9c1d2e-3f40-4a51-8b62-7c83d94ea5f6";
+const CHECKPOINT = { capture: "6d55e226-f34b-4dd7-b2a7-f6287ffeebff", checkpoint: "50325dd2-fc14-4a63-84e8-66f391b42774", page: "page-a", phase: "start" };
 const CAPTURE = { owner: "torrent-worker", clock: "performance", clockEpoch: 1766588400000.5, startedAt: 10.5, completedAt: 11, revision: 4, validity: "unknown", unknownReason: "source-not-ready" };
 
 /** The pointers of `names` under `base`. */
@@ -37,6 +38,7 @@ const under = (base, ...names) => names.map((name) => `${base}/${name}`);
 
 /** Main thread to torrent thread. @type {Record<string, Sample>} */
 export const FROM_MAIN = {
+  "trace-checkpoint": { data: CHECKPOINT },
   "add-source": {
     data: { sourceKey: SOURCE_KEY, sourceType: "torrent", source: "ZDg6YW5ub3VuY2U=", trace: true, actualContexts: [{}], traceSource: TOKEN, openingLink: TOKEN, openingContext: {} },
     optional: under("/data", "trace", "actualContexts", "traceSource", "openingLink", "openingContext"),
@@ -99,6 +101,7 @@ const FIGURES = {
 
 /** The `result` of each question. @type {Record<string, Sample>} */
 export const ANSWERS = {
+  "trace-checkpoint": { data: { ...CHECKPOINT, version: 2, producer: "worker", incarnation: "worker-checkpoint-a", sequence: 2, highWater: 2, at: 405, epoch: "1798811243.5", event: "capture-checkpoint" } },
   "add-source": { data: { infoHash: SOURCE_KEY.slice("torrent:".length), name: "Film", pieceLength: 1024, files: [{ index: 0, name: "film.mkv", path: "Film/film.mkv", length: 4096, offset: 0 }] } },
   "trace-demand": { data: true },
   "file-stats": {

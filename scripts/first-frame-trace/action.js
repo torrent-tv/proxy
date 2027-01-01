@@ -4,7 +4,7 @@ const SCOPE = ["page", "action", "revision", "attempt", "generation", "consumer"
 export const publication = record => record.observedAt ?? record.at;
 export const slot = (owner, sequence) => JSON.stringify([owner, sequence]);
 export const scoped = (record, action) => {
-  const identity = record.scope ?? record;
+  const identity = record.event === "capture-checkpoint" ? { ...record.scope, page: record.page } : record.scope ?? record;
   return identity.page === action.page && identity.action === action.action;
 };
 export const choose = (object, fields) => Object.fromEntries(fields.flatMap(field =>
@@ -122,7 +122,7 @@ export function cutMarkers(lifecycle) {
     // to the existing cut and expansion limits. A render is a stated number,
     // not a clock-aligned forecast or proof of a paint.
     const render = record.event === "display-observation" && record.phase === "rendered";
-    const change = observation || ["opening-state", "delivery-range", "identity", "clock"].includes(record.event) ||
+    const change = observation || record.event === "capture-checkpoint" && record.phase === "sample" || ["opening-state", "delivery-range", "identity", "clock"].includes(record.event) ||
       record.event === "action" && record.phase === "revise" ||
       record.event === "opening-link" && ["attach", "detach", "satisfy", "retain"].includes(record.phase) ||
       record.event === "delivery-edge" && ["release", "ack", "discard"].includes(record.phase) ||

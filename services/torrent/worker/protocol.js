@@ -61,6 +61,7 @@ export const Command = {
   /** Add (or join) a torrent; resolves when metadata is ready. */
   ADD_SOURCE: "thread.add-source",
   TRACE_DEMAND: "thread.trace-demand",
+  TRACE_CHECKPOINT: "thread.trace-checkpoint",
   /** Live download figures for the progress display. */
   FILE_STATS: "thread.file-stats",
   /** Bytes every torrent here has moved, for pricing the torrent's own cost. */

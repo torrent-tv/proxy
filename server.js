@@ -46,6 +46,8 @@ import { ChapterOrchestrator } from "./services/media/ChapterOrchestrator.js";
 import { handleApiSourceWarmPost } from "./routes/api/sources/warm/post.js";
 import { handleApiPlaybackPlanPost } from "./routes/api/playback-plan/post.js";
 import { handleApiPlaybackPlanAudioTracksPost } from "./routes/api/playback-plan/audio-tracks/post.js";
+import { createTraceCaptureControl } from "./utils/trace-capture-control.js";
+import { installTraceCheckpointRoute } from "./routes/api/trace-checkpoint/post.js";
 import { handleApiClientLogsPost } from "./routes/api/client-logs/post.js";
 import { createClientLogConsole, createClientLogFiles } from "./utils/client-log-file.js";
 import { handleApiSubtitlesGet } from "./routes/api/subtitles/get.js";
@@ -170,7 +172,8 @@ export async function startProxyServer({
   });
   installProblemAnswers(app, { logger });
   installFatalHttpClose(app, getHealthReason);
-  const waitTrace = new SourceWaitTrace({ emit: value => logger.info(`[wait-trace] ${JSON.stringify(value)}`) });
+  const waitTrace = new SourceWaitTrace({ emit: value => logger.info(`[wait-trace] ${JSON.stringify(value)}`),
+    captureWorkerCheckpoint: (request, options) => torrentPool.captureCheckpoint(request, options) });
   waitTrace.install(app);
   const openingTraceFor = sourceKey => waitTrace.hasOpening(sourceKey) ? waitTrace.openingTrace : null;
 
@@ -836,6 +839,9 @@ export async function startProxyServer({
     ? createClientLogFiles(logFile, { logger })
     : createClientLogConsole(logger);
   app.addHook("onClose", () => clientLogs.close());
+  const traceCaptureControl = createTraceCaptureControl({ stateDir, waitTrace });
+  await installTraceCheckpointRoute(app, { traceCaptureControl });
+  app.addHook("onClose", () => traceCaptureControl.close());
   app.post("/api/client-logs", async (req, reply) =>
     handleApiClientLogsPost(req, reply, { clientLogs, viewerRequests })
   );

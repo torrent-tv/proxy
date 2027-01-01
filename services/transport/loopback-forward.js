@@ -143,6 +143,17 @@ export function isValidRequestPath(path) {
   return resolveAddress(path) !== null;
 }
 
+/** Also recognize an encoded or normalized alias of the private diagnostic
+ * endpoint before the data channel can admit trace metadata for it. */
+export function isTraceCheckpointAddress(path, query) {
+  try {
+    const address = resolveAddress(path, query);
+    return address !== null && decodeURIComponent(address.split("?", 1)[0]) === "/api/trace-checkpoint";
+  } catch {
+    return false;
+  }
+}
+
 /** Thrown before any connection is opened when a request is refused. */
 export class LoopbackRefusal extends Error {
   /** @param {string} message */

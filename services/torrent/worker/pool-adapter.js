@@ -272,6 +272,10 @@ export class WorkerTorrentPool {
    *
    * @returns {Promise<{ downloaded: number, uploaded: number }>}
    */
+  captureCheckpoint(request, options) {
+    return this.#client.captureCheckpoint(request, options);
+  }
+
   async getTorrentTotals() {
     return this.#client.getTorrentTotals();
   }

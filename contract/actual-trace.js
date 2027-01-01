@@ -266,6 +266,85 @@ export function readTraceClock(raw) {
   return context ? { ...context, owner: raw.owner, epoch: raw.epoch } : null;
 }
 
+const CHECKPOINT_REQUEST = ["capture", "checkpoint", "page", "phase"];
+const CHECKPOINT_SCOPE = ["action", "revision", "consumer", "generation", "seekId", "request"];
+const checkpointUuid = value => typeof value === "string" && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
+const checkpointOwner = value => opaque(value) && !oneOf(value, ["worker", "proxy", "browser", "relay", "unknown"]);
+const positiveOrdinal = value => ordinal(value) && value > 0;
+const hasFields = (value, fields) => fields.every(field => Object.hasOwn(value, field));
+const selectFields = (value, fields) => Object.fromEntries(fields.map(field => [field, value[field]]));
+
+/** Read only the capture request identity, never an authorizing capability or a native marker. */
+export function readCaptureCheckpointRequest(raw) {
+  if (!object(raw) || !hasFields(raw, CHECKPOINT_REQUEST) || !checkpointUuid(raw.capture) ||
+      !checkpointUuid(raw.checkpoint) || !opaque(raw.page) || !oneOf(raw.phase, ["start", "sample", "end"])) return null;
+  const request = selectFields(raw, CHECKPOINT_REQUEST);
+  if (raw.phase !== "sample") return only(raw, CHECKPOINT_REQUEST) ? request : null;
+  const scope = raw.scope;
+  if (!only(raw, [...CHECKPOINT_REQUEST, "scope"]) || !Object.hasOwn(raw, "scope") ||
+      !object(scope) || !only(scope, CHECKPOINT_SCOPE) || !hasFields(scope, CHECKPOINT_SCOPE)) return null;
+  const context = { page: raw.page, ...scope };
+  if (!readActualContext(selectFields(context, CONTEXT)) ||
+      !readOpeningContext(selectFields(context, [...OPENING_SCOPE, "request"]))) return null;
+  return { ...request, scope: selectFields(scope, CHECKPOINT_SCOPE) };
+}
+
+/** The actual native slot and its local clock identity, not a correlation by proximity. */
+export function readCaptureCheckpointRef(raw) {
+  const fields = ["owner", "sequence", "epoch"];
+  return object(raw) && only(raw, fields) && hasFields(raw, fields) && checkpointOwner(raw.owner) &&
+    positiveOrdinal(raw.sequence) && nativeClockEpoch(raw.epoch) ? selectFields(raw, fields) : null;
+}
+
+/** The transport receipt body; continuity and authority require the original native records. */
+export function readCaptureCheckpointReceipt(raw) {
+  if (!object(raw) || !hasFields(raw, ["worker", "proxy"])) return null;
+  const { worker: workerRef, proxy: proxyRef, ...body } = raw;
+  const request = readCaptureCheckpointRequest(body);
+  const worker = readCaptureCheckpointRef(workerRef), proxy = readCaptureCheckpointRef(proxyRef);
+  if (!request || !worker || !proxy || worker.owner === proxy.owner ||
+      worker.owner === request.page || proxy.owner === request.page) return null;
+  return { ...request, worker, proxy };
+}
+
+function readCaptureCheckpointMarker(raw, producer, incarnation) {
+  if (!object(raw) || !checkpointOwner(incarnation) || !Object.hasOwn(raw, "epoch") || !nativeClockEpoch(raw.epoch)) return null;
+  if (producer === "worker") {
+    const { epoch, ...body } = raw;
+    const request = readCaptureCheckpointRequest(body);
+    return request && request.page !== incarnation ? { ...request, epoch } : null;
+  }
+  if (producer !== "proxy" || !Object.hasOwn(raw, "worker")) return null;
+  const { epoch, worker: workerRef, ...body } = raw;
+  const request = readCaptureCheckpointRequest(body), worker = readCaptureCheckpointRef(workerRef);
+  return request && worker && request.page !== incarnation && worker.owner !== incarnation && worker.owner !== request.page
+    ? { ...request, epoch, worker } : null;
+}
+
+function validateCaptureCheckpoint(record) {
+  const { version, producer, incarnation, sequence, at, event, ...body } = record;
+  if (!checkpointOwner(incarnation)) return false;
+  if (producer === "browser") return incarnation === record.page && readCaptureCheckpointReceipt(body) !== null;
+  if (!Object.hasOwn(body, "highWater") || !positiveOrdinal(body.highWater) || body.highWater !== sequence) return false;
+  const { highWater, ...marker } = body;
+  return readCaptureCheckpointMarker(marker, producer, incarnation) !== null;
+}
+
+function sameCaptureRequest(left, right) {
+  return CHECKPOINT_REQUEST.every(field => left[field] === right[field]) &&
+    (left.phase !== "sample" || CHECKPOINT_SCOPE.every(field => left.scope[field] === right.scope[field]));
+}
+
+const referencesCheckpoint = (ref, record) => ref.owner === record.incarnation && ref.sequence === record.sequence && ref.epoch === record.epoch;
+
+/** Structural linkage only: no inferred slots, cross-clock comparison or continuity claim. */
+export function matchesCaptureCheckpointReceipt(receipt, proxy, worker) {
+  return [[receipt, "browser"], [proxy, "proxy"], [worker, "worker"]].every(([record, producer]) =>
+    !validateActualTrace(record) && record.event === "capture-checkpoint" && record.producer === producer) &&
+    sameCaptureRequest(receipt, proxy) && sameCaptureRequest(receipt, worker) &&
+    referencesCheckpoint(receipt.proxy, proxy) && referencesCheckpoint(receipt.worker, worker) && referencesCheckpoint(proxy.worker, worker);
+}
+
 function ownAction(record) {
   return opaque(record.page) && opaque(record.action);
 }
@@ -547,6 +626,7 @@ function validObservationRanges(value) {
 }
 
 function validateVariant(record) {
+  if (record.event === "capture-checkpoint") return validateCaptureCheckpoint(record);
   if (record.event === "subtitle-publication") return validPublication(record);
   if (OBSERVATION_EVENTS.has(record.event)) return validObservationScope(record) &&
     (record.producer === "browser" ? validBrowserObservation(record) : validProxyObservation(record));
@@ -669,12 +749,17 @@ export function createActualTrace({ producer, incarnation = crypto.randomUUID(),
       return false;
     }
   };
+  const invalid = (at, slot) => deliver({ version: 2, producer, incarnation, sequence: slot, at, event: "loss", reason: "invalid-context", count: 1 });
   return {
     incarnation,
     write(event, fields = {}, captureAt) {
       if (closed) return;
       const observedAt = now();
       if (sequence === 0) deliver(make("stream", { phase: "begin" }, observedAt));
+      if (event === "capture-checkpoint") {
+        invalid(observedAt, ++sequence);
+        return;
+      }
       // Confirmation can arrive after the first advancing frame. Preserve the
       // earlier, actually captured frame timestamp without pretending the
       // producer had published the evidence at that instant.
@@ -685,8 +770,21 @@ export function createActualTrace({ producer, incarnation = crypto.randomUUID(),
       if (!validateActualTrace(record)) {
         if (deliver(record) && (isDeliveryEvent(event) || event === "subtitle-publication")) return record;
       } else {
-        deliver({ version: 2, producer, incarnation, sequence, at: observedAt, event: "loss", reason: "invalid-context", count: 1 });
+        invalid(observedAt, sequence);
       }
+    },
+    checkpoint(fields) {
+      if (closed) return;
+      const at = now();
+      if (sequence === 0 && !deliver(make("stream", { phase: "begin" }, at))) return;
+      const details = producer === "browser" ? readCaptureCheckpointReceipt(fields) : readCaptureCheckpointMarker(fields, producer, incarnation);
+      if (!details) {
+        invalid(at, ++sequence);
+        return;
+      }
+      const record = make("capture-checkpoint", producer === "browser" ? details : { ...details, highWater: sequence + 1 }, at);
+      if (validateActualTrace(record)) invalid(at, sequence);
+      else if (deliver(record)) return record;
     },
     close() {
       if (closed) return;

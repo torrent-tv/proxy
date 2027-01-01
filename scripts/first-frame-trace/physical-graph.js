@@ -464,15 +464,246 @@ export function buildGraph(entries, models, entryModels, genericJobs, openingJob
   };
   const earlier = (row, target) => row.incarnation === target.incarnation && target.sequence < row.sequence &&
     (target.observedAt ?? target.at) <= (row.observedAt ?? row.at);
+  // The ReadQueue predecessor names the lock held when the request queues,
+  // not a job that must already have finished. Index each exact lock's
+  // lifecycle once; intervening locks may run before this queue acquires.
+  const readLocks = new Map();
+  const lockIdentity = ['incarnation', 'producer', 'row', 'resource', 'file', 'lane'];
+  function readLock(model, proof) {
+    if (!model || model.lifecycleValid === false) return null;
+    if (readLocks.has(model.id)) return readLocks.get(model.id);
+    if (!chargeNative(proof, model.lifecycle.length)) return null;
+    const phases = new Map();
+    const first = model.lifecycle[0];
+    let valid = first?.record.row === 'ReadQueue' && first.record.file !== undefined && first.record.lane !== undefined;
+    for (const phase of model.lifecycle) {
+      const row = phase.record;
+      if (!same(first.record, row, lockIdentity) || continuous.get(nodeId(phase)) !== continuous.get(nodeId(first)) ||
+          phases.has(row.phase)) valid = false;
+      phases.set(row.phase, phase);
+    }
+    const value = valid ? phases : null;
+    readLocks.set(model.id, value);
+    return value;
+  }
+  function readQueuePredecessor(entry, predecessor) {
+    const own = readLock(entryModels.get(entryKey(entry)), entry);
+    const prior = readLock(predecessor, entry);
+    const priorQueue = prior?.get('queue'), held = prior?.get('acquire');
+    const release = prior?.get('release'), end = prior?.get('end');
+    const acquire = own?.get('acquire');
+    if (!own || own.get('queue') !== entry || !priorQueue || !held) {
+      missing(entry);
+      return;
+    }
+    if (!same(entry.record, held.record, lockIdentity) || continuous.get(nodeId(entry)) !== continuous.get(nodeId(held))) {
+      diagnostics.push(diagnostic('stale-identity', entry, { field: 'predecessor' }));
+      return;
+    }
+    const before = (a, b) => earlier(b.record, a.record) && physicalAt(a.record) <= physicalAt(b.record);
+    if (!before(priorQueue, held) || !before(held, entry) || release && !before(entry, release) ||
+        end && (!release || !before(release, end)) || prior.has('discard')) {
+      diagnostics.push(diagnostic('invalid-order', entry, { field: 'predecessor' }));
+      return;
+    }
+    // Still queued or discarded without acquiring: no completion edge.
+    if (!acquire) {
+      if (own.has('release') || own.has('end')) missing(entry);
+      return;
+    }
+    if (!release || !end) {
+      missing(entry);
+      return;
+    }
+    if (!before(entry, acquire) || !before(end, acquire) || own.has('discard') && !before(acquire, own.get('discard'))) {
+      diagnostics.push(diagnostic('invalid-order', acquire, { field: 'predecessor' }));
+      return;
+    }
+    add(end, acquire, 'dependency', entry);
+    const proof = edges.get(tuple(nodeId(end), nodeId(acquire), 'dependency'));
+    if (proof) proof.evidence = locators([...proof.evidence, priorQueue.source, held.source, release.source]);
+  }
   const successfulTransfer = row => ['transfer-accepted', 'body-validated'].includes(row.kind) &&
     row.phase === 'end' && row.outcome === 'success';
   const creation = row => row.row === 'B9' && row.kind === 'buffer-created' && row.phase === 'end' && row.outcome === 'success';
   const retirement = row => row.row === 'B9' && row.kind === 'buffer-retired' &&
     (row.phase === 'end' && row.outcome === 'success' || row.phase === 'discard' && row.outcome === 'superseded' && row.reason === 'replaced');
   const attachment = row => row.row === 'B9' && row.kind === 'buffer-attached' && row.phase === 'end' && row.outcome === 'success';
+  const nativeItemKey = row => tuple(row.incarnation, scopeKey(row), row.player, row.selection, row.stream, row.item, row.sn);
+  const nativeWireKey = row => tuple(row.incarnation, scopeKey(row), row.request, row.wire);
+  const nativePlayerKey = row => tuple(row.incarnation, scopeKey(row), row.player);
+  const nativeClockKey = row => tuple(nativePlayerKey(row), row.cc);
+  const peerWireKey = row => tuple(scopeKey(row), row.request, row.wire);
+  const itemTransfers = new Map(), wireEvidence = new Map(), peerWire = new Map(), clockAnchors = new Map(), pictureSelections = new Map(), soundSelections = new Map();
+  const clockIdentity = ['player', 'selection', 'track', 'item', 'stream', 'sn', 'part', 'cc', 'chunk'];
+  const itemCoordinates = ['player', 'selection', 'stream', 'item', 'sn'];
+  const currentNative = (row, target) => row.producer === 'browser' && target.producer === 'browser' &&
+    earlier(row, target) && strictScope(row, target);
+  const successful = row => row.outcome === 'success' && row.reason === undefined;
+  const bodyTransfer = row => row.kind === 'body-validated' && row.phase === 'end' && successful(row);
+  const admissionTransfer = row => row.kind === 'transfer-accepted' && row.phase === 'end' && successful(row);
+  const appendInitQueue = row => ['B10.v', 'B10.a'].includes(row.row) && row.kind === 'append-init' && row.phase === 'queue';
+  const audioRelease = row => row.row === 'AudioClock' && row.kind === 'clock-consumed' && row.phase === 'release';
+  const mainReady = row => row.row === 'AudioClock' && ['clock-available', 'clock-retained'].includes(row.kind) && row.phase === 'ready';
+  const nativeRelationsNeeded = entries.some(({ record: row }) => row.event === 'delivery-edge' && row.predecessor &&
+    (appendInitQueue(row) || mainReady(row) || audioRelease(row)));
+
+  const remember = (map, key, row) => {
+    const list = map.get(key) ?? [];
+    list.push(row);
+    map.set(key, list);
+  };
+  const exactItem = (row, target) => same(row, target, itemCoordinates) && compatible(row, target, ['track', 'level', 'cc', 'part']);
+  // Native WebRTC final receipts need not carry an explicit predecessor. The
+  // same exact admitted request/wire and unique native intake/final dispatch
+  // are the independent peer proof used by the released delivery replay.
+  if (nativeRelationsNeeded) for (const entry of entries) {
+    const row = entry.record;
+    if (row.event === 'delivery-edge' && row.producer === 'proxy' && row.scope &&
+        ['request-intake', 'done-marker'].includes(row.kind) &&
+        ['request', 'wire', 'association', 'lane'].every(field => row[field] !== undefined) &&
+        chargeNative(entry, 1)) remember(peerWire, peerWireKey(row), row);
+  }
+  const exactPeer = (receipt, entry) => {
+    if (receipt.wire === undefined) return proved.has(nodeId({ record: receipt }));
+    if (!['request', 'wire', 'association', 'lane'].every(field => receipt[field] !== undefined) || receipt.direction !== 'down') return false;
+    const peers = peerWire.get(peerWireKey(receipt)) ?? [];
+    if (!chargeNative(entry, peers.length * 2)) return false;
+    const intakes = peers.filter(r => r.kind === 'request-intake' && r.phase === 'receive' && r.direction === 'up');
+    const finals = peers.filter(r => r.kind === 'done-marker' && r.phase === 'dispatch' && r.direction === 'down' && compatible(r, receipt, ['traffic']));
+    const candidates = [];
+    // Only the narrow wire's admitted candidates are examined. Charge each
+    // comparison, including the intervening same-endpoint discard checks.
+    for (const final of finals) {
+      if (!chargeNative(entry, peers.length + finals.length + intakes.length)) return false;
+      const sameEndpoint = other => same(final, other, ['incarnation', 'association', 'lane', 'request', 'wire', 'op', 'direction', 'traffic']);
+      const next = finals.find(other => sameEndpoint(other) && other.sequence > final.sequence);
+      if (peers.some(other => other.kind === 'done-marker' && other.phase === 'discard' && sameEndpoint(other) &&
+          other.sequence > final.sequence && (!next || other.sequence < next.sequence))) continue;
+      for (const intake of intakes) if (intake.incarnation === final.incarnation && intake.sequence < final.sequence) candidates.push(final);
+    }
+    if (candidates.length !== 1) return false;
+    const [remote] = candidates;
+    return !receipt.predecessor || receipt.predecessor.owner === remote.incarnation &&
+      receipt.predecessor.sequence === remote.sequence && receipt.predecessor.op === remote.op && receipt.predecessor.phase === remote.phase;
+  };
+  // A transfer is not established by a clock release or a parser edge. For
+  // the specialized relation, identify the exact earlier body and native
+  // acceptance, correlated dispatch, receipt and successful header on its
+  // own wire. A retained init must have its own proved prior-body reference.
+  const transferWitness = (row, body, entry) => {
+    if (!currentNative(row, body) || !bodyTransfer(body) || !exactItem(row, body) ||
+        body.request === undefined || body.sizeBytes === undefined || body.attempt === undefined) return false;
+    const evidence = wireEvidence.get(nativeWireKey(body)) ?? [];
+    if (!chargeNative(entry, evidence.length)) return false;
+    const own = evidence.filter(candidate => currentNative(row, candidate) && same(candidate, body, ['request', 'wire']));
+    // One pass each for refusal, body, admission and receipt candidates.
+    if (!chargeNative(entry, own.length * 4)) return false;
+    if (own.some(candidate => candidate.event === 'delivery-edge' && ['failed', 'cancelled', 'superseded'].includes(candidate.outcome))) return false;
+    const bodies = own.filter(candidate => bodyTransfer(candidate) && exactItem(body, candidate) && candidate.attempt === body.attempt);
+    const admissions = own.filter(candidate => admissionTransfer(candidate) && exactItem(body, candidate) &&
+      candidate.attempt === body.attempt && candidate.sizeBytes === body.sizeBytes);
+    if (bodies.length !== 1 || bodies[0] !== body || admissions.length !== 1) return false;
+    const [admission] = admissions;
+    const receipts = own.filter(candidate => candidate.row === 'Drain' && candidate.phase === 'receive' &&
+      candidate.kind === (body.wire === undefined ? 'response-receive' : 'done-marker') &&
+      candidate.op === admission.op && candidate.sequence < Math.min(body.sequence, admission.sequence));
+    if (receipts.length !== 1) return false;
+    const [receipt] = receipts;
+    if (!exactPeer(receipt, entry)) return false;
+    if (body.wire === undefined) return receipt.sizeBytes === body.sizeBytes && admission.predecessor?.sequence === receipt.sequence;
+    // Separate actual dispatch, header and endpoint counter traversals.
+    if (!chargeNative(entry, own.length * 3)) return false;
+    const endpointFields = ['association', 'lane', 'traffic'];
+    const downEndpoint = candidate => candidate.direction === 'down' && same(candidate, receipt, endpointFields);
+    const dispatches = own.filter(candidate => candidate.row === 'Drain' && candidate.kind === 'request-dispatch' &&
+      candidate.phase === 'dispatch' && candidate.direction === 'up' && candidate.sequence < receipt.sequence &&
+      candidate.association !== undefined && candidate.lane !== undefined);
+    const headers = own.filter(candidate => candidate.row === 'Drain' && candidate.kind === 'response-receive' &&
+      candidate.phase === 'receive' && candidate.frameKind === 'header' && candidate.op === admission.op &&
+      downEndpoint(candidate) && candidate.sequence < receipt.sequence);
+    if (dispatches.length !== 1 || headers.length !== 1) return false;
+    const [dispatch] = dispatches, [header] = headers;
+    if (dispatch.sequence >= header.sequence || header.status < 200 || header.status >= 300 || header.status === undefined ||
+        dispatch.op !== admission.op || !same(dispatch, receipt, endpointFields) || !exactItem(body, dispatch) ||
+        dispatch.attempt !== body.attempt || header.attempt !== dispatch.attempt || receipt.attempt !== dispatch.attempt ||
+        !downEndpoint(admission) || !same(body, receipt, ['association', 'lane']) || !compatible(body, receipt, ['traffic'])) return false;
+    const counterRows = own.filter(candidate => candidate.event === 'delivery-counter' && candidate.op === admission.op &&
+      downEndpoint(candidate));
+    const lastCount = layer => {
+      if (!chargeNative(entry, counterRows.length)) return;
+      const chosen = counterRows.filter(candidate => candidate.layer === layer);
+      if (!chargeNative(entry, chosen.length)) return;
+      const byCounter = group(chosen, candidate => candidate.counter);
+      if (byCounter.size !== 1) return;
+      const samples = [...byCounter.values()][0];
+      if (!chargeNative(entry, samples.length)) return;
+      if (samples.some((sample, i) => sample.reason === 'unobserved' || sample.reason === 'restart' ||
+          i && (sample.bytes < samples[i - 1].bytes || samples[i - 1].mark === 'terminal' || sample.mark === 'first') ||
+          sample.totalBytes !== undefined && sample.totalBytes !== body.sizeBytes)) return;
+      return samples.at(-1);
+    };
+    const arrival = lastCount('body-received'), accepted = lastCount('body-accepted');
+    return arrival?.sequence > headers[0].sequence && arrival.sequence <= Math.max(body.sequence, admission.sequence) &&
+      accepted?.sequence > receipt.sequence && arrival.bytes === body.sizeBytes && arrival.totalBytes === body.sizeBytes &&
+      accepted.bytes === body.sizeBytes && accepted.totalBytes === body.sizeBytes && accepted.mark === 'terminal';
+  };
+  const mapProof = (row, entry) => {
+    const candidates = itemTransfers.get(nativeItemKey(row)) ?? [];
+    if (!chargeNative(entry, candidates.length)) return false;
+    const matching = candidates.filter(candidate => currentNative(row, candidate) && exactItem(row, candidate) &&
+      candidate.row === (row.row === 'B10.v' ? 'B6.v' : 'B6.a.i'));
+    if (!chargeNative(entry, matching.length)) return false;
+    const provedTransfers = matching.filter(candidate => {
+      if (bodyTransfer(candidate)) return transferWitness(row, candidate, entry);
+      if (candidate.kind !== 'page-retained' || candidate.reason !== 'retained-page' ||
+          candidate.initMode !== 'page-retained' || !['end', 'ready', 'ack'].includes(candidate.phase) ||
+          !proved.has(nodeId({ record: candidate }))) return false;
+      const prior = nodeEntries.get(tuple(candidate.predecessor?.owner, candidate.predecessor?.sequence))?.record;
+      return prior && prior.producer === 'browser' && prior.incarnation === candidate.incarnation && bodyTransfer(prior) &&
+        prior.sequence < candidate.sequence && same(candidate, prior, itemCoordinates) &&
+        compatible(candidate, prior, ['sizeBytes', 'track', 'level', 'part', 'cc']);
+    });
+    return provedTransfers.length === 1;
+  };
+  const derivedInit = (row, target, entry) => currentNative(row, target) && row.sn === 'init' &&
+    row.stream === (row.row === 'B10.v' ? 'main' : 'alt-audio') &&
+    (row.trackType === undefined || row.trackType === (row.row === 'B10.v' ? 'video' : 'audio')) &&
+    target.row === (row.row === 'B10.v' ? 'B8.v' : 'B8.a') && target.kind === 'parse-result' &&
+    target.phase === 'end' && successful(target) && proved.has(nodeId({ record: target })) &&
+    row.item !== undefined && target.item !== undefined && row.item !== target.item && Number.isSafeInteger(target.sn) && target.sn >= 0 &&
+    ['player', 'selection', 'stream', 'chunk'].every(field => row[field] !== undefined && row[field] === target[field]) &&
+    compatible(row, target, ['level', 'cc', 'part', 'track']) && mapProof(row, entry);
+  const anchoredMain = (row, target) => currentNative(row, target) && row.stream === 'main' &&
+    row.reason === undefined &&
+    row.player !== undefined && row.selection !== undefined && row.cc !== undefined &&
+    (row.kind === 'clock-retained' ? target.kind === 'clock-available' && target.phase === 'ready' &&
+      same(row, target, clockIdentity) && proved.has(nodeId({ record: target })) :
+      target.row === 'B8.v' && target.kind === 'parse-result' && target.phase === 'end' && successful(target) &&
+      same(row, target, clockIdentity.filter(field => field !== 'track')) &&
+      (target.track === undefined || target.track === row.track) && proved.has(nodeId({ record: target })));
+  const selectedSound = row => soundSelections.get(nativePlayerKey(row))?.selection === row.selection;
+  const exactAudioTransfer = (row, entry, matchWire) => {
+    const candidates = itemTransfers.get(nativeItemKey(row)) ?? [];
+    if (!chargeNative(entry, candidates.length)) return false;
+    return candidates.filter(candidate => candidate.row === 'B7.a' && bodyTransfer(candidate) &&
+      (!matchWire || same(row, candidate, ['request', 'wire'])) && transferWitness(row, candidate, entry)).length === 1;
+  };
+  const consumesClock = (row, target, entry) => currentNative(row, target) && row.reason === undefined && row.stream === 'alt-audio' && target.stream === 'main' &&
+    mainReady(target) && row.player !== undefined && row.cc !== undefined && same(row, target, ['player', 'cc']) &&
+    row.selection !== undefined && row.item !== undefined && row.selection !== target.selection && row.item !== target.item &&
+    selectedSound(row) && clockAnchors.get(nativeClockKey(row)) === target && exactAudioTransfer(row, entry, false) &&
+    (!pictureSelections.has(nativePlayerKey(row)) || target.selection === pictureSelections.get(nativePlayerKey(row)).selection &&
+      target.sequence > pictureSelections.get(nativePlayerKey(row)).sequence);
+  const clockDispatch = (row, target, entry) => currentNative(row, target) && row.row === 'B8.a' && audioRelease(target) &&
+    same(row, target, ['player', 'selection', 'item', 'stream', 'sn', 'part', 'cc']) &&
+    compatible(row, target, ['track', 'chunk']) && selectedSound(row) &&
+    proved.has(nodeId({ record: target })) && row.request !== undefined &&
+    (target.request === undefined || target.request === row.request) && (target.wire === undefined || target.wire === row.wire) &&
+    exactAudioTransfer(row, entry, true);
   const exactDispatch = (row, target, entry) => {
     if (!earlier(row, target) || !strictScope(row, target) || !compatible(row, target, mediaFields)) return false;
-    if (row.row === 'B8.a' && target.kind === 'clock-consumed' && target.phase === 'release') return proved.has(nodeId({ record: target }));
+    if (target.kind === 'clock-consumed') return clockDispatch(row, target, entry);
     if (!successfulTransfer(target) || !same(row, target, ['request', 'wire']) || row.request === undefined || row.wire === undefined) return false;
     if (row.attempt !== undefined) return row.attempt === target.attempt;
     const candidates = transfers.get(transferKey(target)) ?? [];
@@ -512,6 +743,15 @@ export function buildGraph(entries, models, entryModels, genericJobs, openingJob
         }
       } else if (attachment(row)) {
         valid = explicitValid && liveAttachment(row, target);
+      } else if (appendInitQueue(row)) {
+        valid = explicitValid && derivedInit(row, target, entry);
+      } else if (mainReady(row)) {
+        valid = explicitValid && anchoredMain(row, target);
+      } else if (audioRelease(row)) {
+        valid = explicitValid && consumesClock(row, target, entry);
+      } else if (row.kind === 'clock-consumed' && ['ack', 'end'].includes(row.phase)) {
+        valid = explicitValid && currentNative(row, target) && audioRelease(target) && row.op === target.op &&
+          same(row, target, clockIdentity) && proved.has(nodeId({ record: target }));
       } else if (explicitValid) {
         valid = deliveryRelation(row, target);
       }
@@ -530,6 +770,20 @@ export function buildGraph(entries, models, entryModels, genericJobs, openingJob
         else diagnostics.push(diagnostic('stale-identity', entry, { field: 'predecessor',
           edge: { from: nodeId(preceding), to: nodeId(entry) } }));
       }
+      if (nativeRelationsNeeded && row.producer === 'browser' && row.scope) {
+        if (row.request !== undefined && ['Drain', 'HlsCancel', 'B6.v', 'B6.a.i', 'B7.a'].includes(row.row) && chargeNative(entry, 1)) remember(wireEvidence, nativeWireKey(row), row);
+        if (['B6.v', 'B6.a.i', 'B7.a'].includes(row.row) && (bodyTransfer(row) || row.kind === 'page-retained') && chargeNative(entry, 1)) remember(itemTransfers, nativeItemKey(row), row);
+        if (mainReady(row) && proved.has(nodeId(entry)) && chargeNative(entry, 1)) clockAnchors.set(nativeClockKey(row), row);
+        if (row.kind === 'picture-quality' && row.phase === 'end' && successful(row) && chargeNative(entry, 1)) pictureSelections.set(nativePlayerKey(row), row);
+        if (row.row === 'AudioList' && row.kind === 'inventory' &&
+            (row.phase === 'end' && successful(row) ||
+              row.phase === 'observe' && row.audioState === 'unknown' && row.reason === 'audio-unknown') && chargeNative(entry, 1)) {
+          if (row.audioState === 'separate') soundSelections.set(nativePlayerKey(row), row);
+          else soundSelections.delete(nativePlayerKey(row));
+        } else if (row.row === 'AudioChange' && row.kind === 'soundtrack' && row.phase === 'end' && successful(row) && chargeNative(entry, 1)) {
+          soundSelections.set(nativePlayerKey(row), row);
+        }
+      }
       if (successfulTransfer(row)) {
         const key = transferKey(row);
         const candidates = transfers.get(key) ?? [];
@@ -537,6 +791,8 @@ export function buildGraph(entries, models, entryModels, genericJobs, openingJob
         transfers.set(key, candidates);
       }
       if (creation(row) || retirement(row)) boundaries.set(bufferKey(row), row.sequence);
+    } else if (nativeRelationsNeeded && record.event === 'delivery-counter' && record.producer === 'browser' && record.scope && record.request !== undefined && ['body-received', 'body-accepted'].includes(record.layer)) {
+      if (chargeNative(entry, 1)) remember(wireEvidence, nativeWireKey(record), record);
     } else if (record.event === 'work-link' && ['predecessor', 'envelope'].includes(record.relation)) {
       const model = genericJobs.get(tuple(record.incarnation, record.job));
       const predecessor = genericJobs.get(tuple(record.relatedJobOwner, record.relatedJob));
@@ -548,6 +804,11 @@ export function buildGraph(entries, models, entryModels, genericJobs, openingJob
       const references = ['predecessor', 'blocker', 'competing'].filter(field => typeof record[field] === 'string');
       for (const field of references) {
         const predecessor = map.get(tuple(record.incarnation, record[field]));
+        if (field === 'predecessor' && record.event === 'opening-op' && record.row === 'ReadQueue' &&
+            record.phase === 'queue' && record.reason === 'lock-occupied') {
+          readQueuePredecessor(entry, predecessor);
+          continue;
+        }
         const from = field === 'predecessor' ? predecessor?.end : predecessor?.start;
         if (!from) missing(entry, field);
         else add(from, entry, field === 'predecessor' ? 'dependency' : 'resource', entry);

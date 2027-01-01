@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { actualTraceRecordKey, isOpeningId, MAX_ACTUAL_TRACE_BYTES, matchesCaptureCheckpointReceipt, readCaptureCheckpointRequest, validateActualTrace } from "../../contract/actual-trace.js";
+import { actualTraceRecordKey, FORECAST_PREDICTION_EVENTS, isOpeningId, MAX_ACTUAL_TRACE_BYTES, matchesCaptureCheckpointReceipt, readCaptureCheckpointRequest, validateActualTrace } from "../../contract/actual-trace.js";
 
 // Typed captures retain their smaller cap; archived pairs retain up to
 // 12,000 physical lines and 8 MiB each (retained evidence provenance).
@@ -140,14 +140,21 @@ const CLOCK_WITNESS_CONTRACTS = new Set(["0.19.0"]);
 const SUBTITLE_PROVENANCE_CONTRACTS = new Set(["0.20.0"]);
 // Independently verified immutable release: contract-v0.21.0 (e4598826).
 const NATIVE_CHECKPOINT_CONTRACTS = new Set(["0.21.0"]);
-const clockAdapters = new Set(["clock-witnesses", "subtitle-provenance", "native-checkpoints"]);
+// Independently verified immutable release: contract-v0.22.0 (d82b55cd).
+const FORECAST_PREDICTION_CONTRACTS = new Set(["0.22.0"]);
+const forecastAdapters = new Set(["native-forecast"]);
+const nativeCheckpointAdapters = new Set(["native-checkpoints", ...forecastAdapters]);
+const subtitleAdapters = new Set(["subtitle-provenance", ...nativeCheckpointAdapters]);
+const clockAdapters = new Set(["clock-witnesses", ...subtitleAdapters]);
 const readinessAdapters = new Set(["readiness-observations", ...clockAdapters]);
 export const clockWitnessesForContract = value => clockAdapters.has(contractAdapter(value));
 export const readinessObservationsForContract = value => readinessAdapters.has(contractAdapter(value));
-export const subtitleProvenanceForContract = value => ["subtitle-provenance", "native-checkpoints"].includes(contractAdapter(value));
-export const nativeCheckpointsForContract = value => contractAdapter(value) === "native-checkpoints";
+export const subtitleProvenanceForContract = value => subtitleAdapters.has(contractAdapter(value));
+export const nativeCheckpointsForContract = value => nativeCheckpointAdapters.has(contractAdapter(value));
+export const forecastPredictionsForContract = value => forecastAdapters.has(contractAdapter(value));
 
 export function contractAdapter(value) {
+  if (FORECAST_PREDICTION_CONTRACTS.has(value)) return "native-forecast";
   if (NATIVE_CHECKPOINT_CONTRACTS.has(value)) return "native-checkpoints";
   if (SUBTITLE_PROVENANCE_CONTRACTS.has(value)) return "subtitle-provenance";
   if (CLOCK_WITNESS_CONTRACTS.has(value)) return "clock-witnesses";
@@ -323,11 +330,12 @@ function validateTyped(record, source, adapter) {
     !(record.event === "clock" && Object.hasOwn(record, "consumer")), { source: safeSource, field: "event" });
   // The newer decoder is a superset; the exact historical dictionaries
   // never accepted publication locators or the widened installation fields.
-  ensure(["subtitle-provenance", "native-checkpoints"].includes(adapter) || record.event !== "subtitle-publication" && !(record.event === "subtitle-observation" &&
+  ensure(subtitleAdapters.has(adapter) || record.event !== "subtitle-publication" && !(record.event === "subtitle-observation" &&
     (Object.hasOwn(record, "material") || producer === "browser" &&
       ["changedCues", "records", "unlinkedCues", "truncated"].some(field => Object.hasOwn(record, field)))),
   { source: safeSource, field: "event" });
-  ensure(adapter === "native-checkpoints" || record.event !== "capture-checkpoint", { source: safeSource, field: "event" });
+  ensure(nativeCheckpointAdapters.has(adapter) || record.event !== "capture-checkpoint", { source: safeSource, field: "event" });
+  ensure(forecastAdapters.has(adapter) || !FORECAST_PREDICTION_EVENTS.includes(record.event), { source: safeSource, field: "event" });
   ensure(OWNERS[source.role].has(producer), { source, field: "producer" });
   const bytes = Buffer.byteLength(JSON.stringify(record));
   if (bytes > MAX_ACTUAL_TRACE_BYTES) throw new InputError("limit-exceeded", { source: safeSource });
@@ -584,9 +592,82 @@ export function windowWitness(bound, role, incarnation, sequence, target, observ
   return witness;
 }
 
+// A named loss can describe a source measurement rather than an interrupted
+// native stream, but only when both actual owners independently identify that
+// same source inside the paired aperture. This census is retrospective only.
+function sourceLossWitnesses(captures, pair, workerRows, records, candidates) {
+  if (!workerRows.some(({ record: r }) => r.event === "loss" && r.reason === "capture-gap" && r.owner !== undefined)) return new Map();
+  const within = (owner, record) => record.sequence >= owner.fromSequence && record.sequence <= owner.throughSequence;
+  const nativeOwners = new Set(["browser", "proxy", "worker", "relay", "unknown", pair.page]);
+  for (const role of ROLES) for (const owner of captures[role]?.owners ?? []) nativeOwners.add(owner.incarnation);
+  for (const { record } of candidates) nativeOwners.add(record.incarnation);
+
+  const proxyBindings = new Map(), foreign = new Set();
+  // A conflicting candidate cannot create proof, but its observed foreign
+  // native identity is sufficient to refuse an otherwise ambiguous alias.
+  for (const { record: r, source } of candidates) {
+    if (source.role === "proxy" && r.producer === "proxy" && r.event === "identity" &&
+        r.incarnation !== pair.proxy.incarnation && r.source !== undefined) foreign.add(r.source);
+  }
+  for (const entry of records) {
+    const { record: r, source } = entry;
+    if (source.role !== "proxy" || r.producer !== "proxy" || r.event !== "identity" || r.source === undefined) continue;
+    if (r.incarnation !== pair.proxy.incarnation) continue;
+    if (!within(pair.proxy, r)) continue;
+    const binding = proxyBindings.get(r.source) ?? { valid: true };
+    if (r.page !== pair.page || !isOpeningId(r.action) || !Number.isSafeInteger(r.revision) || r.revision < 0 ||
+        !isOpeningId(r.source) || validateActualTrace(r)) binding.valid = false;
+    else binding.entry = entry;
+    proxyBindings.set(r.source, binding);
+  }
+
+  // First census the entire canonical job lifetime and its source statements.
+  // A later contrary source statement invalidates that job, but a later
+  // positive statement never supplies a prior witness for an earlier loss.
+  const jobs = new Map();
+  for (const entry of workerRows) {
+    const { record: r } = entry;
+    if (r.producer !== "worker" || r.incarnation !== pair.worker.incarnation || !within(pair.worker, r) ||
+        (r.event !== "job" && (r.event !== "work-link" || r.relation !== "source")) ||
+        !isOpeningId(r.job)) continue;
+    const job = jobs.get(r.job) ?? { valid: true };
+    if (r.jobOwner !== undefined && r.jobOwner !== r.incarnation || validateActualTrace(r)) job.valid = false;
+    if (r.event === "job" && r.phase === "start") {
+      if (job.start || r.process !== "W7") job.valid = false;
+      job.start = r;
+    } else if (r.event === "job" && r.phase === "end") {
+      if (job.end) job.valid = false;
+      job.end = r;
+    } else if (r.event === "work-link") {
+      if (job.alias !== undefined && job.alias !== r.value) job.valid = false;
+      job.alias = r.value;
+    }
+    jobs.set(r.job, job);
+  }
+
+  const latest = new Map(), witnesses = new Map();
+  for (const entry of workerRows) {
+    const { record: r } = entry;
+    if (r.producer !== "worker" || r.incarnation !== pair.worker.incarnation || !within(pair.worker, r)) continue;
+    if (r.event === "work-link" && r.relation === "source") {
+      const job = jobs.get(r.job);
+      if (job?.valid && job.start && job.start.sequence < r.sequence && job.alias === r.value &&
+          (!job.end || job.end.sequence > r.sequence && job.end.process === job.start.process &&
+            job.end.resource === job.start.resource)) latest.set(r.value, entry);
+      continue;
+    }
+    if (r.event !== "loss" || r.reason !== "capture-gap" || !isOpeningId(r.owner) || nativeOwners.has(r.owner) ||
+        foreign.has(r.owner)) continue;
+    const proxy = proxyBindings.get(r.owner), worker = latest.get(r.owner);
+    if (!proxy?.valid || !proxy.entry || !worker || worker.record.sequence >= r.sequence) continue;
+    witnesses.set(entry, { worker, proxy: proxy.entry });
+  }
+  return witnesses;
+}
+
 // Retrospective closure is atomic across both native apertures and the
 // completed browser recorder; observational prefix authority is separate.
-function checkpointBounds(captures, groups, records, diagnostics, boundedOwners) {
+function checkpointBounds(captures, groups, records, candidates, diagnostics, boundedOwners) {
   const pair = checkpointWindowPair(captures);
   const proxyOwners = captures.proxy.owners;
   const mark = (owner, entry, field = "checkpoint-window") => diagnostics.push(ownerFinding("missing-capture-boundary", "proxy", owner.incarnation, entry?.source, { field }));
@@ -595,6 +676,8 @@ function checkpointBounds(captures, groups, records, diagnostics, boundedOwners)
   const relevant = new Set([pair.page, pair.proxy.incarnation, pair.worker.incarnation]);
   const dispute = diagnostics.some(finding => finding.code === "conflicting-duplicate" && relevant.has(finding.source?.owner));
   let valid = !dispute && boundedOwners.get(pair.page)?.mode === "stream";
+  const sourceLosses = sourceLossWitnesses(captures, pair, rowsFor(pair.worker), records, candidates);
+  const provisional = [];
   const browserRows = records.filter(entry => entry.source.role === "browser" && entry.record.incarnation === pair.page);
   const slot = entry => JSON.stringify([entry.record.incarnation, entry.record.sequence]);
   const slots = new Map(), browserLines = new Map();
@@ -610,8 +693,11 @@ function checkpointBounds(captures, groups, records, diagnostics, boundedOwners)
       if (r.producer !== owner.producer || r.sequence !== owner.fromSequence + offset || at < previousAt || r.event === "stream") valid = false;
       previousAt = at;
       if (["loss", "discontinuity"].includes(r.event)) {
-        diagnostics.push(ownerFinding(r.event === "loss" ? "truncated-stream" : "clock-epoch", "proxy", owner.incarnation, entry.source));
-        valid = false;
+        if (sourceLosses.has(entry)) provisional.push(entry);
+        else {
+          diagnostics.push(ownerFinding(r.event === "loss" ? "truncated-stream" : "clock-epoch", "proxy", owner.incarnation, entry.source));
+          valid = false;
+        }
       }
       if (r.event !== "capture-checkpoint") continue;
       epoch ??= r.epoch;
@@ -641,9 +727,23 @@ function checkpointBounds(captures, groups, records, diagnostics, boundedOwners)
     }
   }
   if (slots.size && [...slots.values()].some(entry => entry.record.event === "capture-checkpoint" && !used.has(slot(entry)))) valid = false;
-  if (!valid) { for (const owner of [pair.proxy, pair.worker]) mark(owner, rowsFor(owner)[0]); return; }
+  if (!valid) {
+    for (const entry of provisional) diagnostics.push(ownerFinding("truncated-stream", "proxy", pair.worker.incarnation, entry.source));
+    for (const owner of [pair.proxy, pair.worker]) mark(owner, rowsFor(owner)[0]);
+    return;
+  }
+  // Aperture continuity does not recover source measurements or establish
+  // which action/job lost work. Keep each exact producer loss critical.
+  for (const entry of provisional) {
+    const { worker, proxy } = sourceLosses.get(entry);
+    diagnostics.push(diagnostic("source-capture-gap", { reason: entry.record.reason, field: "source-measurement",
+      identity: { owner: pair.worker.incarnation, source: entry.record.owner, page: pair.page },
+      source: entry.source, workerSourceWitness: worker.source, proxySourceWitness: proxy.source,
+      affects: ["logging", "measurement", "integration"] }));
+  }
   for (const owner of [pair.proxy, pair.worker]) boundedOwners.set(owner.incarnation, { role: "proxy", mode: "checkpoint-window",
-    fromSequence: owner.fromSequence, throughSequence: owner.throughSequence, start: owner.start, end: owner.end });
+    fromSequence: owner.fromSequence, throughSequence: owner.throughSequence, start: owner.start, end: owner.end,
+    ...(provisional.length ? { measurementComplete: false, sourceMeasurementLosses: owner === pair.worker ? provisional.length : 0 } : {}) });
 }
 
 export function captureBounds(scenario, records, diagnostics, { nativeCheckpoints = false, candidates = records } = {}) {
@@ -673,7 +773,7 @@ export function captureBounds(scenario, records, diagnostics, { nativeCheckpoint
     if (!capture) continue;
     if (nativeCheckpoints && role === "proxy" && capture.mode === "checkpoint-window") {
       // Browser bounds have already been evaluated in ROLES order.
-      checkpointBounds(scenario.captures, groups, records, diagnostics, boundedOwners);
+      checkpointBounds(scenario.captures, groups, records, candidates, diagnostics, boundedOwners);
       for (const owner of capture.owners) groups.delete(JSON.stringify([role, owner.incarnation]));
       continue;
     }

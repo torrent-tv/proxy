@@ -5,9 +5,9 @@
  * The two B4 entries have different contextual keys; original audit labels and
  * baseline coverage (L, M, N, I) remain historical, not verdicts on this capture.
  */
-import { OPENING_ROW_IDS, ownsOpeningRow } from "../../contract/actual-trace.js";
+import { FORECAST_PREDICTION_EVENTS, OPENING_ROW_IDS, ownsOpeningRow } from "../../contract/actual-trace.js";
 import { DELIVERY_ROW_IDS } from "../../contract/delivery-trace.js";
-import { contractAdapter, clockWitnessesForContract, readinessObservationsForContract, subtitleProvenanceForContract, nativeCheckpointsForContract, OBSERVATION_EVENTS } from "./intake.js";
+import { contractAdapter, clockWitnessesForContract, readinessObservationsForContract, subtitleProvenanceForContract, nativeCheckpointsForContract, forecastPredictionsForContract, OBSERVATION_EVENTS } from "./intake.js";
 
 const audit = [
   ["A0", "E", 596, 282, "Accept viewer action; set `t0`. Input or chosen file → t0 on browser clock. Single file keeps original mark, playlist choice restarts it. Seek starts at intent. Action event, no price.", "+..D"],
@@ -469,6 +469,8 @@ export function recordRows(record, contractVersion, actionKind = undefined, subt
   if (event === "clock-witness") return clockWitnessesForContract(contractVersion) ? [] : null;
   if (event === "subtitle-publication") return subtitleProvenance ? [] : null;
   if (event === "capture-checkpoint") return nativeCheckpoints ? [] : null;
+  // Model records are capture metadata, not observations of the named row.
+  if (FORECAST_PREDICTION_EVENTS.includes(event)) return forecastPredictionsForContract(contractVersion) ? [] : null;
   if (subtitleProvenance && event === "subtitle-observation" && phase === "selection" && record.reason === "inherited") return [];
   if (OBSERVATION_EVENTS.has(event)) return observations ? observationRows(record, actionKind) : null;
   if (event === "opening-cut" || event === "delivery-cut") return [];

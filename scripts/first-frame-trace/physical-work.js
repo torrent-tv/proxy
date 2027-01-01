@@ -175,6 +175,29 @@ function projectOpeningWork(model, epochs, diagnostics) {
   if (!model.reason && !model.service) model.reason = 'not-measured';
 }
 
+// The encoder publishes an unavailable decoder opening and, later, a
+// distinct calibrated residual for the same bracket. Neither is measured
+// activity; only these exact source profiles may share a bracket.
+const residualCalibrations = new Set(['residual-startup', 'residual-run', 'residual-output']);
+function openingResidualPair(samples, accepted, genericJobs, epochs, repeatedServices, sampleKey) {
+  if (samples.length !== 2 || samples.some(entry => repeatedServices.has(sampleKey(entry)) || accepted.get(entryKey(entry)) !== entry.record)) return false;
+  const [first, second] = samples;
+  const a = first.record, b = second.record;
+  const model = genericJobs.get(tuple(a.incarnation, a.job));
+  const process = model?.start?.record.process;
+  const encoder = process === 'Open' && model.resource === 'encoder' || process === 'F2.v' && model.resource === 'video-encoder' ||
+    process === 'F2.a' && model.resource === 'audio-encoder';
+  return encoder && model.lifecycleValid && a.producer === 'proxy' && b.producer === a.producer && a.resource === model.resource &&
+    epochs.of(model.start) === epochs.of(first) && (!model.end || epochs.of(model.end) === epochs.of(first) && b.sequence < model.end.record.sequence) &&
+    // startWork captures its sample origin before publishing the job row.
+    // The later first output must follow that row; no decoder-start time or
+    // measured service is inferred from the unavailable/residual bracket.
+    model.start.record.sequence < a.sequence && model.start.record.at <= a.sampleEnd && a.sequence < b.sequence && a.at <= b.at &&
+    a.kind === 'open' && a.sample !== b.sample && a.provenance === 'unavailable' && a.reason === 'device-unavailable' &&
+    b.provenance === 'derived' && residualCalibrations.has(b.calibration) && b.model === 'effective' && b.scope === b.resource &&
+    b.unit === 'ms' && numeric(b.done) && b.total === undefined && b.remaining === undefined && b.activeMs === undefined && b.blockedMs === undefined;
+}
+
 export function projectWork(entries, models, genericJobs, entryModels, epochs, diagnostics) {
   // The released verifier owns raw work-link/range/quantity/service admission,
   // including shared copy busy-period participants and sample signatures. Its
@@ -193,6 +216,7 @@ export function projectWork(entries, models, genericJobs, entryModels, epochs, d
     return original && { ...original, record };
   }).filter(Boolean);
   const acceptedServices = accepted.filter(({ record }) => record.event === 'work-service');
+  const acceptedReadings = new Map(acceptedServices.map(entry => [entryKey(entry), entry.record]));
   const repeatedServices = new Set();
   const observations = entries.filter(({ record }) => record.event === 'work-service');
   const sampleKey = entry => tuple(entry.record.incarnation, entry.record.sample, epochs.of(entry));
@@ -208,7 +232,7 @@ export function projectWork(entries, models, genericJobs, entryModels, epochs, d
     const { record } = entry;
     return tuple(record.incarnation, record.job, record.resource, record.kind, record.sampleStart, record.sampleEnd, epochs.of(entry));
   }).values()) {
-    if (samples.length < 2) continue;
+    if (samples.length < 2 || openingResidualPair(samples, acceptedReadings, genericJobs, epochs, repeatedServices, sampleKey)) continue;
     for (const entry of samples.slice(1)) diagnostics.push(diagnostic('duplicate-counter', entry,
       { field: 'sample', affects: ['logging', 'measurement', 'calculation'] }));
     for (const entry of samples) repeatedServices.add(sampleKey(entry));
@@ -271,7 +295,9 @@ export function projectWork(entries, models, genericJobs, entryModels, epochs, d
     if (facts.service && facts.model.service === null) facts.model.service = facts.service;
   }
   rangesFor(genericJobs, allAccepted, entryByKey);
-  return shared;
+  const memoryDemands = accepted.filter(({ record }) => record.event === 'work-range' &&
+    ['demand-add', 'demand-remove'].includes(record.phase) && genericJobs.get(tuple(record.incarnation, record.job))?.start?.record.process === 'Memory');
+  return { shared, memoryDemands };
 }
 
 const spanOrder = (a, b) => a.start - b.start || (a.end ?? Infinity) - (b.end ?? Infinity) || a.jobs.join(',').localeCompare(b.jobs.join(','));
@@ -313,24 +339,169 @@ function atomicSpans(spans, diagnostics) {
   return result;
 }
 
-export function projectResources(entries, models, genericJobs, shared, epochs, diagnostics) {
+// Input-memory's native claim is the physical allocation job. Borrower
+// requests have separate lifetimes, and their demand ranges are recorded on
+// that allocation. Never count them as another allocation or release it.
+const memoryClaim = record => record.resource === 'input-memory' && record.kind === 'memory';
+const nativeLive = (model, entry, epoch, epochs, closingDemand = false) => model?.lifecycleValid && model.start &&
+  epochs.of(model.start) === epoch && model.start.record.producer === entry.record.producer &&
+  model.start.record.sequence < entry.record.sequence && model.start.record.at <= entry.record.at &&
+  (!model.end || epochs.of(model.end) === epoch && (model.end.record.sequence > entry.record.sequence && model.end.record.at >= entry.record.at ||
+    closingDemand && model.end.record.sequence < entry.record.sequence && model.end.record.at <= entry.record.at));
+const exactMemoryAmount = (a, b) => a.unit === 'bytes' && b.unit === 'bytes' && numeric(a.amount) && a.amount === b.amount;
+const rangeIdentity = record => tuple(record.source, record.coordinate, record.file, record.from, record.to);
+const demandDirection = ({ record }) => ['reused', 'demand-add'].includes(record.phase) ? 'add' : 'remove';
+
+function memoryParticipants(model, borrowerRows, rangeRows, grant, release, epoch, genericJobs, epochs, diagnostics) {
+  const evidence = [];
+  const owner = model.owner;
+  const links = model.entries.filter(entry => entry.record.event === 'work-link' && epochs.of(entry) === epoch &&
+    nativeLive(model, entry, epoch, epochs) && entry.record.sequence < grant.record.sequence);
+  const files = new Set(links.filter(({ record }) => record.relation === 'file').map(({ record }) => record.value));
+  // An admitted allocation range explicitly names its own file. When the
+  // separate file link is absent, only one consistent range file can supply
+  // that identity; a contradictory explicit file link is never overridden.
+  if (!files.size) for (const { record } of rangeRows) if (record.coordinate === 'file') files.add(record.file);
+  const sources = new Set(links.filter(({ record }) => record.relation === 'source').map(({ record }) => record.value));
+  const creators = new Set(links.filter(({ record }) => record.relation === 'envelope' && record.relatedJobOwner === owner)
+    .map(({ record }) => record.relatedJob));
+  const participants = group([...borrowerRows, ...rangeRows], ({ record }) => record.event === 'work-claim' ? record.job : record.demand);
+  let proved = false, creatorProved = false;
+  for (const [borrower, rows] of participants) {
+    const request = genericJobs.get(tuple(owner, borrower));
+    // EncodeInputs may finish P8 when preparation answers, before its
+    // lease is released. Only withdrawal of an already proved demand may
+    // follow that same request's terminal; no new reuse can do so.
+    const inAllocation = (entry, direction) => nativeLive(model, entry, epoch, epochs) && nativeLive(request, entry, epoch, epochs, direction === 'remove') &&
+      grant.record.sequence < entry.record.sequence && grant.record.at <= entry.record.at &&
+      (!release || entry.record.sequence < release.record.sequence && entry.record.at <= release.record.at);
+    const validRequest = request?.resource === 'input' && ['P8.v', 'P8.a'].includes(request.start?.record.process) && request.start.record.producer === 'proxy';
+    // The synchronous producer may write the claim on either side of one
+    // or more ranges. Use exact alternating add/remove cohorts in native
+    // sequence, not a time or sequence-distance heuristic.
+    rows.sort((a, b) => a.record.sequence - b.record.sequence);
+    let active = null, initial = true;
+    for (let first = 0; first < rows.length;) {
+      const direction = demandDirection(rows[first]);
+      let last = first + 1;
+      while (last < rows.length && demandDirection(rows[last]) === direction) last++;
+      const cohort = rows.slice(first, last);
+      first = last;
+      const claims = cohort.filter(({ record }) => record.event === 'work-claim');
+      const ranges = cohort.filter(({ record }) => record.event === 'work-range');
+      const exactRanges = new Set(ranges.map(({ record }) => rangeIdentity(record)));
+      // A newly allocated part's creating request supplies demand-add but
+      // no reuse; the owner-to-request envelope identifies that one case.
+      const initialDemand = direction === 'add' && initial && !claims.length && grant.record.phase === 'granted' &&
+        creators.size === 1 && creators.has(borrower);
+      const valid = validRequest && cohort.every(entry => inAllocation(entry, direction)) && files.size === 1 && sources.size === 1 && ranges.length > 0 &&
+        exactRanges.size === ranges.length && ranges.every(({ record }) => record.coordinate === 'file' && files.has(record.file) && sources.has(record.source)) &&
+        measure(unionRanges(ranges.map(({ record }) => [record.from, record.to]))) <= grant.record.amount &&
+        (initialDemand || claims.length === 1 && memoryClaim(claims[0].record) && exactMemoryAmount(grant.record, claims[0].record)) &&
+        (direction === 'add' ? !active : active && active.size === exactRanges.size && [...exactRanges].every(key => active.has(key)));
+      if (valid) {
+        active = direction === 'add' ? exactRanges : null;
+        proved = true;
+        creatorProved ||= initialDemand;
+        evidence.push(request.start.source);
+        for (const entry of cohort) evidence.push(entry.source);
+        if (direction === 'remove' && request.end && request.end.record.sequence < cohort.at(-1).record.sequence) evidence.push(request.end.source);
+      } else {
+        for (const entry of claims) diagnostics.push(diagnostic('missing-resource', entry, { field: 'claim' }));
+      }
+      initial = false;
+    }
+  }
+  if (proved) for (const entry of links) {
+    const { record } = entry;
+    if (['source', 'file'].includes(record.relation) || creatorProved && record.relation === 'envelope' &&
+        record.relatedJobOwner === owner && creators.has(record.relatedJob)) evidence.push(entry.source);
+  }
+  return evidence;
+}
+
+function memoryAllocation(model, rows, rangeRows, epoch, currentEpoch, genericJobs, epochs, diagnostics) {
+  const claim = model.job;
+  const ownerRows = rows.filter(({ record }) => record.job === claim);
+  const borrowerRows = rows.filter(({ record }) => record.job !== claim);
+  const spans = [];
+  let requested = null, grant = null, release = null, conflict = null, refused = false;
+  const reject = (entry, code = 'invalid-order') => {
+    conflict ??= entry;
+    diagnostics.push(diagnostic(code, entry, { field: 'claim' }));
+  };
+  for (const entry of ownerRows) {
+    const r = entry.record;
+    if (!memoryClaim(r) || r.unit !== 'bytes' || !numeric(r.amount) || !nativeLive(model, entry, epoch, epochs)) {
+      reject(entry, 'missing-resource');
+      continue;
+    }
+    if (r.phase === 'requested' && !requested && !grant && !refused) requested = entry;
+    else if (r.phase === 'granted' && requested && !grant && !refused && requested.record.at <= r.at && exactMemoryAmount(requested.record, r) ||
+        r.phase === 'held' && !requested && !grant && !refused) grant = entry;
+    else if (r.phase === 'refused' && requested && !grant && !refused && requested.record.at <= r.at && exactMemoryAmount(requested.record, r)) refused = true;
+    else if (['released', 'withdrawn'].includes(r.phase) && grant && !release && exactMemoryAmount(grant.record, r) && r.at >= grant.record.at) release = entry;
+    else reject(entry, r.phase === 'granted' && grant ? 'duplicate-counter' : 'invalid-order');
+  }
+  if (conflict) {
+    // A disputed owner ledger cannot choose the first quantity or infer a
+    // release from a contradictory assertion. Earlier cuts still have the
+    // original grant. In this view retain only participant authority proved
+    // wholly before the dispute, and preserve the original owner evidence
+    // without converting its unknown allocation extent into occupancy.
+    const prior = entry => entry.record.sequence < conflict.record.sequence;
+    const priorGrant = grant && prior(grant) ? grant : null;
+    const allowed = priorGrant ? borrowerRows.filter(entry => prior(entry) && ['reused', 'withdrawn'].includes(entry.record.phase)) : [];
+    const support = priorGrant ? memoryParticipants(model, allowed, rangeRows.filter(prior), priorGrant,
+      release && prior(release) ? release : null, epoch, genericJobs, epochs, diagnostics) : [];
+    for (const entry of borrowerRows) if (!priorGrant || !prior(entry) || !['reused', 'withdrawn'].includes(entry.record.phase)) {
+      diagnostics.push(diagnostic('missing-resource', entry, { field: 'claim' }));
+    }
+    for (const entry of ownerRows) support.push(entry.source);
+    spans.push(interval((priorGrant ?? conflict).record.at, null, 'unknown', [model.id],
+      [model.start.source, priorGrant?.source, conflict.source], { epoch }));
+    model.allocationHeld = false;
+    return { spans, support };
+  }
+  if (!grant) {
+    for (const entry of borrowerRows) diagnostics.push(diagnostic('missing-resource', entry, { field: 'claim' }));
+    return { spans, support: [] };
+  }
+  // Recognize only the actual owner ledger; other claim phases or invalid
+  // borrower groups cannot close, resize, or create a physical interval.
+  const allowed = borrowerRows.filter(({ record }) => ['reused', 'withdrawn'].includes(record.phase));
+  for (const entry of borrowerRows) if (!['reused', 'withdrawn'].includes(entry.record.phase))
+    diagnostics.push(diagnostic('missing-resource', entry, { field: 'claim' }));
+  const participantEvidence = memoryParticipants(model, allowed, rangeRows, grant, release, epoch, genericJobs, epochs, diagnostics);
+  spans.push(interval(grant.record.at, release?.record.at ?? null, 'executing', [model.id],
+    [model.start.source, requested?.source, grant.source, release?.source], { epoch, amount: grant.record.amount, unit: grant.record.unit }));
+  model.allocationHeld = !release && !model.end && epoch === currentEpoch;
+  // Participant proof belongs once to the resource, not to every atomic
+  // overlap interval. This keeps evidence expansion proportional to actual
+  // transitions even when many distinct allocations overlap.
+  return { spans, support: participantEvidence };
+}
+
+export function projectResources(entries, models, genericJobs, { shared, memoryDemands }, epochs, diagnostics) {
   const pools = new Map();
-  const add = (owner, resource, spans, mode) => {
+  const add = (owner, resource, spans, mode, support = []) => {
     const byEpoch = group(spans, span => span.epoch);
     for (const values of byEpoch.values()) {
       const epoch = values[0].epoch;
       const key = tuple(owner, resource, epoch);
-      if (!pools.has(key)) pools.set(key, { owner, resource, epoch, raw: [], mode, shared: [] });
+      if (!pools.has(key)) pools.set(key, { owner, resource, epoch, raw: [], mode, shared: [], support: [] });
       const pool = pools.get(key);
       if (pool.mode !== mode) {
         // A real claim/member ledger takes precedence over an enclosing job's
         // wall interval for the same resource and clock segment.
         if (mode === 'ledger') {
           pool.raw = [];
+          pool.support = [];
           pool.mode = mode;
         } else if (pool.mode === 'ledger') continue;
       }
       pool.raw.push(...values);
+      for (const source of support) pool.support.push(source);
     }
   };
   const envelopes = new Set(entries.filter(({ record }) => record.event === 'work-link' && record.relation === 'envelope')
@@ -342,16 +513,29 @@ export function projectResources(entries, models, genericJobs, shared, epochs, d
   }
   const claims = group(entries.filter(({ record }) => record.event === 'work-claim'), entry =>
     tuple(entry.record.incarnation, entry.record.claim, epochs.of(entry)));
-  for (const rows of claims.values()) {
+  const demands = group(memoryDemands, entry => tuple(entry.record.incarnation, entry.record.job, epochs.of(entry)));
+  const ownerEpochs = new Map(entries.map(entry => [entry.record.incarnation, epochs.of(entry)]));
+  for (const [key, rows] of claims) {
     const first = rows[0].record;
     const { incarnation: owner, resource } = first;
     const epoch = epochs.of(rows[0]);
+    const allocation = genericJobs.get(tuple(owner, first.claim));
+    if (rows.some(({ record }) => record.job === first.claim && memoryClaim(record)) ||
+        allocation?.resource === 'input-memory' && allocation.start?.record.process === 'Memory') {
+      if (allocation?.resource !== 'input-memory' || allocation.start?.record.process !== 'Memory' || allocation.start.record.producer !== 'proxy') {
+        for (const entry of rows) diagnostics.push(diagnostic('missing-resource', entry, { field: 'claim' }));
+      } else {
+        const { spans, support } = memoryAllocation(allocation, rows, demands.get(key) ?? [], epoch, ownerEpochs.get(owner), genericJobs, epochs, diagnostics);
+        add(owner, allocation.resource, spans, 'ledger', support);
+      }
+      continue;
+    }
     const spans = [];
     let start = null;
     for (const entry of rows) {
       const record = entry.record;
       const model = genericJobs.get(tuple(owner, record.job));
-      if (!model || !same(first, record, ['job', 'resource', 'kind'])) {
+      if (!model || memoryClaim(record) || !same(first, record, ['job', 'resource', 'kind'])) {
         diagnostics.push(diagnostic('missing-resource', entry, { field: 'claim' }));
         continue;
       }
@@ -405,7 +589,7 @@ export function projectResources(entries, models, genericJobs, shared, epochs, d
   }
   for (const sample of shared) {
     const key = tuple(sample.owner, sample.resource, sample.epoch);
-    if (!pools.has(key)) pools.set(key, { owner: sample.owner, resource: sample.resource, epoch: sample.epoch, raw: [], mode: 'ledger', shared: [] });
+    if (!pools.has(key)) pools.set(key, { owner: sample.owner, resource: sample.resource, epoch: sample.epoch, raw: [], mode: 'ledger', shared: [], support: [] });
     pools.get(key).shared.push(sample);
   }
   const resources = [];
@@ -413,7 +597,7 @@ export function projectResources(entries, models, genericJobs, shared, epochs, d
     const closed = pool.raw.filter(span => span.end !== null).map(span => [span.start, span.end]);
     const unique = [...new Map(pool.raw.map(span => [tuple(span.start, span.end, span.state, ...span.jobs), span])).values()].sort(spanOrder);
     const finished = unique.filter(span => span.end !== null).map(span => [span.start, span.end]);
-    const evidence = locators([...unique.flatMap(span => span.evidence), ...pool.shared.flatMap(sample => sample.evidence)]);
+    const evidence = locators([...unique.flatMap(span => span.evidence), ...pool.shared.flatMap(sample => sample.evidence), ...pool.support]);
     // Report every observed envelope separately (sum/union differ). For
     // claims and membership, expose the actual atomic overlap membership.
     resources.push({ owner: pool.owner, resource: pool.resource, epoch: pool.epoch, intervals: pool.mode === 'ledger' ? atomicSpans(unique, diagnostics) : unique,

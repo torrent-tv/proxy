@@ -608,3 +608,62 @@ test("resuming a physically inert parsed cut rehydrates the same ordered graph s
   assert.equal(resumedFinal.status, uninterruptedFinal.status);
   assert.deepEqual(reconstruct(resumedOutput, expected), reconstruct(uninterruptedOutput, expected));
 });
+
+test("late old-scope native cut invalidates immutable input carry across a resumed lifecycle-only change", { timeout }, async t => {
+  const v = viewer("chunk-continued-input", { setup: { inputKind: "torrent", source: "cold", connection: "new" }, deferred: true });
+  const { seekId: _seekId, ...openingScope } = v.scope;
+  const op = { row: "A0.1", op: "read-file", resource: v.gesture.input };
+  const link = { ...op, scope: openingScope, attempt: "input-attempt", edge: "native-read" };
+  v.write(104, "opening-op", { ...op, phase: "start" });
+  v.write(104, "opening-link", { ...link, phase: "attach" });
+  const readEnd = v.write(105, "opening-op", { ...op, phase: "end", outcome: "success" });
+  v.write(105, "opening-link", { ...link, phase: "satisfy" });
+  v.write(111, "input", { ...v.gesture, phase: "end", outcome: "success", endedAt: 111 });
+  v.write(112, "opening-cut", { scope: openingScope, attempt: link.attempt, kind: "early", originAt: v.origin });
+  v.write(113, "delivery-cut", { scope: v.scope, cut: "stale-native", kind: "buffer-observed",
+    originAt: v.origin, op: "stale-append" });
+  v.write(120, "action", { ...v.intent, revision: 2, phase: "revise" });
+  const prior = v.write(121, "identity", { page: v.scope.page, action: v.scope.action, revision: 2, input: v.gesture.input });
+  // A delayed native assertion names the superseded revision and a different
+  // consumer. It cannot change current scope or prove a current transport.
+  const late = v.write(122, "delivery-cut", { scope: { ...v.scope, consumer: "other-consumer" }, cut: "stale-native", kind: "buffer-observed",
+    originAt: v.origin, op: "stale-append" });
+  v.end(150, "failed", { revision: 2 });
+  v.close();
+  const base = ambiguousNativeTape();
+  const tape = { ...base, browser: v.rows, selected: v.selected, scenario: { ...base.scenario,
+    producerVersions: { proxy: "2.123.11", contract: "0.21.0", server: "0.79.13", addon: null },
+    captures: { ...base.scenario.captures, browser: { ...base.scenario.captures.browser, owners: [{ incarnation: v.incarnation }] } },
+    actions: [v.selected] } };
+  const prepared = prepare(t, tape), expected = await oracle(prepared);
+  const index = expected.cuts.findIndex(cut => cut.stamp.sequence === late.sequence);
+  const before = expected.cuts[index - 1], after = expected.cuts[index];
+  assert.equal(before.stamp.sequence, prior.sequence);
+  assert.deepEqual(before.cut.scope, after.cut.scope);
+  assert.deepEqual(after.proof, []);
+  const current = cut => cut.cut.facts.operations.find(value => value.key === op.row && value.identity.revision === 2);
+  assert.equal(current(before), undefined);
+  assert.equal(current(after)?.state, "eligible");
+  assert.equal(current(after)?.applicability, "required");
+  const intent = v.rows.find(row => row.event === "action" && row.phase === "begin");
+  assert.deepEqual(current(after).evidence, [{ role: "browser", line: intent.sequence, owner: v.incarnation,
+    sequence: intent.sequence, fragment: "browser-1", fragmentLine: intent.sequence, sourceLine: intent.sequence }]);
+  assert.ok(after.cut.facts.operations.some(value => value.key === op.row &&
+    value.evidence.some(loc => loc.owner === readEnd.incarnation && loc.sequence === readEnd.sequence)));
+  const output = join(prepared.dir, "resumed-lifecycle"), whole = join(prepared.dir, "whole-lifecycle");
+  const prefix = invoke(prepared, output, index);
+  accepted(prefix);
+  const next = invoke(prepared, output, 1, true);
+  accepted(next);
+  const cuts = committed(output);
+  const a = cuts[index - 1].descriptor, b = cuts[index].descriptor;
+  assert.deepEqual(a.dependencyTokens.slice(0, 2), b.dependencyTokens.slice(0, 2));
+  assert.notEqual(a.dependencyTokens[2], b.dependencyTokens[2]);
+  assert.equal(a.stages.physical.token, b.stages.physical.token);
+  assert.notEqual(a.stages.operations.token, b.stages.operations.token);
+  assert.equal(b.stages.operations.batchCalls, 1);
+  assert.deepEqual(rows(cuts[index].directory, b, "cuts"), [after.cut]);
+  finish(prepared, output, 8, next);
+  finish(prepared, whole, 800);
+  assert.deepEqual(reconstruct(output, expected), reconstruct(whole, expected));
+});

@@ -10,6 +10,8 @@
 
 /** The longest `reason` the contract takes, in characters (`name`). */
 const REASON_CHARACTERS = 256;
+/** Maximum cue records in a native subtitle-publication trace event. */
+const MAX_PUBLICATION_RECORDS = 32;
 
 /** Text of others in a log line: it cannot begin a line of its own. */
 const escaped = (text) => JSON.stringify(String(text)).slice(1, -1);
@@ -32,19 +34,26 @@ function writeFact(writer, fact, value) {
  * @param {Map<number, object>} values - By record key.
  * @param {(key: number, value: object, isNew: boolean) => boolean} [write] - Writes a record, where the table has bounds
  *   of its own; `isNew`: the store does not have it yet. Answers whether it wrote.
+ * @param {(key: number) => void} [accepted] - Observes only accepted writes.
  * @returns {{ added: number, changed: number, withdrawn: number }} What was written.
  */
-export function writeRecords(writer, table, cell, values, write = (key, value) => writer.setRecord(table, key, { [cell]: value })) {
+export function writeRecords(writer, table, cell, values, write = (key, value) => writer.setRecord(table, key, { [cell]: value }), accepted) {
   const written = { added: 0, changed: 0, withdrawn: 0 };
   for (const [key, value] of values) {
     const held = writer.store.getCell(table, String(key), cell);
     if (JSON.stringify(held) === JSON.stringify(value)) continue;
     const isNew = held === undefined;
-    if (write(key, value, isNew)) written[isNew ? "added" : "changed"] += 1;
+    if (write(key, value, isNew)) {
+      written[isNew ? "added" : "changed"] += 1;
+      accepted?.(key);
+    }
   }
   for (const row of writer.store.getRowIds(table)) {
     if (values.has(Number(row)) || writer.store.getCell(table, row, cell).withdrawn) continue;
-    if (writer.setRecord(table, row, { [cell]: { withdrawn: true } })) written.withdrawn += 1;
+    if (writer.setRecord(table, row, { [cell]: { withdrawn: true } })) {
+      written.withdrawn += 1;
+      accepted?.(Number(row));
+    }
   }
   return written;
 }
@@ -68,12 +77,13 @@ function stateOf({ state, complete, reason }) {
  *   log: (line: string) => void,
  *   now: () => number,
  *   onNamed: (file: { sourceKey: string, fileIndex: number }) => void,
+ *   openingTraceFor?: (sourceKey: string) => object | null,
  *   maxRecords?: number,
  *   maxTextBytes?: number
  * }} parts - `onNamed`: the file has gained or lost a store. `maxRecords` and `maxTextBytes`: the most lines of a track
  *   and the most bytes of one line; without them those that the writer states, which are the contract's.
  */
-export function createMaterialStores({ createWriter, log, now, onNamed, maxRecords, maxTextBytes }) {
+export function createMaterialStores({ createWriter, log, now, onNamed, maxRecords, maxTextBytes, openingTraceFor }) {
   /**
    * @typedef {object} Entry
    * @property {{ sourceKey: string, fileIndex: number }} file
@@ -217,6 +227,9 @@ export function createMaterialStores({ createWriter, log, now, onNamed, maxRecor
         onNamed(entry.file);
       }
       const { writer } = track;
+      let trace;
+      try { trace = openingTraceFor?.(file.sourceKey); } catch { /* Evidence must not affect publication. */ }
+      const accepted = trace ? [] : null;
       let written, left = 0, refused = 0, isTrackChanged = false;
       writer.together(() => {
         written = writeRecords(writer, "cues", "cue", cues, (n, cue, isNew) => {
@@ -225,7 +238,7 @@ export function createMaterialStores({ createWriter, log, now, onNamed, maxRecor
           if (outcome === "no-room" && isNew) left += 1;
           if (outcome !== "written") refused += 1;
           return outcome === "written";
-        });
+        }, accepted ? row => { if (accepted.length < MAX_PUBLICATION_RECORDS) accepted.push(row); } : undefined);
         const isCutNow = left > 0 && !track.isCut;
         if (isCutNow) track.isCut = true;
         isTrackChanged = writeFact(writer, "track",
@@ -241,7 +254,17 @@ export function createMaterialStores({ createWriter, log, now, onNamed, maxRecor
         `from=${from}`);
       if (count === 0) return { phase: refused ? "rejected" : "unchanged" };
       track.cueRevision = (track.cueRevision ?? 0) + 1;
-      return { phase: "published", cues: count, cueRevision: track.cueRevision };
+      const result = { phase: "published", cues: count, cueRevision: track.cueRevision };
+      if (accepted) {
+        try {
+          const stamps = writer.cueRecordStamps();
+          const records = accepted.filter(row => stamps.has(row)).map(row => [row, stamps.get(row)]);
+          const recorded = trace.stream.write("subtitle-publication", { material: writer.id, track: trackIndex,
+            cueRevision: track.cueRevision, cueCount: count, records, ...(records.length < count && { truncated: true }) });
+          if (recorded) result.material = writer.id;
+        } catch { /* The actual material publication remains accepted. */ }
+      }
+      return result;
     },
 
     /** The source is gone: its stores end, and a connection still in one of its files waits for the next. */

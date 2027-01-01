@@ -267,6 +267,12 @@ function validateTyped(record, source, adapter) {
   // the exact old wire fields and cannot opt into the widened clock schema.
   ensure(adapter === "clock-witnesses" || record.event !== "clock-witness" &&
     !(record.event === "clock" && Object.hasOwn(record, "consumer")), { source: safeSource, field: "event" });
+  // No supported manifest includes the subtitle publication dictionary yet.
+  // Preserve the published schema until its exact adapter is introduced.
+  ensure(record.event !== "subtitle-publication" && !(record.event === "subtitle-observation" &&
+    (Object.hasOwn(record, "material") || producer === "browser" &&
+      ["changedCues", "records", "unlinkedCues", "truncated"].some(field => Object.hasOwn(record, field)))),
+  { source: safeSource, field: "event" });
   ensure(OWNERS[source.role].has(producer), { source, field: "producer" });
   const bytes = Buffer.byteLength(JSON.stringify(record));
   if (bytes > MAX_ACTUAL_TRACE_BYTES) throw new InputError("limit-exceeded", { source: safeSource });

@@ -191,6 +191,19 @@ function checkBody(body, nesting = 1) {
 /** A record's key is a safe integer, as JSON writes it. */
 const isRecordKey = (key) => Number.isSafeInteger(Number(key)) && String(Number(key)) === key;
 
+/** Native versions of cue cells, without disclosing their values or content hashes. */
+export function cueRecordStamps(store) {
+  const records = store.getMergeableContent?.()?.[0]?.[0]?.cues?.[0];
+  const stamps = new Map();
+  for (const [row, record] of Object.entries(records ?? {})) {
+    const stamp = record?.[0]?.cue?.[1];
+    if (isRecordKey(row) && Number(row) >= 0 && typeof stamp === "string" && /^[-0-9A-Z_a-z]{16}$/.test(stamp)) {
+      stamps.set(Number(row), stamp);
+    }
+  }
+  return stamps;
+}
+
 /**
  * The first fact of a change that may not be in the store.
  *
@@ -307,6 +320,7 @@ export function createWriter({ type, log, now }) {
 
   return {
     store: readOnly(store),
+    cueRecordStamps: () => cueRecordStamps(store),
     id,
     /** For who must know why before it writes; nothing is logged. */
     refusalOf,

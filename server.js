@@ -307,6 +307,7 @@ export async function startProxyServer({
   // What is read of a file and shown to every viewer of it, one store for each thing read.
   const materialStores = createMaterialStores({ createWriter, log: line => logger.info(line), now: Date.now,
     maxRecords: MAX_RECORDS, maxTextBytes: MAX_TEXT_BYTES,
+    openingTraceFor: sourceKey => waitTrace.hasOpening(sourceKey) ? waitTrace.openingTrace : null,
     // The viewers' stores are made further down; a store of a file is named only when a viewer has read something.
     onNamed: file => viewerStores.materialChanged(file) });
   const chapters = new ChapterOrchestrator({

@@ -405,6 +405,33 @@ function acceptWorkAttempt(attempts, row) {
 const OBSERVATION_EVENTS = new Set(["readiness-observation", "subtitle-observation", "frame-observation", "display-observation"]);
 const OBSERVATION_SCOPE = ["page", "action", "revision", "consumer", "seekId", "request"];
 const optional = (record, fields, check) => fields.every(key => record[key] === undefined || check(record[key]));
+const materialId = value => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
+const cueStamp = value => typeof value === "string" && /^[-0-9A-Z_a-z]{16}$/.test(value);
+export const SUBTITLE_MAX_PUBLICATION_RECORDS = 32;
+// The full installation envelope can contain seven 128-character identities and two optional labels.
+export const SUBTITLE_MAX_INSTALLATION_RECORDS = 3;
+
+function validPublication(record) {
+  const { material, track, cueRevision, cueCount, records, truncated } = record;
+  return record.producer === "proxy" && only(record, [...BASE, "material", "track", "cueRevision", "cueCount", "records", "truncated"]) &&
+    materialId(material) && ordinal(track) && ordinal(cueRevision) && cueRevision > 0 && ordinal(cueCount) && cueCount > 0 &&
+    Array.isArray(records) && records.length <= SUBTITLE_MAX_PUBLICATION_RECORDS && records.length <= cueCount &&
+    [...records].every(pair => Array.isArray(pair) && pair.length === 2 && ordinal(pair[0]) && cueStamp(pair[1])) &&
+    new Set(records.map(([row]) => row)).size === records.length &&
+    (records.length < cueCount ? truncated === true : truncated === undefined);
+}
+
+function validInstallation(record) {
+  const { changedCues, records, unlinkedCues, truncated } = record;
+  if ([changedCues, records, unlinkedCues, truncated].every(value => value === undefined)) return true;
+  return record.phase === "installed" && ordinal(changedCues) && changedCues > 0 && ordinal(unlinkedCues) &&
+    ordinal(record.cueCount) && record.cueCount <= changedCues && ordinal(record.track) &&
+    Array.isArray(records) && records.length <= SUBTITLE_MAX_INSTALLATION_RECORDS && records.length + unlinkedCues === changedCues &&
+    [...records].every(item => Array.isArray(item) && item.length === 3 && materialId(item[0]) && ordinal(item[1]) && cueStamp(item[2])) &&
+    new Set(records.map(item => JSON.stringify(item))).size === records.length &&
+    (truncated === undefined || truncated === true && unlinkedCues > 0);
+}
+
 
 function validObservationScope(record) {
   return ownAction(record) && ordinal(record.revision) &&
@@ -440,10 +467,11 @@ function validProxyObservation(record) {
   }
   if (event !== "subtitle-observation" ||
     !oneOf(phase, ["list", "read", "missing", "published", "unchanged", "rejected", "stale", "failed", "index-pending"]) ||
-    !only(record, [...fields, "track", "selection", "packets", "ranges", "cues", "rangeCount", "truncated", "packetIds", "cueRevision"]) ||
+    !only(record, [...fields, "track", "selection", "packets", "ranges", "cues", "rangeCount", "truncated", "packetIds", "cueRevision", "material"]) ||
     !ordinal(record.track) || !opaque(record.selection) || !optional(record, ["packets", "cues", "rangeCount", "cueRevision"], ordinal) ||
     !optional(record, ["truncated"], value => value === true) ||
     !optional(record, ["ranges"], validOpeningIntervals)) return false;
+  if (record.material !== undefined && (phase !== "published" || !materialId(record.material))) return false;
   if (phase === "published" && (!(record.cues > 0) || !(record.cueRevision > 0))) return false;
   if (phase === "list" && (!ordinal(record.packets) || !Array.isArray(record.ranges))) return false;
   if (phase === "missing" && !record.ranges?.length) return false;
@@ -492,7 +520,8 @@ function validBrowserObservation(record) {
         optional(record, ["delaySeconds", "proxyMs", "transitMs", "statedAgeMinMs", "statedAgeMaxMs", "dueAt"], number);
     case "subtitle-observation":
       return oneOf(phase, ["installed", "selection", "veto"]) &&
-        only(record, [...fields, "track", "selection", "fileIndex", "cueCount", "reason", "outcome"]) &&
+        only(record, [...fields, "track", "selection", "fileIndex", "cueCount", "reason", "outcome", "changedCues", "records", "unlinkedCues", "truncated"]) &&
+        validInstallation(record) &&
         optional(record, ["track", "fileIndex", "cueCount"], ordinal) &&
         optional(record, ["selection", "reason", "outcome"], opaque);
     case "display-observation":
@@ -518,6 +547,7 @@ function validObservationRanges(value) {
 }
 
 function validateVariant(record) {
+  if (record.event === "subtitle-publication") return validPublication(record);
   if (OBSERVATION_EVENTS.has(record.event)) return validObservationScope(record) &&
     (record.producer === "browser" ? validBrowserObservation(record) : validProxyObservation(record));
   if (isDeliveryEvent(record.event)) return validateDeliveryRecord(record);
@@ -653,7 +683,7 @@ export function createActualTrace({ producer, incarnation = crypto.randomUUID(),
       const { observedAt: _claimedObservation, ...details } = fields;
       const record = make(event, earlier ? { ...details, observedAt } : details, at);
       if (!validateActualTrace(record)) {
-        if (deliver(record) && isDeliveryEvent(event)) return record;
+        if (deliver(record) && (isDeliveryEvent(event) || event === "subtitle-publication")) return record;
       } else {
         deliver({ version: 2, producer, incarnation, sequence, at: observedAt, event: "loss", reason: "invalid-context", count: 1 });
       }
@@ -816,6 +846,7 @@ export function reconstructActualTrace(records) {
     }
   }
   const observations = [];
+  const publications = [];
   const workByOwner = new Map();
   const quantities = [];
   for (const [owner, stream] of streams) {
@@ -827,6 +858,7 @@ export function reconstructActualTrace(records) {
     for (const row of ordered) {
       if (row.producer !== ordered[0].producer) continue;
       if (OBSERVATION_EVENTS.has(row.event) && !disputedSlots.has(key(owner, row.sequence))) observations.push(row);
+      if (row.event === "subtitle-publication" && !disputedSlots.has(key(owner, row.sequence))) publications.push(row);
       if (row.event === "job" && row.phase === "end") terminals.add(row.job);
       if ((!workEvents.has(row.event) && row.event !== "quantity") || row.event === "work-service") continue;
       const id = row.job && key(row.incarnation, row.job);
@@ -1038,6 +1070,18 @@ export function reconstructActualTrace(records) {
       ["computed", "failed", "stale"].includes(row.phase) ? row.result : undefined;
     if (completed) resolvedRuns.add(key(row.incarnation, completed));
   }
+  const publicationRecords = new Map();
+  const publicationIds = new Map();
+  const subtitleLinks = [];
+  const indexPublication = (index, id, row) => {
+    const values = index.get(id) ?? [];
+    values.push(row);
+    index.set(id, values);
+  };
+  for (const row of publications) {
+    indexPublication(publicationIds, JSON.stringify([row.incarnation, row.material, row.track, row.cueRevision]), row);
+    for (const [record, stamp] of row.records) indexPublication(publicationRecords, JSON.stringify([row.material, record, stamp]), row);
+  }
   for (const row of observations) {
     const { page, action, revision, seekId, request } = row;
     if (!actions.get(key(page, action))?.events.some(event => (event.revision ?? 0) === revision &&
@@ -1051,10 +1095,30 @@ export function reconstructActualTrace(records) {
           row.phase === "running" && !resolvedRuns.has(result)) reasons.add("missing-readiness-result");
     }
     if (row.event === "subtitle-observation" && row.producer === "browser" && row.phase === "installed") {
-      reasons.add("unresolved-subtitle-publication");
+      if (!row.changedCues || row.unlinkedCues || row.truncated) reasons.add("unresolved-subtitle-publication");
+      for (const locator of row.records ?? []) {
+        const candidates = publicationRecords.get(JSON.stringify(locator)) ?? [];
+        if (candidates.length !== 1 || candidates[0].track !== row.track) {
+          reasons.add("unresolved-subtitle-publication");
+          continue;
+        }
+        const publication = candidates[0];
+        if (publicationIds.get(JSON.stringify([publication.incarnation, publication.material, publication.track, publication.cueRevision])).length !== 1) {
+          reasons.add("unresolved-subtitle-publication");
+          continue;
+        }
+        subtitleLinks.push({ page, action, revision, seekId, sequence: row.sequence, locator,
+          owner: publication.incarnation, cueRevision: publication.cueRevision, publicationSequence: publication.sequence });
+      }
+    }
+    if (row.event === "subtitle-observation" && row.producer === "proxy" && row.phase === "published" && row.material !== undefined) {
+      const candidates = publicationIds.get(JSON.stringify([row.incarnation, row.material, row.track, row.cueRevision])) ?? [];
+      if (candidates.length !== 1 || candidates[0].sequence >= row.sequence || candidates[0].cueCount !== row.cues) {
+        reasons.add("unresolved-subtitle-publication");
+      }
     }
   }
   if (!streams.size) reasons.add("missing-stream");
-  return { complete: reasons.size === 0, reasons: [...reasons], jobs: [...jobs.values()], actions: [...actions.values()], identities, work, quantities, observations };
+  return { complete: reasons.size === 0, reasons: [...reasons], jobs: [...jobs.values()], actions: [...actions.values()], identities, work, quantities, observations, publications, subtitleLinks };
 
 }

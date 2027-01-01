@@ -1,5 +1,11 @@
 # @torrent-tv/contract
 
+## 0.20.0
+
+### Minor Changes
+
+- Identify exact native subtitle cue publications and browser installation records, with bounded evidence and explicit unresolved contributions.
+
 ## 0.19.0
 
 ### Minor Changes

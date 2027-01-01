@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.123.8
+
+### Patch Changes
+
+- Record the native material publication and exact cue versions so subtitle installation can be joined to the cue records the browser actually used.
+
 ## 2.123.7
 
 ### Patch Changes

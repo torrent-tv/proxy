@@ -169,24 +169,18 @@ test("old manifests reject widened clock schema and unsupported neighbors remain
   }
 });
 
-// Exact published contract 0.19.0, released source 967f32b9. Verify the
-// authoritative package bytes locally against the official tarball evidence
-// recorded in clock-witness-public-integration.md; no network or alternate source.
-test("official 0.19.0 bundled decoder bytes and named checker files are package members", () => {
+// The immutable 0.19.0 artifact hashes remain release evidence in
+// clock-witness-public-integration.md. The bundled source can evolve additively.
+test("current bundled decoder exports and named checker files are package members", () => {
   const root = new URL("../../", import.meta.url);
   const contract = JSON.parse(readFileSync(new URL("contract/package.json", root)));
   const proxy = JSON.parse(readFileSync(new URL("package.json", root)));
-  assert.equal(contract.version, contractVersion);
   assert.equal(contract.exports["./actual-trace.js"], "./actual-trace.js");
   assert.equal(contract.exports["./envelope.js"], "./envelope.js");
   assert.equal(envelope.readTraceClock, actual.readTraceClock);
   assert.equal(typeof envelope.readTraceClock, "function");
-  for (const [file, digest] of [
-    ["contract/actual-trace.js", "72c3f1c1259d9644f3b7696b971853cb3ec660be04c278768a7e2dd1f78164a3"],
-    ["contract/envelope.js", "52cadebe84e57beef99bf6c8241dc5d4649e52cce3be14592c2a808bb2b07e04"]
-  ]) {
-    assert.ok(proxy.files.includes(file));
-    assert.equal(createHash("sha256").update(readFileSync(new URL(file, root))).digest("hex"), digest);
+  for (const file of ["contract/actual-trace.js", "contract/envelope.js"]) {
+    assert.ok(proxy.files.includes(file) && existsSync(new URL(file, root)), file);
   }
   for (const file of ["scripts/check-first-frame-trace.mjs", ...[
     "action", "activation", "coverage", "evidence", "intake", "inventory", "operations", "physical-graph", "physical-utils",
@@ -196,6 +190,62 @@ test("official 0.19.0 bundled decoder bytes and named checker files are package 
     assert.ok(proxy.files.includes(file) && existsSync(new URL(file, root)), file);
   }
 });
+// The historical manifest owns its event dictionary even as the shared
+// bundled decoder gains additive capabilities. Each case is otherwise a
+// valid 0.19.0 capture with the same exact native clock evidence.
+const subtitleMaterial = "25106343-40b6-4c54-9a7a-fbef5b313535";
+const subtitleStamp = "A0123456789_BCDE";
+function subtitleRecord(t, role, fields) {
+  const rows = role === "browser" ? t.v.rows : t.proxy;
+  const last = rows.pop();
+  const record = { version: 2, producer: role, incarnation: last.incarnation, sequence: last.sequence,
+    at: last.at, ...fields };
+  rows.push(record, { ...last, sequence: last.sequence + 1, highWater: last.highWater + 1 });
+  return record;
+}
+function rejectHistoricalSubtitle(testContext, t, role, record) {
+  assert.equal(validateActualTrace(record), null, "valid additive contract record");
+  const input = prepared(testContext, t, contractVersion);
+  for (const result of [input.standard(), input.audit("rejected")]) {
+    assert.equal(result.status, 2, "historical manifest must reject a widened event dictionary");
+    assert.ok(result.report.diagnostics.some(finding => finding.code === "invalid-input" &&
+      finding.source?.role === role && finding.source?.sequence === record.sequence), JSON.stringify(result.report.diagnostics));
+  }
+}
+
+test("historical clock manifest still accepts its original subtitle observations", { timeout: 20000 }, testContext => {
+  const t = fixture(0), { page, action, revision, consumer, seekId } = t.v.scope;
+  const installed = subtitleRecord(t, "browser", { event: "subtitle-observation", phase: "installed", page, action, revision,
+    seekId, track: 2, selection: "local-choice", cueCount: 1 });
+  const published = subtitleRecord(t, "proxy", { event: "subtitle-observation", phase: "published", page, action, revision,
+    consumer, seekId, request: 0, track: 2, selection: "read-a", cues: 1, cueRevision: 1 });
+  assert.equal(validateActualTrace(installed), null);
+  assert.equal(validateActualTrace(published), null);
+  const input = prepared(testContext, t, contractVersion);
+  assert.ok([0, 1].includes(input.standard().status));
+  assert.ok([0, 1].includes(input.audit("accepted").status));
+});
+
+test("historical clock manifest rejects native subtitle publication events", { timeout: 20000 }, testContext => {
+  const t = fixture(0);
+  const record = subtitleRecord(t, "proxy", { event: "subtitle-publication", material: subtitleMaterial, track: 2,
+    cueRevision: 1, cueCount: 1, records: [[1, subtitleStamp]] });
+  rejectHistoricalSubtitle(testContext, t, "proxy", record);
+});
+test("historical clock manifest rejects widened installed subtitle fields", { timeout: 20000 }, testContext => {
+  const t = fixture(0), { page, action, revision, seekId } = t.v.scope;
+  const record = subtitleRecord(t, "browser", { event: "subtitle-observation", phase: "installed", page, action, revision,
+    seekId, track: 2, selection: "local-choice", cueCount: 1, changedCues: 2, unlinkedCues: 1,
+    records: [[subtitleMaterial, 1, subtitleStamp]], truncated: true });
+  rejectHistoricalSubtitle(testContext, t, "browser", record);
+});
+test("historical clock manifest rejects material identity on a packet publication", { timeout: 20000 }, testContext => {
+  const t = fixture(0), { page, action, revision, consumer, seekId } = t.v.scope;
+  const record = subtitleRecord(t, "proxy", { event: "subtitle-observation", phase: "published", page, action, revision,
+    consumer, seekId, request: 0, track: 2, selection: "read-a", cues: 1, cueRevision: 1, material: subtitleMaterial });
+  rejectHistoricalSubtitle(testContext, t, "proxy", record);
+});
+
 test("official published clock manifest agrees across standard, audit and resumed chunks", {
   timeout: 120000
 }, testContext => {

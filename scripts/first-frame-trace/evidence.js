@@ -1,19 +1,21 @@
-import { actualTraceRecordKey, OPENING_ROW_IDS } from "../../contract/actual-trace.js";
+import * as actualTrace from "../../contract/actual-trace.js";
 import { reconstructDeliveryCut } from "../../contract/delivery-trace-replay.js";
 import { reconstructOpeningCut } from "../../contract/opening-trace-replay.js";
 import { actionLifecycle, publication, scoped, slot } from "./action.js";
 import { canonicalRecords, InputError, windowWitness } from "./intake.js";
 import { MAX_CLOCK_COMPARISONS } from "./physical-graph.js";
 
-const tuple = (...values) => JSON.stringify(values);
-const match = (left, right, fields) => fields.every(field => (left?.[field] ?? null) === (right?.[field] ?? null));
-const coordinates = ["page", "action", "revision", "consumer", "generation", "seekId"];
-const requestKey = ({ scope, request, link }) => tuple(...coordinates.map(field => scope?.[field]), request, link);
-const sameReference = (point, candidate) => match(point, {
+const { actualTraceRecordKey, OPENING_ROW_IDS } = actualTrace;
+
+export const tuple = (...values) => JSON.stringify(values);
+export const match = (left, right, fields) => fields.every(field => (left?.[field] ?? null) === (right?.[field] ?? null));
+export const coordinates = ["page", "action", "revision", "consumer", "generation", "seekId"];
+export const requestKey = ({ scope, request, link }) => tuple(...coordinates.map(field => scope?.[field]), request, link);
+export const sameReference = (point, candidate) => match(point, {
   owner: candidate.incarnation, sequence: candidate.sequence, op: candidate.op, phase: candidate.phase
 }, ["owner", "sequence", "op", "phase"]);
-const positive = record => record.reason === undefined && !["failed", "cancelled", "superseded", "refused", "timeout"].includes(record.outcome);
-const currentScope = (record, scope) => record.scope?.page === scope.page && record.scope?.action === scope.action &&
+export const positive = record => record.reason === undefined && !["failed", "cancelled", "superseded", "refused", "timeout"].includes(record.outcome);
+export const currentScope = (record, scope) => record.scope?.page === scope.page && record.scope?.action === scope.action &&
   coordinates.filter(field => scope[field] !== undefined).every(field => (record.scope[field] ?? null) === (scope[field] ?? null)) &&
   (scope.attempt === undefined || record.attempt === undefined || record.attempt === scope.attempt);
 
@@ -50,7 +52,7 @@ export function hasObservationRequest(identities, record) {
 }
 
 const proxyReadiness = record => record.producer === "proxy" && record.event === "readiness-observation";
-const proxyObservation = record => proxyReadiness(record) || record.producer === "proxy" && record.event === "subtitle-observation";
+export const proxyObservation = record => proxyReadiness(record) || record.producer === "proxy" && record.event === "subtitle-observation";
 
 // A #601 receipt can witness the one proxy disposition of its immutable
 // request. No inferred request from timing, verdict or matching delay value.
@@ -109,10 +111,15 @@ function group(entries, identity) {
 }
 
 /** Preserve candidate assertions separately from the retrospective consensus. */
-export function evidenceIndex(entries, { audit = false } = {}) {
+export function evidenceIndex(entries, { audit = false, clockWitnesses = false } = {}) {
   const slots = group(entries, ({ record }) => slot(record.incarnation, record.sequence));
   const owners = group(entries, ({ record }) => record.incarnation);
   const index = { slots, owners };
+  if (clockWitnesses === true) {
+    index.clockWitnesses = true;
+    index.clockWitnessIndex = group(entries.filter(({ record }) => record.event === "clock-witness"),
+      ({ record }) => clockWitnessKey(record));
+  }
   if (audit) index.audit = auditJoins(index);
   return index;
 }
@@ -148,16 +155,91 @@ function canonical(entries, diagnostics = []) {
 // Audit joins are exact-key indexed before the comparison budget is charged.
 // A candidate cannot win its slot merely because another assertion has a
 // different join key; visibility and duplicate denial still use the full slot.
-const clockKey = record => tuple(record.incarnation, record.request, record.epoch,
+export const clockKey = record => tuple(record.incarnation, record.request, record.epoch,
   record.scope?.page ?? record.page, record.scope?.action ?? record.action, record.scope?.revision ?? record.revision);
-const acceptKey = record => tuple(record.incarnation, requestKey(record), record.epoch, record.row);
-const nativeKey = record => tuple(record.incarnation, ...coordinates.map(field => record.scope?.[field]),
+export const acceptKey = record => tuple(record.incarnation, requestKey(record), record.epoch, record.row);
+export const nativeKey = record => tuple(record.incarnation, ...coordinates.map(field => record.scope?.[field]),
   record.request, record.wire, record.traffic, record.association, record.lane);
-const workerKey = record => tuple(record.producer, record.phase, requestKey(record));
-const signalKey = record => tuple(record.producer, record.phase, record.link, record.row, record.op, record.resource, record.peer);
-const ipcSendKey = record => tuple(record.incarnation, ...coordinates.map(field => record.scope?.[field]), record.request);
-const ipcReplyKey = record => tuple(record.incarnation, requestKey(record));
-const physicalKey = record => tuple(record.row, record.op, record.resource, record.peer);
+export const workerKey = record => tuple(record.producer, record.phase, requestKey(record));
+export const signalKey = record => tuple(record.producer, record.phase, record.link, record.row, record.op, record.resource, record.peer);
+export const ipcSendKey = record => tuple(record.incarnation, ...coordinates.map(field => record.scope?.[field]), record.request);
+export const ipcReplyKey = record => tuple(record.incarnation, requestKey(record));
+export const physicalKey = record => tuple(record.row, record.op, record.resource, record.peer);
+
+// Private normalized clock adapter. No public parser/version accepts this
+// variant until the exact producer contract has been released and pinned.
+// Keys distinguish an absent field from an explicitly null seek coordinate.
+const dedicatedRequestFields = ["page", "action", "revision", "consumer", "seekId", "request"];
+const dedicatedClockFields = [...dedicatedRequestFields, "owner", "epoch"];
+const exactField = (record, field) => [Object.hasOwn(record, field), record[field]];
+export const clockRequestKey = record => tuple(...dedicatedRequestFields.map(field => exactField(record, field)));
+export const clockWitnessKey = (record, phase = record.phase) => tuple(...dedicatedClockFields.map(field => exactField(record, field)), phase);
+export const namedClockInterruption = record => record.producer === "browser" && ["loss", "discontinuity"].includes(record.event) &&
+  record.owner !== undefined && record.owner !== record.incarnation;
+export const clockInterruptionKey = record => tuple(record.incarnation, record.owner);
+const stampFields = { send: "sentAt", receipt: "receiptAt", accept: "receivedAt", prepare: "preparedAt" };
+const clockMark = value => Number.isFinite(value) && value >= 0;
+// The exact producer decoder is authoritative. While the older bundled
+// contract is present, dedicated mode fails closed rather than inventing
+// a version-compatible schema or breaking imports for historical manifests.
+const exactClockIdentity = record => dedicatedClockFields.every(field => Object.hasOwn(record, field)) &&
+  record.owner !== record.page && Boolean(actualTrace.readTraceClock?.(Object.fromEntries(dedicatedClockFields.map(field => [field, record[field]]))));
+
+
+// A lookup supplies the canonical, visible candidates from its native owner
+// phase index. The caller also proves uninterrupted local prefix authority;
+// this resolver never compares publication clocks from different owners.
+export function resolveClockQuartet(clockEntry, lookup, { scope, sameSegment, interruptions = [] } = {}) {
+  const clock = clockEntry?.record;
+  if (!clock || clock.version !== 2 || clock.event !== "clock" || clock.producer !== "browser" ||
+    clock.incarnation !== clock.page || clock.reason !== undefined || !exactClockIdentity(clock) || !clockMark(clock.at) ||
+    !clockMark(publication(clock)) || publication(clock) < clock.at ||
+    !["sentAt", "receiptAt", "receivedAt", "preparedAt", "captureStart", "captureEnd"].every(field => clockMark(clock[field])) ||
+    clock.sentAt > clock.receiptAt || clock.receiptAt > clock.at || clock.receivedAt > clock.captureStart ||
+    clock.captureStart > clock.captureEnd || clock.captureEnd > clock.preparedAt ||
+    !["page", "action", "revision", "consumer", "seekId"].every(field => scope?.[field] === undefined || scope[field] === clock[field]) ||
+    typeof sameSegment !== "function") return null;
+  // Use the released clock interval arithmetic unchanged. A dedicated
+  // quartet certifies the native sample, not an inconsistent stated age.
+  const ageMin = clock.preparedAt - clock.captureEnd;
+  const ageMax = (clock.receiptAt - clock.sentAt) - (clock.captureStart - clock.receivedAt);
+  if (!clockMark(ageMin) || !clockMark(ageMax) || ageMax < ageMin || clock.ageMinMs !== ageMin || clock.ageMaxMs !== ageMax) return null;
+  const witnesses = {};
+  for (const phase of Object.keys(stampFields)) {
+    const browser = phase === "send" || phase === "receipt";
+    const candidates = new Map();
+    for (const entry of lookup(phase)) {
+      const { record } = entry;
+      if (record.version !== 2 || record.event !== "clock-witness" || record.phase !== phase || clockWitnessKey(record) !== clockWitnessKey(clock, phase)) continue;
+      // A repeated identical assertion at one native slot is one witness.
+      // Distinct phase slots, even a wrong-role claimant, are ambiguous.
+      const id = slot(record.incarnation, record.sequence);
+      const previous = candidates.get(id);
+      if (previous && actualTraceRecordKey(previous.record) !== actualTraceRecordKey(record)) return null;
+      if (!previous) candidates.set(id, entry);
+    }
+    if (candidates.size !== 1) return null;
+    const [entry] = candidates.values(), row = entry.record;
+    if (!exactClockIdentity(row) || row.producer !== (browser ? "browser" : "proxy") || row.incarnation !== (browser ? clock.page : clock.owner) ||
+      row.boundaryAt !== clock[stampFields[phase]] || !clockMark(row.boundaryAt) || !clockMark(row.at) || row.boundaryAt > row.at ||
+      !clockMark(publication(row)) || publication(row) < row.at || row.reason !== undefined) return null;
+    witnesses[phase] = entry;
+  }
+  const { send, receipt, accept, prepare } = witnesses;
+  // An explicit interruption of the remote owner observed on the browser
+  // clock belongs to this witnessed request interval, even though it does
+  // not interrupt the browser's own sequence segment. Compare ONLY the
+  // browser-local capture/publication and native order, never proxy times.
+  if (interruptions.some(({ record }) => namedClockInterruption(record) && record.incarnation === clock.incarnation &&
+    record.owner === clock.owner && record.sequence <= clock.sequence &&
+    (record.sequence >= send.record.sequence || record.at >= clock.sentAt && record.at <= clock.at))) return null;
+  if (send.record.sequence >= receipt.record.sequence || receipt.record.sequence >= clock.sequence ||
+    publication(send.record) > publication(receipt.record) || publication(receipt.record) > publication(clock) ||
+    accept.record.sequence >= prepare.record.sequence || publication(accept.record) > publication(prepare.record) ||
+    !sameSegment(send, clockEntry) || !sameSegment(accept, prepare)) return null;
+  const min = clock.sentAt - clock.receivedAt, max = clock.receiptAt - clock.preparedAt;
+  return Number.isFinite(min) && Number.isFinite(max) && min <= max ? { ...witnesses, min, max } : null;
+}
 
 function auditJoins(index) {
   let comparisons = 0;
@@ -298,6 +380,79 @@ function exactResponse(record, index, starts, audit = null) {
   return nativeIntake || witnessedWindow && remote.sequence >= witnessedWindow.fromSequence ? remote : null;
 }
 
+// Build the visible contiguous owner prefix once per batch cut. A changed
+// assertion can retract the current proof even if the original clock is
+// still present; a captured earlier boundary never supplies publication.
+export function clockPrefixEntries(entries, owner, start = undefined) {
+  const first = entries.find(({ record }) => record.incarnation === owner)?.record;
+  const from = first?.event === "stream" && first.phase === "begin" && first.sequence === 1 ? 1 : start;
+  const trusted = new Map();
+  if (from === undefined) return trusted;
+  let sequence = from, previous = -1;
+  for (const entry of entries) {
+    const row = entry.record;
+    if (row.incarnation !== owner || row.sequence < from) continue;
+    if (row.sequence !== sequence || publication(row) < previous || ["loss", "discontinuity"].includes(row.event) && (!row.owner || row.owner === owner)) break;
+    trusted.set(sequence++, entry);
+    previous = publication(row);
+  }
+  return trusted;
+}
+
+function dedicatedClockBoundaries(browser, index, scope, audit, starts) {
+  const browserWitnesses = group(browser.filter(({ record }) => record.event === "clock-witness"), ({ record }) => clockWitnessKey(record));
+  const interruptions = group(browser.filter(({ record }) => namedClockInterruption(record)), ({ record }) => clockInterruptionKey(record));
+  const ordinarySends = group(browser.filter(({ record }) => record.event === "opening-witness" && record.phase === "send" && positive(record)),
+    ({ record }) => clockRequestKey({ ...record.scope, request: record.request }));
+  audit?.charge(browser.length);
+  const local = clockPrefixEntries(browser, scope.page, starts.get(scope.page)?.fromSequence);
+  const boundaries = [];
+  for (const clock of browser.filter(({ record }) => record.event === "clock" && !record.reason)) {
+    let prefix = null;
+    const phaseWitnesses = (phase, boundary = null) => {
+      const key = clockWitnessKey(clock.record, phase);
+      const local = browserWitnesses.get(key) ?? [];
+      const values = index.clockWitnessIndex.get(key) ?? [];
+      audit?.charge(local.length + values.length);
+      const unique = new Map();
+      // Include distinct wrong-role claims in the same exact phase bucket.
+      // The selected browser's witnesses are visible only through this cut.
+      // A proxy prepare can bound accept on ITS owner clock only; other
+      // claimants retain their own native publication and cannot be filtered
+      // using an unrelated owner's sequence or time.
+      for (const entry of values) {
+        const row = entry.record, slotId = slot(row.incarnation, row.sequence);
+        if (row.incarnation === clock.record.incarnation && row.producer === "browser" || unique.has(slotId)) continue;
+        const at = boundary && row.incarnation === boundary.incarnation ? publication(boundary) : publication(row);
+        if (boundary && row.incarnation === boundary.incarnation && row.sequence > boundary.sequence || publication(row) > at) continue;
+        const variants = index.slots.get(slotId) ?? [];
+        audit?.charge(variants.length);
+        const canonicalEntry = canonical(variants.filter(({ record }) => publication(record) <= at))[0];
+        if (canonicalEntry && clockWitnessKey(canonicalEntry.record) === key) unique.set(slotId, canonicalEntry);
+      }
+      return [...local, ...unique.values()];
+    };
+    const prepares = phaseWitnesses("prepare");
+    const prepareBoundary = prepares.length === 1 && prepares[0].record.incarnation === clock.record.owner && prepares[0].record.producer === "proxy" ? prepares[0].record : null;
+    const lookup = phase => phase === "prepare" ? prepares : phaseWitnesses(phase, phase === "accept" ? prepareBoundary : null);
+    const barriers = interruptions.get(clockInterruptionKey(clock.record)) ?? [];
+    audit?.charge(barriers.length);
+    const quartet = resolveClockQuartet(clock, lookup, { scope, interruptions: barriers, sameSegment(first, last) {
+      if (first.record.producer === "browser") return local.get(first.record.sequence) === first && local.get(last.record.sequence) === last;
+      prefix = audit ? audit.prefix(last.record, starts) : provedPrefix(index, last.record, starts);
+      if (!prefix.length) return false;
+      const witness = prefix[first.record.sequence - prefix[0].record.sequence];
+      return witness && actualTraceRecordKey(witness.record) === actualTraceRecordKey(first.record);
+    } });
+    if (!quartet || !prefix?.length) continue;
+    const candidates = ordinarySends.get(clockRequestKey(clock.record)) ?? [];
+    audit?.charge(candidates.length);
+    const sends = candidates.filter(({ record }) => record.sequence < clock.record.sequence && publication(record) <= publication(clock.record) && currentScope(record, scope));
+    boundaries.push({ prepared: quartet.prepare.record, browserSend: sends.length === 1 ? sends[0].record : null, prefix });
+  }
+  return boundaries;
+}
+
 function clockBoundaries(browser, index, scope, audit = null) {
   const sends = new Map();
   const receipts = new Map();
@@ -340,7 +495,7 @@ function clockBoundaries(browser, index, scope, audit = null) {
   return boundaries;
 }
 
-function witnessPair(first, last) {
+export function witnessPair(first, last) {
   return first.incarnation === last.incarnation && first.sequence < last.sequence &&
     match(first, last, ["row", "op", "resource", "peer", "epoch", "request", "link"]) && positive(first) && positive(last);
 }
@@ -427,6 +582,12 @@ function visibleWindowStarts(captures, index, browser) {
   return starts;
 }
 
+// A prospective graph may use only a window start independently witnessed
+// by the currently admitted browser prefix, not the retrospective suffix.
+export function clockWindowStarts(index, captures, entries) {
+  return visibleWindowStarts(captures, index, entries.filter(({ record }) => record.producer === "browser"));
+}
+
 export function admittedEvidence(index, selected, marker, captures, options = {}) {
   const audit = options.audit ? index.audit ?? auditJoins(index) : null;
   const diagnostics = [];
@@ -440,10 +601,10 @@ export function admittedEvidence(index, selected, marker, captures, options = {}
   const admitted = new Map();
   const observationWatermarks = new Map();
   const starts = visibleWindowStarts(captures, index, browser);
-  const addPrefix = boundary => {
+  const addPrefix = (boundary, preproved = null) => {
     if (!boundary || boundary.incarnation === selected.page) return [];
 
-    const prefix = audit ? audit.prefix(boundary, starts) : provedPrefix(index, boundary, starts);
+    const prefix = preproved ?? (audit ? audit.prefix(boundary, starts) : provedPrefix(index, boundary, starts));
     const old = admitted.get(boundary.incarnation) ?? [];
     if (prefix.length > old.length) admitted.set(boundary.incarnation, prefix);
     if (prefix.length && boundary.request !== undefined) {
@@ -453,9 +614,12 @@ export function admittedEvidence(index, selected, marker, captures, options = {}
     }
     return prefix;
   };
-  for (const { prepared, browserSend } of clockBoundaries(browser, index, scope, audit)) {
-    const proxy = addPrefix(prepared);
-    for (const reply of workerReceipts(proxy, index, scope, browserSend, audit)) addPrefix(reply);
+  const clocks = index.clockWitnesses === true ? dedicatedClockBoundaries(browser, index, scope, audit, starts) : clockBoundaries(browser, index, scope, audit);
+  for (const { prepared, browserSend, prefix } of clocks) {
+    const proxy = addPrefix(prepared, prefix);
+    // Flat clock witnesses are not ordinary opening requests and cannot
+    // establish a worker's unrelated native IPC chain.
+    if (browserSend) for (const reply of workerReceipts(proxy, index, scope, browserSend, audit)) addPrefix(reply);
   }
   for (const { record } of browser) if (currentScope(record, scope)) addPrefix(exactResponse(record, index, starts, audit));
   for (const response of signalReceipts(browser, index, scope, audit)) addPrefix(response);
@@ -480,21 +644,26 @@ const proofKinds = new Set(["opening-cut", "delivery-cut"]);
 
 // Focused replays validate their own marker. Their aggregate coverage is not
 // the logging verdict, and their retrospective support is not a watermark.
+export const focusedMarkers = (entries, selected) => entries.filter(({ record }) => proofKinds.has(record.event) && scoped(record, selected));
+
+// The original contract reducer for one native selector. Both standard and
+// checkpointed modes retain proof.cut omission and native record order.
+export function focusedProof(records, marker) {
+  const { scope } = marker;
+  const proof = marker.event === "delivery-cut" ? reconstructDeliveryCut(records, { ...scope, cut: marker.cut }) :
+    reconstructOpeningCut(records, { ...scope, attempt: marker.attempt,
+      kind: marker.kind, sequence: marker.sequence, expectedAtomIds: OPENING_ROW_IDS });
+  return proof.cut ? { event: marker.event, marker, proof } : null;
+}
+
 export function focusedEvidence(entries, selected, cutoff = null) {
-  const markers = entries.filter(({ record }) => proofKinds.has(record.event) && scoped(record, selected));
+  const markers = focusedMarkers(entries, selected);
   const records = entries.map(({ record }) => record);
   const result = [];
   for (const { record: marker } of markers) {
-    const { scope } = marker;
     if (cutoff !== null && marker.sequence !== cutoff) continue;
-    if (marker.event === "delivery-cut") {
-      const proof = reconstructDeliveryCut(records, { ...scope, cut: marker.cut });
-      if (proof.cut) result.push({ event: marker.event, marker, proof });
-    } else {
-      const proof = reconstructOpeningCut(records, { ...scope, attempt: marker.attempt,
-        kind: marker.kind, sequence: marker.sequence, expectedAtomIds: OPENING_ROW_IDS });
-      if (proof.cut) result.push({ event: marker.event, marker, proof });
-    }
+    const value = focusedProof(records, marker);
+    if (value) result.push(value);
   }
   return result;
 }

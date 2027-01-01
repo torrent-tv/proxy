@@ -1,6 +1,6 @@
 import { activation, buildDecisions } from "./activation.js";
 import { choose, currentOccurrenceScope, scoped, slot } from "./action.js";
-import { diagnostic, InputError, OBSERVATION_EVENTS } from "./intake.js";
+import { diagnostic, InputError, OBSERVATION_EVENTS, readinessObservationsForContract } from "./intake.js";
 import { hasObservationRequest, observationRequestKey, observationRequests, sameObservationScope } from "./evidence.js";
 import { inventoryForContract, recordRows } from "./inventory.js";
 import { MAX_LINK_EXPANSION } from "./physical.js";
@@ -133,7 +133,7 @@ function auditDeliveryIndex(delivery) {
   return result;
 }
 
-function collect(entries, selected, lifecycle, focused, contractVersion, budget = null) {
+function collect(entries, selected, lifecycle, focused, contractVersion, budget = null, clockWitnesses = false) {
   const opening = new Map();
   const work = new Map();
   const delivery = new Map();
@@ -191,7 +191,7 @@ function collect(entries, selected, lifecycle, focused, contractVersion, budget 
 
   for (const entry of entries) {
     const { record } = entry;
-    if (metadata.has(record.event)) continue;
+    if (metadata.has(record.event) || clockWitnesses && record.event === "clock-witness") continue;
     const keys = recordRows(record, contractVersion, selected.kind);
     const direct = scoped(record, selected) && record.event !== "dependency";
     if (record.event === "delivery-range" && direct) {
@@ -773,7 +773,9 @@ function operation(item, rule, decisions, facts) {
   const openingOps = own.filter(record => record.event === "opening-op");
   const starts = openingOps.find(record => ["start", "dispatch", "demand", "acquire", "queue"].includes(record.phase));
   const ends = openingOps.findLast(record => ["end", "discard"].includes(record.phase));
-  const openingComplete = !ends || starts && starts.sequence < ends.sequence;
+  const noWork = !starts && ends?.outcome === "success" && ends.reason === "route-not-used" &&
+    openingOps.some(record => record.phase === "milestone" && record.mark === "branch-selected" && record.reason === ends.reason && record.sequence < ends.sequence);
+  const openingComplete = !ends || starts && starts.sequence < ends.sequence || noWork;
   const jobs = own.filter(record => record.event === "job");
   const jobStart = jobs.find(record => ["start", "begin"].includes(record.phase));
   const jobEnd = jobs.findLast(record => ["end", "discard"].includes(record.phase));
@@ -795,18 +797,31 @@ function operation(item, rule, decisions, facts) {
   // Supporting result, response, and frame evidence must not clone the
   // physical sample from its original measured operation.
   const numbers = facts.operationFacts(evidence);
+  if (decisions.clockWitnesses && item.key === "Age") {
+    const clock = entries.findLast(entry => entry.record.event === "clock" && entry.record.incarnation === item.identity.owner);
+    const witnesses = clock && facts.clockEvidence?.(clock.source);
+    state = witnesses ? "completed" : "unknown";
+    for (const witness of witnesses ?? []) addEvidence(witness);
+    numbers.work = null; numbers.service = null; numbers.bounds = emptyBounds();
+    if (!witnesses) numbers.reason = clock?.record.reason ?? "clock-witness-unproved";
+  }
+  const openingDemand = facts.openingDemand?.(evidence);
+  if (openingDemand === "retained") state = "cached";
+  if (openingDemand === "detached") state = "cancelled";
+  if (openingDemand === "pending" || openingDemand === "conflicted" || noWork) state = "unknown";
+  if (openingDemand || noWork) { numbers.work = null; numbers.service = null; numbers.bounds = emptyBounds(); }
   if (check?.invalid) { numbers.work = null; numbers.service = null; numbers.bounds = emptyBounds(); }
   for (const reference of [...check?.evidence ?? [], ...span?.evidence ?? []]) addEvidence(reference);
   evidence.sort(locOrder);
   const unavailable = own.findLast(record => record.provenance === "unavailable" ||
     ["native-internals", "unsupported", "size-unknown"].includes(record.reason));
-  const reason = check?.reason ?? (!openingComplete ? "missing-operation-begin" : retained && !provedRetention ? "retained-target-unproved" :
+  const reason = check?.reason ?? (openingDemand === "detached" ? "closed" : !openingComplete ? "missing-operation-begin" : retained && !provedRetention ? "retained-target-unproved" :
     unavailable?.reason ?? numbers.reason ?? (numbers.service === null ? (own.findLast(record => record.reason)?.reason ?? "service-unavailable") : null));
 
   const scopedDemand = Boolean(parseStart) || own.some(record => record.event === "opening-link" && record.phase === "attach" ||
     record.event === "dependency" && record.phase === "attach");
   const priorSubtitle = typed.some(record => record.event === "subtitle-observation") && rule.reason === "explicit-subtitle-off";
-  const applicability = state === "cached" || rule.applicability === "excluded" && !priorSubtitle && (typed.length > 0 || !terminal.has(state)) && !scopedDemand ?
+  const applicability = noWork && rule.reason === "verified-native-route-disposition" || state === "cached" || rule.applicability === "excluded" && !priorSubtitle && (typed.length > 0 || !terminal.has(state)) && !scopedDemand ?
     "excluded" : rule.applicability === "required" || scopedDemand || state !== "unknown" && state !== "eligible" ?
       "required" : rule.applicability;
   const demandReleased = own.some(record => ["opening-link", "dependency"].includes(record.event) && record.phase === "detach");
@@ -857,14 +872,15 @@ function frameScopeOperations(queries, terminalDue, diagnostics) {
   return results;
 }
 
-export function projectOperations(entries, selected, lifecycle, facts, focused, { marker = null, producerVersions, audit = false, bindingBudget = null } = {}) {
+export function projectOperations(entries, selected, lifecycle, facts, focused, { marker = null, producerVersions, audit = false, bindingBudget = null, clockWitnesses = false } = {}) {
   const contractVersion = producerVersions?.contract;
   const inventory = inventoryForContract(contractVersion);
   const budget = audit ? bindingBudget ?? createAuditBindingBudget() : null;
-  const represented = collect(entries, selected, lifecycle, focused, contractVersion, budget);
-  const observation = observationAnalysis(entries, selected, lifecycle, marker, contractVersion === "0.18.1");
-  const decisions = buildDecisions(entries, selected, lifecycle, marker, focused);
+  const represented = collect(entries, selected, lifecycle, focused, contractVersion, budget, clockWitnesses);
+  const observation = observationAnalysis(entries, selected, lifecycle, marker, readinessObservationsForContract(contractVersion));
+  const decisions = buildDecisions(entries, selected, lifecycle, marker, focused, { clockWitnesses });
   decisions.observationAnalysis = observation;
+  decisions.clockWitnesses = clockWitnesses;
   if (budget) {
     decisions.auditBudget = budget;
     decisions.auditBufferEntries = new Set(decisions.buffer?.entries ?? []);
@@ -875,7 +891,7 @@ export function projectOperations(entries, selected, lifecycle, facts, focused, 
       for (const dependant of job.dependants) decisions.auditDemands.get(id).add(keyOf(dependant.page, dependant.action));
     }
   }
-  decisions.releasedObservations = contractVersion === "0.18.1";
+  decisions.releasedObservations = readinessObservationsForContract(contractVersion);
   const diagnostics = [...observation.diagnostics];
   const operations = [];
   const dueByKey = new Map();
@@ -953,8 +969,8 @@ export function projectOperations(entries, selected, lifecycle, facts, focused, 
   return { operations, diagnostics };
 }
 
-export function unmappedProducers(entries, producerVersions) {
-  return entries.filter(({ record }) => recordRows(record, producerVersions?.contract) === null).map(({ record, source }) => diagnostic("unmapped-producer", {
+export function unmappedProducers(entries, producerVersions, { clockWitnesses = false } = {}) {
+  return entries.filter(({ record }) => !(clockWitnesses && record.event === "clock-witness") && recordRows(record, producerVersions?.contract) === null).map(({ record, source }) => diagnostic("unmapped-producer", {
     row: record.row ?? null, identity: { owner: record.incarnation, ...choose(record, ["job", "op", "resource"]) },
     source, field: record.event === "job" ? "process" : "event", affects: ["logging", "integration"] }));
 }

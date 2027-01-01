@@ -7,7 +7,7 @@
  */
 import { OPENING_ROW_IDS, ownsOpeningRow } from "../../contract/actual-trace.js";
 import { DELIVERY_ROW_IDS } from "../../contract/delivery-trace.js";
-import { contractAdapter, OBSERVATION_EVENTS } from "./intake.js";
+import { contractAdapter, clockWitnessesForContract, readinessObservationsForContract, OBSERVATION_EVENTS } from "./intake.js";
 
 const audit = [
   ["A0", "E", 596, 282, "Accept viewer action; set `t0`. Input or chosen file → t0 on browser clock. Single file keeps original mark, playlist choice restarts it. Seek starts at intent. Action event, no price.", "+..D"],
@@ -420,7 +420,7 @@ export const rowsByKey = new Map(rows.map(row => [row.key, row]));
 // Intake validates the original published historical wire dictionary before
 // this projection. No version string revives a row in the current dictionary.
 export function inventoryForContract(contractVersion) {
-  if (contractAdapter(contractVersion) === "readiness-observations") {
+  if (readinessObservationsForContract(contractVersion)) {
     return { ...inventory, rows: inventory.rows.map(row => {
       const selectors = observationSelectors.get(row.key);
       if (row.producerIssue !== 601 && !selectors) return row;
@@ -465,7 +465,8 @@ function rowsForProcess(process, owner) {
 export function recordRows(record, contractVersion, actionKind = undefined) {
   const { event, producer, row, phase, kind, outcome } = record;
   if (typeof event !== "string") return null;
-  const observations = contractAdapter(contractVersion) === "readiness-observations";
+  const observations = readinessObservationsForContract(contractVersion);
+  if (event === "clock-witness") return clockWitnessesForContract(contractVersion) ? [] : null;
   if (OBSERVATION_EVENTS.has(event)) return observations ? observationRows(record, actionKind) : null;
   if (event === "opening-cut" || event === "delivery-cut") return [];
   if (event.startsWith("opening-")) return openingRows.has(row) ? [row] : null;

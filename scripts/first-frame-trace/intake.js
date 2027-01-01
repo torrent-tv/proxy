@@ -91,8 +91,14 @@ function validateOwner(owner) {
 }
 
 export const OBSERVATION_EVENTS = new Set(["readiness-observation", "subtitle-observation", "frame-observation", "display-observation"]);
+// Independently verified immutable release: contract-v0.19.0 (967f32b9).
+const CLOCK_WITNESS_CONTRACTS = new Set(["0.19.0"]);
+const readinessAdapters = new Set(["readiness-observations", "clock-witnesses"]);
+export const clockWitnessesForContract = value => contractAdapter(value) === "clock-witnesses";
+export const readinessObservationsForContract = value => readinessAdapters.has(contractAdapter(value));
 
 export function contractAdapter(value) {
+  if (CLOCK_WITNESS_CONTRACTS.has(value)) return "clock-witnesses";
   if (value === "0.18.1") return "readiness-observations";
   // Published contract-v0.16.0..0.18.0 share the same actual-trace and delivery-trace source.
   // contract-v0.10.0..0.15.0 differ only by the SessionRetry producer registry entries.
@@ -220,13 +226,16 @@ async function regularFile(path, limit, source, consume, inspect = null) {
 async function readManifest(args) {
   const parts = [];
   await regularFile(args.scenario, MAX_MANIFEST_BYTES, null, chunk => parts.push(Buffer.from(chunk)));
+  const bytes = Buffer.concat(parts);
   let value;
   try {
-    value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(parts)));
+    value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   } catch {
     throw new InputError("invalid-input", { field: "scenario" });
   }
-  return manifest(value, args);
+  const result = manifest(value, args);
+  if (args.audit) Object.defineProperty(result, "rawDigest", { value: createHash("sha256").update(bytes).digest("hex") });
+  return result;
 }
 
 function parseLine(bytes, source) {
@@ -253,7 +262,11 @@ function validateTyped(record, source, adapter) {
     sequence: positive(sequence) ? sequence : null };
   ensure(record.version === 2, { source, field: "version" });
   // The newer validator is a superset, not the earlier manifest dictionary.
-  ensure(adapter === "readiness-observations" || !OBSERVATION_EVENTS.has(record.event), { source: safeSource, field: "event" });
+  ensure(readinessAdapters.has(adapter) || !OBSERVATION_EVENTS.has(record.event), { source: safeSource, field: "event" });
+  // The official decoder may be a superset; historical manifests still own
+  // the exact old wire fields and cannot opt into the widened clock schema.
+  ensure(adapter === "clock-witnesses" || record.event !== "clock-witness" &&
+    !(record.event === "clock" && Object.hasOwn(record, "consumer")), { source: safeSource, field: "event" });
   ensure(OWNERS[source.role].has(producer), { source, field: "producer" });
   const bytes = Buffer.byteLength(JSON.stringify(record));
   if (bytes > MAX_ACTUAL_TRACE_BYTES) throw new InputError("limit-exceeded", { source: safeSource });

@@ -1,3 +1,4 @@
+import { clockWitnessKey, clockInterruptionKey, namedClockInterruption, resolveClockQuartet } from "./evidence.js";
 import { actionFields, actionIdentity, actionKey, compatible, diagnostic, emptyBounds, entryKey, exact, group, identity,
   locators, measure, same, scoped, tuple, unionRanges } from './physical-utils.js';
 
@@ -9,27 +10,69 @@ const nodeKind = record => ['action', 'input', 'job', 'opening-op', 'delivery-ed
 const physicalAt = record => record.endedAt ?? record.at;
 const nodeId = entry => tuple(entry.record.incarnation, entry.record.sequence);
 
-function clockProjection(entries, entryModels, opts, epochs, diagnostics) {
+// Graph construction and one graph query share the original comparison
+// allowance. A reused graph starts each new query at the *construction*
+// baseline, never at the previous query's consumed budget or diagnostics.
+function clockComparisonBudget(diagnostics, baseline = { comparisons: 0, limited: false }) {
+  let { comparisons, limited } = baseline;
+  return {
+    charge(count) {
+      comparisons += count;
+      if (comparisons <= MAX_CLOCK_COMPARISONS) return true;
+      if (!limited) diagnostics.push(diagnostic('limit-exceeded', null, { field: 'clock-constraints' }));
+      limited = true;
+      return false;
+    },
+    snapshot: () => ({ comparisons, limited })
+  };
+}
+
+function clockProjection(entries, entryModels, opts, epochs, diagnostics, sameSegment) {
   const key = (scope, request, phase) => tuple(scope.page, scope.action, scope.revision, request, phase);
   const witnesses = group(entries.filter(({ record }) => record.event === 'opening-witness' && record.scope && record.epoch && record.request !== undefined),
     ({ record }) => key(record.scope, record.request, record.phase));
+  const dedicated = opts.clockWitnesses === true;
+  const witnessBuckets = dedicated ? group(entries.filter(({ record }) => record.event === "clock-witness"), ({ record }) => clockWitnessKey(record)) : null;
+  const namedInterruptions = dedicated ? group(entries.filter(({ record }) => namedClockInterruption(record)), ({ record }) => clockInterruptionKey(record)) : null;
+  const quartetEvidence = new Map();
   const brackets = new Map();
   const discontinuities = group(entries.filter(({ record }) => record.event === 'discontinuity'), ({ record }) => record.owner ?? record.incarnation);
-  let comparisons = 0;
-  let limited = false;
-  const charge = count => {
-    comparisons += count;
-    if (comparisons <= MAX_CLOCK_COMPARISONS) return true;
-    if (!limited) diagnostics.push(diagnostic('limit-exceeded', null, { field: 'clock-constraints' }));
-    limited = true;
-    return false;
-  };
+  const budget = clockComparisonBudget(diagnostics);
+  const charge = budget.charge;
   for (const entry of entries) {
     const record = entry.record;
     if (record.event !== 'clock') continue;
     if (record.reason || record.epoch === 'unknown') {
       diagnostics.push(diagnostic(record.reason === 'clock-epoch' || record.epoch === 'unknown' ? 'clock-epoch' : 'missing-dependency', entry,
         { field: 'epoch', affects: ['measurement', 'integration'] }));
+      continue;
+    }
+    if (dedicated) {
+      const interruptions = namedInterruptions.get(clockInterruptionKey(record)) ?? [];
+      if (!charge(interruptions.length)) continue;
+      const quartet = resolveClockQuartet(entry, phase => {
+        const candidates = witnessBuckets.get(clockWitnessKey(record, phase)) ?? [];
+        return charge(candidates.length) ? candidates : [];
+      }, { scope: opts.scope, sameSegment, interruptions });
+      if (!quartet) {
+        diagnostics.push(diagnostic('missing-dependency', entry, { field: 'clock-witness', affects: ['measurement', 'integration'] }));
+        continue;
+      }
+      const { send, receipt, accept, prepare, min, max } = quartet;
+      const scope = actionIdentity(send.record);
+      const prior = brackets.get(record.owner) ?? [];
+      if (!charge(prior.length)) continue;
+      const remoteEpoch = epochs.of(prepare), browserEpoch = epochs.of(receipt);
+      const overlapping = prior.filter(b => b.remoteEpoch === remoteEpoch && b.browserEpoch === browserEpoch &&
+        b.to >= record.receivedAt && b.from <= record.preparedAt && scoped(b.scope, scope));
+      const conflicting = overlapping.filter(b => b.epoch !== record.epoch || b.min > max || b.max < min);
+      if (conflicting.length) {
+        diagnostics.push(diagnostic('clock-epoch', entry, { field: 'epoch', affects: ['measurement', 'integration'] }));
+        for (const previous of conflicting) quartetEvidence.delete(entryKey(previous.entry));
+      } else quartetEvidence.set(entryKey(entry), [send, receipt, accept, prepare].map(witness => witness.source));
+      prior.push({ entry, min, max, scope, from: record.receivedAt, to: record.preparedAt, epoch: record.epoch,
+        browserEpoch, remoteEpoch });
+      brackets.set(record.owner, prior);
       continue;
     }
     const find = (phase, owner, at) => {
@@ -81,7 +124,7 @@ function clockProjection(entries, entryModels, opts, epochs, diagnostics) {
     brackets.set(record.owner, prior);
   }
   const unavailable = () => ({ ...emptyBounds(), clock: null });
-  return (entry, at = physicalAt(entry.record), selected = opts.scope) => {
+  const projector = queryCharge => (entry, at = physicalAt(entry.record), selected = opts.scope) => {
     const record = entry.record;
     if (!Number.isFinite(at)) return unavailable();
     const epoch = epochs.of(entry);
@@ -90,7 +133,7 @@ function clockProjection(entries, entryModels, opts, epochs, diagnostics) {
     const model = entryModels.get(entryKey(entry));
     const scopes = record.scope ? [record.scope] : record.page ? [actionIdentity(record)] : model?.scopeWitnesses ?? [];
     const candidates = brackets.get(record.incarnation) ?? [];
-    if (!charge(candidates.length * Math.max(1, scopes.length))) return unavailable();
+    if (!queryCharge(candidates.length * Math.max(1, scopes.length))) return unavailable();
     const matching = candidates.filter(b => b.remoteEpoch === epoch && at >= b.from && at <= b.to &&
       (selected === undefined || scoped(b.scope, selected) && compatible(b.scope, selected, actionFields)) &&
       scopes.some(scope => scoped(scope, b.scope) && compatible(scope, b.scope, actionFields)));
@@ -100,6 +143,10 @@ function clockProjection(entries, entryModels, opts, epochs, diagnostics) {
     if (min > max || max < 0) return unavailable();
     return { min: Math.max(0, min), max, clock: tuple(matching[0].scope.page, matching[0].browserEpoch) };
   };
+  return { project: projector(charge), clockEvidence: source => quartetEvidence.get(tuple(source.owner, source.sequence)) ?? null, queryFactory() {
+    const baseline = budget.snapshot();
+    return queryDiagnostics => projector(clockComparisonBudget(queryDiagnostics, baseline).charge);
+  } };
 }
 
 const strictScope = (a, b) => a.scope && b.scope && same(a.scope, b.scope, actionFields);
@@ -153,11 +200,11 @@ function cycles(nodes, edges) {
 }
 
 export function buildGraph(entries, models, entryModels, genericJobs, openingJobs, opts, epochs, diagnostics) {
-  const projectClock = clockProjection(entries, entryModels, opts, epochs, diagnostics);
   // The actual owner-local order survives a missing browser alignment, but
   // not a clock discontinuity or an unobserved part of that owner stream.
   const continuous = new Map();
   const previous = new Map();
+  const authorizedSegments = new Set();
   for (const entry of entries) {
     const { record } = entry;
     const owner = record.incarnation;
@@ -167,9 +214,18 @@ export function buildGraph(entries, models, entryModels, genericJobs, openingJob
       (record.observedAt ?? record.at) < (prior.record.observedAt ?? prior.record.at) || epochs.of(entry) !== prior.epoch ?
       record.sequence : prior.segment;
     previous.set(owner, { record, epoch: epochs.of(entry), segment });
-    continuous.set(nodeId(entry), tuple(owner, epochs.of(entry), segment));
+    const segmentKey = tuple(owner, epochs.of(entry), segment);
+    continuous.set(nodeId(entry), segmentKey);
+    if (!prior && !interruption && (record.sequence === 1 && record.event === "stream" && record.phase === "begin" || opts.boundedOwners?.get(owner)?.fromSequence === record.sequence)) authorizedSegments.add(segmentKey);
   }
-  const bounds = (entry, at, selected) => { const { min, max } = projectClock(entry, at, selected); return { min, max }; };
+  const sameSegment = (first, last) => {
+    const segment = continuous.get(nodeId(first));
+    return authorizedSegments.has(segment) && segment === continuous.get(nodeId(last));
+  };
+  const clock = clockProjection(entries, entryModels, opts, epochs, diagnostics, sameSegment);
+  const projectClock = clock.project;
+  const makeBounds = project => (entry, at, selected) => { const { min, max } = project(entry, at, selected); return { min, max }; };
+  const bounds = makeBounds(projectClock);
   const entryScopes = entry => entry.record.scope ? [entry.record.scope] : entry.record.page ?
     [actionIdentity(entry.record)] : entryModels.get(entryKey(entry))?.scopeWitnesses ?? [];
   let edgeComparisons = 0;
@@ -249,33 +305,162 @@ export function buildGraph(entries, models, entryModels, genericJobs, openingJob
       add(lifecycle[i - 1], lifecycle[i], envelopeIds.has(model.id) ? 'envelope' : 'dependency', lifecycle[i]);
     }
   }
-  const actionEvents = group(entries.filter(({ record }) => record.event === 'action'), ({ record }) =>
-    tuple(record.page, record.action, record.revision));
-  const terminalOf = scope => {
-    const values = (actionEvents.get(tuple(scope.page, scope.action, scope.revision)) ?? []).filter(({ record }) => record.phase === 'end');
-    return values.length === 1 ? values[0] : null;
-  };
+  // Capture the exact native revision's scope at its terminal, not a later
+  // identity/cut's scope. Some generic dependency records carry only the
+  // page/action/revision vocabulary; compare every additional coordinate
+  // that both native assertions actually supply.
+  const actionTerminals = new Map(), revisionScopes = new Map(), terminalScopes = new Map();
+  const revisionKey = scope => tuple(scope.page, scope.action, scope.revision);
+  for (const entry of entries) {
+    const row = entry.record, scope = actionIdentity(row);
+    if (row.producer !== 'browser' || row.incarnation !== scope.page || scope.action === undefined || scope.revision === undefined ||
+      !['action', 'identity', 'opening-cut', 'delivery-cut'].includes(row.event)) continue;
+    const id = revisionKey(scope);
+    const current = { ...revisionScopes.get(id), ...scope };
+    if (row.event === 'identity' && actionFields.includes(row.relation) && row.value != null) current[row.relation] = row.value;
+    revisionScopes.set(id, current);
+    if (row.event === 'action' && row.phase === 'end') {
+      // A disputed/multiple terminal cannot establish a unique dependency.
+      actionTerminals.set(id, actionTerminals.has(id) ? null : entry);
+      terminalScopes.set(nodeId(entry), current);
+    }
+  }
+  const publication = row => row.observedAt ?? row.at;
+  const nonCausalRole = role => ['optional', 'competing', 'envelope', 'external'].includes(role);
   for (const model of models.values()) {
-    if (model.kind === 'delivery' || envelopeIds.has(model.id) || !model.end) continue;
+    if (model.kind === 'delivery' || envelopeIds.has(model.id) || !model.end || model.lifecycleValid === false) continue;
     for (const satisfied of model.satisfied ?? []) {
-      const terminal = terminalOf(actionIdentity(satisfied.record));
+      const { record } = satisfied, scope = actionIdentity(record);
+      const terminal = actionTerminals.get(revisionKey(scope));
       if (!terminal) continue;
+      const currentScope = terminalScopes.get(nodeId(terminal));
+      const demand = model.satisfactionDemands?.get(satisfied)?.record;
+      if (!compatible(scope, currentScope, actionFields) || nonCausalRole(record.role) || nonCausalRole(demand?.role) ||
+        record.relation === 'envelope' || demand?.relation === 'envelope') continue;
+      // A satisfy is an independent witnessed transition, not retroactive
+      // permission to make any eventual job completion a frame predecessor.
+      // Compare native publication to the physical terminal (which may be
+      // published later); never compare unaligned remote raw timestamps.
+      if (record.incarnation === terminal.record.incarnation) {
+        if (record.sequence >= terminal.record.sequence || continuous.get(nodeId(satisfied)) !== continuous.get(nodeId(terminal)) ||
+          publication(record) > physicalAt(terminal.record)) continue;
+      } else {
+        const placed = projectClock(satisfied, publication(record), currentScope);
+        const target = projectClock(terminal, physicalAt(terminal.record), currentScope);
+        const aligned = value => value.clock !== null && value.clock === target.clock;
+        const afterTerminal = value => aligned(value) && value.min !== null && target.max !== null && value.min > target.max;
+        if (afterTerminal(placed)) continue;
+        const beforeTerminal = aligned(placed) && placed.max !== null && target.min !== null && placed.max <= target.min;
+        if (!beforeTerminal && afterTerminal(projectClock(model.end, physicalAt(model.end.record), currentScope))) continue;
+        // An exact current attach/satisfy is a logical demand relation even
+        // without a browser clock. Its bounds stay unknown; do not compare
+        // raw remote times or discard its true owner-local predecessors.
+        // If a witnessed earlier satisfy contradicts a proven late end,
+        // add() still diagnoses that impossible causal order.
+      }
+      if (epochs.of(model.end) !== epochs.of(satisfied)) continue;
+      if (model.end.record.incarnation === record.incarnation && physicalAt(model.end.record) > publication(record)) {
+        diagnostics.push(diagnostic('invalid-order', satisfied, { field: 'phase', edge: { from: nodeId(model.end), to: nodeId(terminal) } }));
+        continue;
+      }
       add(model.end, terminal, 'dependency', satisfied);
     }
   }
+  // The graph consumes native owner sequence order. Only earlier, verified
+  // dispatches and physical membership witnesses can authorize these edges.
+  const parseFields = ['player', 'selection', 'item', 'chunk', 'track', 'stream', 'sn', 'level', 'cc', 'part', 'attempt'];
+  const scopeKey = row => actionFields.map(field => row.scope?.[field]);
+  const parseKey = row => tuple(row.incarnation, scopeKey(row), row.op, row.row, ...parseFields.map(field => row[field]));
+  const transferKey = row => tuple(row.incarnation, scopeKey(row), row.request, row.wire, row.player, row.selection, row.item, row.stream);
+  const bufferKey = row => tuple(row.incarnation, row.player, row.buffer);
+  const rangeKey = row => tuple(row.incarnation, scopeKey(row), row.op, row.player, row.selection, row.buffer, row.track, row.trackType, row.item);
+  const retainedRanges = new Set(entries.filter(({ record }) => record.event === 'delivery-range' && record.phase === 'retained' &&
+    record.ranges?.length > 0).map(({ record }) => rangeKey(record)));
+  const dispatches = new Map(), transfers = new Map(), boundaries = new Map(), proved = new Set();
+  let nativeComparisons = 0;
+  let nativeLimited = false;
+  const chargeNative = (entry, count) => {
+    nativeComparisons += count;
+    if (nativeComparisons <= MAX_CLOCK_COMPARISONS) return true;
+    if (!nativeLimited) diagnostics.push(diagnostic('limit-exceeded', entry, { field: 'native-predecessor-comparisons' }));
+    nativeLimited = true;
+    return false;
+  };
+  const earlier = (row, target) => row.incarnation === target.incarnation && target.sequence < row.sequence &&
+    (target.observedAt ?? target.at) <= (row.observedAt ?? row.at);
+  const successfulTransfer = row => ['transfer-accepted', 'body-validated'].includes(row.kind) &&
+    row.phase === 'end' && row.outcome === 'success';
+  const creation = row => row.row === 'B9' && row.kind === 'buffer-created' && row.phase === 'end' && row.outcome === 'success';
+  const retirement = row => row.row === 'B9' && row.kind === 'buffer-retired' &&
+    (row.phase === 'end' && row.outcome === 'success' || row.phase === 'discard' && row.outcome === 'superseded' && row.reason === 'replaced');
+  const attachment = row => row.row === 'B9' && row.kind === 'buffer-attached' && row.phase === 'end' && row.outcome === 'success';
+  const exactDispatch = (row, target, entry) => {
+    if (!earlier(row, target) || !strictScope(row, target) || !compatible(row, target, mediaFields)) return false;
+    if (row.row === 'B8.a' && target.kind === 'clock-consumed' && target.phase === 'release') return proved.has(nodeId({ record: target }));
+    if (!successfulTransfer(target) || !same(row, target, ['request', 'wire']) || row.request === undefined || row.wire === undefined) return false;
+    if (row.attempt !== undefined) return row.attempt === target.attempt;
+    const candidates = transfers.get(transferKey(target)) ?? [];
+    if (!chargeNative(entry, candidates.length)) return false;
+    const attempts = new Set(candidates.filter(candidate => earlier(row, candidate) && compatible(row, candidate, mediaFields)).map(candidate => candidate.attempt));
+    return attempts.size === 1 && attempts.has(target.attempt);
+  };
+  const liveAttachment = (row, target) => {
+    if (!earlier(row, target) || row.producer !== 'browser' || target.producer !== 'browser' ||
+        !target.scope || !row.scope || !same(row.scope, target.scope, ['page', 'consumer']) ||
+        !['player', 'selection', 'buffer', 'trackType'].every(field => row[field] !== undefined && row[field] === target[field]) ||
+        !(creation(target) || attachment(target) && proved.has(nodeId({ record: target })))) return false;
+    if ((boundaries.get(bufferKey(row)) ?? -1) > target.sequence) return false;
+    return row.reason !== 'retained-page' || attachment(target) && row.item !== undefined &&
+      same(row, target, ['item', 'track']) && retainedRanges.has(rangeKey(row));
+  };
   for (const entry of entries) {
     const record = entry.record;
     if (record.event === 'delivery-edge') {
-      if (!record.predecessor) {
-        if (['parse-dispatch', 'parse-result'].includes(record.kind)) missing(entry);
-        continue;
-      }
-      const preceding = nodeEntries.get(tuple(record.predecessor.owner, record.predecessor.sequence));
+      const row = record;
+      const preceding = row.predecessor && nodeEntries.get(tuple(row.predecessor.owner, row.predecessor.sequence));
       const target = preceding?.record;
-      if (target?.event !== 'delivery-edge' || target.op !== record.predecessor.op || target.phase !== record.predecessor.phase) missing(entry);
-      else if (!deliveryRelation(record, target)) diagnostics.push(diagnostic('stale-identity', entry, { field: 'predecessor',
-        edge: { from: nodeId(preceding), to: nodeId(entry) } }));
-      else add(preceding, entry, 'dependency', entry);
+      const explicitValid = target?.event === 'delivery-edge' && target.op === row.predecessor?.op && target.phase === row.predecessor?.phase;
+      let predecessor = explicitValid ? preceding : null;
+      let valid = false;
+      if (row.kind === 'parse-dispatch') {
+        valid = row.phase === 'dispatch' && explicitValid && exactDispatch(row, target, entry);
+      } else if (row.kind === 'parse-result' && row.phase === 'end' && row.outcome === 'success') {
+        const candidates = dispatches.get(parseKey(row)) ?? [];
+        if (chargeNative(entry, candidates.length) && ['player', 'selection', 'item', 'chunk'].every(field => row[field] !== undefined)) {
+          const matching = candidates.filter(candidate => earlier(row, candidate.record) &&
+            compatible(row, candidate.record, ['request', 'wire', 'association', 'lane']));
+          if (matching.length === 1 && (!row.predecessor || matching[0] === predecessor)) {
+            predecessor = matching[0];
+            valid = true;
+          }
+        }
+      } else if (attachment(row)) {
+        valid = explicitValid && liveAttachment(row, target);
+      } else if (explicitValid) {
+        valid = deliveryRelation(row, target);
+      }
+      if (valid) {
+        add(predecessor, entry, 'dependency', entry);
+        const accepted = edges.get(tuple(nodeId(predecessor), nodeId(entry), 'dependency'));
+        if (accepted && !accepted.invalid) proved.add(nodeId(entry));
+        if (row.kind === 'parse-dispatch' && accepted && !accepted.invalid) {
+          const key = parseKey(row);
+          const candidates = dispatches.get(key) ?? [];
+          candidates.push(entry);
+          dispatches.set(key, candidates);
+        }
+      } else if (row.predecessor || ['parse-dispatch', 'parse-result'].includes(row.kind) || attachment(row)) {
+        if (!explicitValid) missing(entry);
+        else diagnostics.push(diagnostic('stale-identity', entry, { field: 'predecessor',
+          edge: { from: nodeId(preceding), to: nodeId(entry) } }));
+      }
+      if (successfulTransfer(row)) {
+        const key = transferKey(row);
+        const candidates = transfers.get(key) ?? [];
+        candidates.push(row);
+        transfers.set(key, candidates);
+      }
+      if (creation(row) || retirement(row)) boundaries.set(bufferKey(row), row.sequence);
     } else if (record.event === 'work-link' && ['predecessor', 'envelope'].includes(record.relation)) {
       const model = genericJobs.get(tuple(record.incarnation, record.job));
       const predecessor = genericJobs.get(tuple(record.relatedJobOwner, record.relatedJob));
@@ -306,7 +491,7 @@ export function buildGraph(entries, models, entryModels, genericJobs, openingJob
   const incoming = group(graphEdges.filter(edge => edge.kind === 'dependency' && !edge.invalid && !(cyclic.has(edge.from) && cyclic.has(edge.to))), edge => edge.to);
   const nodeMap = new Map(nodes.map(node => [node.id, node]));
   const actions = group(entries.filter(({ record }) => record.event === 'action'), ({ record }) => actionKey(record));
-  function criticalPath({ page, action, originAt, terminal }) {
+  function criticalPath({ page, action, originAt, terminal }, queryBounds = bounds, queryDiagnostics = diagnostics) {
     const target = terminal && (terminal.evidence?.owner !== undefined ? nodeEntries.get(tuple(terminal.evidence.owner, terminal.evidence.sequence)) : null) ||
       (actions.get(tuple(page, action)) ?? []).findLast(({ record }) => record.phase === 'end' && record.at === terminal?.at);
     const elapsedMs = terminal && Number.isFinite(originAt) && terminal.at >= originAt ? terminal.at - originAt : null;
@@ -322,7 +507,7 @@ export function buildGraph(entries, models, entryModels, genericJobs, openingJob
     const visit = count => {
       visits += count;
       if (visits <= limit) return true;
-      diagnostics.push(diagnostic('limit-exceeded', target, { field: 'criticalPath' }));
+      queryDiagnostics.push(diagnostic('limit-exceeded', target, { field: 'criticalPath' }));
       return false;
     };
     while (pending.length) {
@@ -365,7 +550,7 @@ export function buildGraph(entries, models, entryModels, genericJobs, openingJob
       const viable = independent.filter(edge => physicalAt(nodeEntries.get(edge.from).record) === localLatest.get(continuous.get(edge.from)));
       // Same job lifecycle is not a competing prerequisite. A terminal's
       // exact predecessor stages, however, may finish in either order.
-      const times = viable.map(edge => bounds(nodeEntries.get(edge.from), undefined, selected));
+      const times = viable.map(edge => queryBounds(nodeEntries.get(edge.from), undefined, selected));
       const latestMin = Math.max(...times.map(time => time.min ?? -Infinity));
       const latest = viable.filter((_edge, index) => times[index].max === null || times[index].max >= latestMin);
       if (latest.length > 1) {
@@ -394,8 +579,8 @@ export function buildGraph(entries, models, entryModels, genericJobs, openingJob
       const model = models.get(id);
       for (const span of model.intervals) {
         if (epochs.of(model.start) !== epochs.of(model.end) || span.end === null || !['executing', 'paused', 'blocked', 'external', 'unknown'].includes(span.state)) continue;
-        const start = bounds(model.start, span.start, selected);
-        const end = bounds(model.end, span.end, selected);
+        const start = queryBounds(model.start, span.start, selected);
+        const end = queryBounds(model.end, span.end, selected);
         possibleDuration += span.end - span.start;
         if (start.min === null || end.max === null) {
           unknownDuration += span.end - span.start;
@@ -420,5 +605,15 @@ export function buildGraph(entries, models, entryModels, genericJobs, openingJob
     result.alternatives.sort((a, b) => a.node.localeCompare(b.node));
     return result;
   }
-  return { nodes, edges: graphEdges, bounds, criticalPath };
+  // Freeze the construction accounting before any caller asks for operation
+  // bounds or a terminal path. The default methods retain existing behavior.
+  const queryClock = clock.queryFactory();
+  const buildDiagnostics = diagnostics.slice();
+  function createQuery() {
+    const queryDiagnostics = buildDiagnostics.slice();
+    const queryBounds = makeBounds(queryClock(queryDiagnostics));
+    return { diagnostics: queryDiagnostics, bounds: queryBounds, clockEvidence: clock.clockEvidence,
+      criticalPath: selection => criticalPath(selection, queryBounds, queryDiagnostics) };
+  }
+  return { nodes, edges: graphEdges, bounds, criticalPath, clockEvidence: clock.clockEvidence, createQuery };
 }

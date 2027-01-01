@@ -77,7 +77,7 @@ const same = (left, right, fields) => fields.every(key => left?.[key] === right?
 const ownerScope = ["page", "action", "revision", "consumer"];
 const deliveryScope = [...ownerScope, "generation", "seekId"];
 
-function frameQueries(active) {
+function frameQueries(active, clockWitnesses = false) {
   const byRequest = new Map();
   for (const entry of active) {
     const { record } = entry;
@@ -103,6 +103,7 @@ function frameQueries(active) {
     const candidates = (observations.get(record.request) ?? []).filter(({ record: answer }) =>
       answer.incarnation === record.incarnation && answer.sequence > record.sequence &&
       same(answer, record, ["page", "action", "revision", "request", "seekId"]) &&
+      (!clockWitnesses || answer.consumer !== undefined && answer.consumer === record.consumer) &&
       !["stale-revision", "request-mismatch"].includes(answer.reason) &&
       (answer.sentAt === undefined || answer.sentAt >= record.at) &&
       (answer.receiptAt === undefined || answer.receiptAt <= (answer.observedAt ?? answer.at)));
@@ -194,7 +195,7 @@ function allocatedPosition(entries, bySlot, selected, lifecycle) {
   return null;
 }
 
-export function buildDecisions(entries, selected, lifecycle, marker, focused) {
+export function buildDecisions(entries, selected, lifecycle, marker, focused, { clockWitnesses = false } = {}) {
   const { scope } = lifecycle;
   const active = entries.filter(({ record }) => scoped(record, selected) &&
 
@@ -223,13 +224,22 @@ export function buildDecisions(entries, selected, lifecycle, marker, focused) {
       if (!["off-path", "inapplicable"].includes(fact.state)) continue;
       const locators = [...fact.ownerFacts, ...fact.browserFacts]
         .map(record => index.get(slot(record.incarnation, record.sequence))).filter(Boolean);
-      if (locators.some(({ record }) => record.row !== key && record.event !== "opening-cut")) {
+      // A local explicit no-work branch is independently authorized only
+      // by the same no-plan cut's witnessed successful selected route.
+      const routeRow = direct?.record.row;
+      const route = routeRow && observation.proof.rows[routeRow];
+      const routeWitness = observation.marker.kind === "no-plan" && direct && route?.state === "completed" &&
+        direct.record.link === observation.marker.link && direct.record.attempt === observation.marker.attempt &&
+        route.operations?.some(op => op.owner === direct.record.incarnation && op.op === direct.record.op && op.resource === direct.record.resource) &&
+        fact.reason === "route-not-used" && locators.some(({ record }) => record.event === "opening-op" && record.mark === "branch-selected" && record.reason === "route-not-used");
+      if (routeWitness) excluded.set(key, { witness: direct, reason: "verified-native-route-disposition" });
+      else if (locators.some(({ record }) => record.row !== key && record.event !== "opening-cut")) {
         excluded.set(key, { witness: locators[0], reason: fact.reason ?? "verified-off-path" });
       }
     }
   }
   const terminal = marker === null || marker.kind === "terminal" ? lifecycle.end : null;
-  const queries = frameQueries(active);
+  const queries = frameQueries(active, clockWitnesses);
   const poll = active.find(({ record }) => record.event === "delivery-edge" && record.row === "B2" &&
     record.kind === "progress-poll" && record.phase === "dispatch" && record.producer === "browser" &&
     queries.some(({ query, conflicting }) => !conflicting && query.record.request === record.request &&

@@ -17,7 +17,7 @@ import { Worker } from "node:worker_threads";
 import { Readable } from "node:stream";
 import { open } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { createDropLog } from "../../../contract/envelope.js";
+import { createDropLog, readCaptureCheckpointRequest, validateActualTrace } from "../../../contract/envelope.js";
 import { readObject, writeObject } from "../../../contract/inside.js";
 import { createReader } from "../../../contract/replica.js";
 import { logger, writeAlreadyDecided } from "../../../utils/logger.js";
@@ -546,6 +546,16 @@ export class TorrentWorkerClient {
    *
    * @returns {Promise<{ downloaded: number, uploaded: number }>}
    */
+  async captureCheckpoint(input, { signal } = {}) {
+    const request = readCaptureCheckpointRequest(input);
+    if (!request) throw new Error("Invalid capture checkpoint request.");
+    const marker = await this.#caller.call(Command.TRACE_CHECKPOINT, request, { signal });
+    if (validateActualTrace(marker) || marker.producer !== "worker" || marker.event !== "capture-checkpoint") throw new Error("Invalid worker checkpoint.");
+    const { capture, checkpoint, page, phase, scope } = marker;
+    if (JSON.stringify(readCaptureCheckpointRequest({ capture, checkpoint, page, phase, ...(scope ? { scope } : {}) })) !== JSON.stringify(request)) throw new Error("Mismatched worker checkpoint.");
+    return marker;
+  }
+
   async getTorrentTotals() {
     return this.#caller.call(Command.TORRENT_TOTALS, {});
   }

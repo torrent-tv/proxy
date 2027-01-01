@@ -1,8 +1,8 @@
 import { publication, scoped, slot } from "./action.js";
 import { acceptKey, clockKey, clockRequestKey, clockWitnessKey, clockInterruptionKey, namedClockInterruption, resolveClockQuartet, coordinates, currentScope, hasObservationRequest, ipcReplyKey, ipcSendKey, match,
   nativeKey, observationRequestKey, physicalKey, positive, requestKey, sameObservationScope, sameReference,
-  signalKey, tuple, witnessPair, workerKey } from "./evidence.js";
-import { windowWitness } from "./intake.js";
+  signalKey, tuple, witnessPair, workerKey, checkpointContext, checkpointNonce, checkpointRequestCurrent, checkpointStarts } from "./evidence.js";
+import { windowWitness, checkpointWindowPair, checkpointReceiptPair } from "./intake.js";
 
 // A scope query walks only the compatible branches. An absent scope coordinate
 // is a wildcard for native/opening witnesses, but not for readiness or clocks.
@@ -13,7 +13,8 @@ const currentFields = [exact("page"), exact("action"), ...coordinates.slice(2).m
 })), { field: "attempt", normalize: value => value, wildcard: true, optional: true }];
 const clockFields = [exact("page"), exact("action"), exact("revision")];
 const readinessFields = ["page", "action", "revision", "seekId"].map(field => exact(field, nullable));
-const fieldsByFamily = [clockFields, currentFields, currentFields, readinessFields];
+const checkpointFields = ["page", "action", "revision", "consumer", "generation", "seekId"].map(field => exact(field));
+const fieldsByFamily = [clockFields, currentFields, currentFields, readinessFields, checkpointFields];
 
 function scopeIndex(fields, visit) {
   const root = new Map();
@@ -52,7 +53,7 @@ function scopeIndex(fields, visit) {
   return { insert, remove, matching };
 }
 
-const scopeValues = (family, record) => family === 0 ? record : family === 3 ? record.scope ?? record :
+const scopeValues = (family, record) => family === 4 ? checkpointContext(record) : family === 0 ? record : family === 3 ? record.scope ?? record :
   { ...record.scope, attempt: record.attempt };
 const relevantScopeFields = fieldsByFamily.map((fields, family) => [
   ...fields.map(({ field }) => field), ...(family === 3 ? ["consumer"] : [])
@@ -84,15 +85,15 @@ const signalAnchor = record => record.event === "opening-witness" && record.row 
   record.phase === "signal-accept" && positive(record);
 const receiptAnchor = record => record.event === "readiness-observation" && record.phase === "received";
 const firstValue = map => map?.values().next().value;
-const sameContribution = (left, right) => left.boundary === right.boundary && left.prefix.owner === right.prefix.owner &&
+const sameContribution = (left, right) => left.observational === right.observational && left.boundary === right.boundary && left.prefix.owner === right.prefix.owner &&
   left.prefix.from === right.prefix.from && left.prefix.through === right.prefix.through && left.prefix.at === right.prefix.at &&
   left.prefix.length === right.prefix.length && left.order.every((value, i) => value === right.order[i]) &&
   left.order.length === right.order.length;
 
 /** Incremental receipt groups. Remote evidence is immutable; only browser
  * visibility, effective scope and independently witnessed window starts move. */
-export function createProofIndex(selected, remote, captures, charge, visit, clockWitnesses = false) {
-  const groupScopes = fieldsByFamily.map(fields => scopeIndex(fields, visit));
+export function createProofIndex(selected, remote, captures, charge, visit, clockWitnesses = false, nativeCheckpoints = false) {
+  const groupScopes = fieldsByFamily.slice(0, nativeCheckpoints ? 5 : 4).map(fields => scopeIndex(fields, visit));
   const groups = new Map();
   const dirty = new Set();
   const reverse = new Map();
@@ -136,7 +137,11 @@ export function createProofIndex(selected, remote, captures, charge, visit, cloc
   const identities = new Map();
   const identityPositions = new Map();
   const changedIdentityKeys = new Set();
-  const starts = new Map();
+  const checkpointPair = nativeCheckpoints ? checkpointWindowPair(captures) : null;
+  const starts = checkpointPair ? checkpointStarts(checkpointPair) : new Map();
+  const checkpointReceiptSequences = [], checkpointSampleSequences = [];
+  const checkpointReceipts = new Map(), checkpointNonces = new Map();
+  let checkpointStartEntry = null, checkpointStartDirty = Boolean(checkpointPair);
   const windowDeclarations = new Map();
   const visibleWindows = new Map();
   let previousScope;
@@ -238,6 +243,68 @@ export function createProofIndex(selected, remote, captures, charge, visit, cloc
     }
   }
 
+  function checkpointLowerBound(sequences, sequence) {
+    let lo = 0, hi = sequences.length;
+    while (lo < hi) {
+      visit(1);
+      const middle = Math.floor((lo + hi) / 2);
+      if (sequences[middle] < sequence) lo = middle + 1;
+      else hi = middle;
+    }
+    return lo;
+  }
+  function updateCheckpointSequence(sequences, entry, adding) {
+    const sequence = entry.record.sequence;
+    const at = checkpointLowerBound(sequences, sequence);
+    if (adding && sequences[at] !== sequence) {
+      touch(sequences.length - at + 1, "checkpoint-browser-order", entry.source);
+      sequences.splice(at, 0, sequence);
+    } else if (!adding && sequences[at] === sequence) {
+      touch(sequences.length - at, "checkpoint-browser-order", entry.source);
+      sequences.splice(at, 1);
+    }
+  }
+  function updateCheckpoint(entry, adding) {
+    if (!checkpointPair) return;
+    const r = entry.record;
+    if (r.sequence <= checkpointPair.proxy.start.sequence) checkpointStartDirty = true;
+    // An earlier native slot can change the browser prefix of a later
+    // sample, but subsequent ordinary identity markers cannot.
+    const at = checkpointLowerBound(checkpointSampleSequences, r.sequence);
+    for (let i = at; i < checkpointSampleSequences.length; i++) {
+      touch(1, "checkpoint-browser-prefix", entry.source);
+      dirty.add(tuple(4, slot(r.incarnation, checkpointSampleSequences[i])));
+    }
+    if (r.event !== "capture-checkpoint" || r.capture !== checkpointPair.capture) return;
+    const key = checkpointNonce(r);
+    bucketAdd(checkpointNonces, key, entry, adding);
+    invalidateAll(tuple("checkpoint-nonce", key), entry.source);
+    if (checkpointStartEntry && checkpointNonce(checkpointStartEntry.record) === key) checkpointStartDirty = true;
+    updateCheckpointSequence(checkpointReceiptSequences, entry, adding);
+    if (adding) checkpointReceipts.set(r.sequence, entry);
+    else checkpointReceipts.delete(r.sequence);
+    if (r.phase === "start" && ["role", "line", "owner", "sequence"].every(field => entry.source[field] === checkpointPair.proxy.start[field])) {
+      checkpointStartEntry = adding ? entry : null;
+      checkpointStartDirty = true;
+    }
+    if (r.phase === "sample") {
+      anchor(4, entry, adding);
+      updateCheckpointSequence(checkpointSampleSequences, entry, adding);
+    }
+  }
+  function refreshCheckpointStart() {
+    if (!checkpointStartDirty) return;
+    checkpointStartDirty = false;
+    const entry = checkpointStartEntry;
+    const proof = entry && captures.browser.mode === "stream" && checkpointNonces.get(checkpointNonce(entry.record))?.size === 1 &&
+      remote.prefix(entry.record, starts, visibleAt, true) ? checkpointReceiptPair(entry, checkpointPair, "start", remote.checkpointMarker) : null;
+    for (const [owner, start] of checkpointStarts(checkpointPair, proof)) {
+      const old = starts.get(owner);
+      starts.set(owner, start);
+      if (old?.startMarker !== start.startMarker || old?.startReceipt !== start.startReceipt) invalidateAll(ownerDependency(owner), entry?.source);
+    }
+  }
+
   // Keep the oracle's exact declaration arrays without rebuilding them after
   // unrelated markers; consumer agreement and prior declaration are tested
   // when the relevant request group is evaluated.
@@ -269,12 +336,14 @@ export function createProofIndex(selected, remote, captures, charge, visit, cloc
       }
     }
     changedIdentityKeys.add(key);
+    if (checkpointPair) invalidateAll(tuple("checkpoint-request", key), entry.source);
     if (groups.has(tuple(3, key))) dirty.add(tuple(3, key));
   }
 
   function update(entry, adding) {
     const { record } = entry;
     updateWindow(entry, adding);
+    updateCheckpoint(entry, adding);
     updateIdentity(entry, adding);
     if (record.event === "clock" && !record.reason) {
       anchor(0, entry, adding);
@@ -291,7 +360,7 @@ export function createProofIndex(selected, remote, captures, charge, visit, cloc
       bucketAdd(dedicatedWitnesses, key, entry, adding);
       invalidateAll(tuple("dedicated-clock-witness", key), entry.source);
     }
-    if (clockWitnesses && namedClockInterruption(record)) {
+    if ((clockWitnesses || nativeCheckpoints) && namedClockInterruption(record)) {
       const key = clockInterruptionKey(record);
       bucketAdd(dedicatedInterruptions, key, entry, adding);
       invalidateAll(tuple("dedicated-clock-interruption", key), entry.source);
@@ -508,7 +577,38 @@ export function createProofIndex(selected, remote, captures, charge, visit, cloc
     contribute(group, result, answer, [3, receipt.sequence, 0]);
   }
 
-  const evaluate = [clockProof, nativeProof, signalProof, readinessProof];
+  function checkpointProof(group, scope, result, intervals) {
+    if (!checkpointPair) return;
+    const { record: r, source } = group.entry;
+    const context = checkpointContext(r), key = checkpointNonce(r);
+    depend(group, tuple("checkpoint-request", observationRequestKey(context)));
+    depend(group, tuple("checkpoint-nonce", key));
+    const start = starts.get(checkpointPair.proxy.incarnation);
+    for (const owner of [checkpointPair.proxy.incarnation, checkpointPair.worker.incarnation]) {
+      depend(group, ownerDependency(owner));
+      depend(group, tuple("dedicated-clock-interruption", tuple(r.incarnation, owner)));
+    }
+    if (!start?.startReceipt || r.sequence <= start.startReceipt.record.sequence || checkpointNonces.get(key)?.size !== 1 ||
+      !checkpointRequestCurrent(r, scope, identities, intervals, count => touch(count, "checkpoint-request-declarations", source)) ||
+      !remote.prefix(r, starts, visibleAt, true)) return;
+    const position = checkpointLowerBound(checkpointReceiptSequences, r.sequence);
+    const previous = checkpointReceipts.get(checkpointReceiptSequences[position - 1])?.record;
+    if (!previous || r.proxy.sequence <= previous.proxy.sequence || r.worker.sequence <= previous.worker.sequence) return;
+    for (const owner of [checkpointPair.proxy.incarnation, checkpointPair.worker.incarnation]) {
+      const barriers = dedicatedInterruptions.get(tuple(r.incarnation, owner));
+      touch(barriers?.size ?? 0, "checkpoint-owner-interruptions", source);
+      if ([...barriers?.values() ?? []].some(({ record }) => record.sequence >= start.startReceipt.record.sequence && record.sequence <= r.sequence)) return;
+    }
+    const proof = checkpointReceiptPair(group.entry, checkpointPair, "sample", remote.checkpointMarker);
+    if (!proof) return;
+    const proxy = remote.prefix(proof.proxy.record, starts), worker = remote.prefix(proof.worker.record, starts);
+    // One group contributes both prefixes or neither; neither is a request
+    // watermark, ordinary IPC proof, or clock correspondence.
+    if (proxy && worker) result.push({ boundary: proof.proxy.record, prefix: proxy, order: [4, r.sequence, 0], observational: true },
+      { boundary: proof.worker.record, prefix: worker, order: [4, r.sequence, 1], observational: true });
+  }
+
+  const evaluate = [clockProof, nativeProof, signalProof, readinessProof, checkpointProof];
 
   function refreshScope(scope) {
     for (let family = 0; family < groupScopes.length; family++) {
@@ -529,8 +629,9 @@ export function createProofIndex(selected, remote, captures, charge, visit, cloc
     previousScope = { ...scope };
   }
 
-  function advance(scope, marker) {
+  function advance(scope, marker, intervals) {
     visibleAt = marker?.at ?? Infinity;
+    if (checkpointPair) refreshCheckpointStart();
     refreshScope(scope);
     const changes = [];
     for (const key of [...dirty].sort()) {
@@ -542,7 +643,7 @@ export function createProofIndex(selected, remote, captures, charge, visit, cloc
       if (group.entry) {
         touch(1, "receipt-proof-group", group.entry.source);
         receiptKeyRecomputes++;
-        evaluate[group.family](group, scope, next);
+        evaluate[group.family](group, scope, next, intervals);
       }
       if (previous.length !== next.length || !previous.every((value, i) => sameContribution(value, next[i]))) {
         changes.push({ key, previous, next });

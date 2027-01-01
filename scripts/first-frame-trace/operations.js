@@ -134,7 +134,7 @@ function auditDeliveryIndex(delivery) {
   return result;
 }
 
-function collect(entries, selected, lifecycle, focused, contractVersion, budget = null, clockWitnesses = false, subtitleProvenance = false) {
+function collect(entries, selected, lifecycle, focused, contractVersion, budget = null, clockWitnesses = false, subtitleProvenance = false, nativeCheckpoints = false) {
   const opening = new Map();
   const work = new Map();
   const delivery = new Map();
@@ -189,14 +189,14 @@ function collect(entries, selected, lifecycle, focused, contractVersion, budget 
 
   const namedJobs = new Map();
   for (const { record } of entries) if (record.event === "job" && work.has(jobKey(record))) {
-    const keys = recordRows(record, contractVersion, selected.kind, subtitleProvenance);
+    const keys = recordRows(record, contractVersion, selected.kind, subtitleProvenance, nativeCheckpoints);
     if (keys?.length) namedJobs.set(jobKey(record), { keys, resource: record.resource });
   }
 
   for (const entry of entries) {
     const { record } = entry;
     if (metadata.has(record.event) || clockWitnesses && record.event === "clock-witness") continue;
-    const keys = recordRows(record, contractVersion, selected.kind, subtitleProvenance);
+    const keys = recordRows(record, contractVersion, selected.kind, subtitleProvenance, nativeCheckpoints);
     const direct = scoped(record, selected) && record.event !== "dependency";
     if (record.event === "delivery-range" && direct) {
 
@@ -1014,11 +1014,11 @@ function frameScopeOperations(queries, terminalDue, diagnostics) {
   return results;
 }
 
-export function projectOperations(entries, selected, lifecycle, facts, focused, { marker = null, producerVersions, audit = false, bindingBudget = null, clockWitnesses = false, subtitleProvenance = false, disputedChoices = [] } = {}) {
+export function projectOperations(entries, selected, lifecycle, facts, focused, { marker = null, producerVersions, audit = false, bindingBudget = null, clockWitnesses = false, subtitleProvenance = false, disputedChoices = [], nativeCheckpoints = false } = {}) {
   const contractVersion = producerVersions?.contract;
   const inventory = inventoryForContract(contractVersion);
   const budget = audit ? bindingBudget ?? createAuditBindingBudget() : null;
-  const represented = collect(entries, selected, lifecycle, focused, contractVersion, budget, clockWitnesses, subtitleProvenance);
+  const represented = collect(entries, selected, lifecycle, focused, contractVersion, budget, clockWitnesses, subtitleProvenance, nativeCheckpoints);
   const observation = observationAnalysis(entries, selected, lifecycle, marker, readinessObservationsForContract(contractVersion),
     subtitleProvenance, subtitleProvenance ? budget ?? createAuditBindingBudget() : null, disputedChoices);
   const decisions = buildDecisions(entries, selected, lifecycle, marker, focused, { clockWitnesses });
@@ -1112,8 +1112,8 @@ export function projectOperations(entries, selected, lifecycle, facts, focused, 
   return { operations, diagnostics };
 }
 
-export function unmappedProducers(entries, producerVersions, { clockWitnesses = false, subtitleProvenance = false } = {}) {
-  return entries.filter(({ record }) => !(clockWitnesses && record.event === "clock-witness") && recordRows(record, producerVersions?.contract, undefined, subtitleProvenance) === null).map(({ record, source }) => diagnostic("unmapped-producer", {
+export function unmappedProducers(entries, producerVersions, { clockWitnesses = false, subtitleProvenance = false, nativeCheckpoints = false } = {}) {
+  return entries.filter(({ record }) => !(clockWitnesses && record.event === "clock-witness") && recordRows(record, producerVersions?.contract, undefined, subtitleProvenance, nativeCheckpoints) === null).map(({ record, source }) => diagnostic("unmapped-producer", {
     row: record.row ?? null, identity: { owner: record.incarnation, ...choose(record, ["job", "op", "resource"]) },
     source, field: record.event === "job" ? "process" : "event", affects: ["logging", "integration"] }));
 }

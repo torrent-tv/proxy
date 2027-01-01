@@ -435,6 +435,11 @@ async function runCommand({ type: command, id, causationid, data: params }, open
       };
     }
 
+    case Command.TRACE_CHECKPOINT: {
+      const marker = sourceAddJobs.checkpoint(params);
+      if (!marker) throw new Error("Native capture checkpoint unavailable.");
+      return marker;
+    }
     case Command.TRACE_DEMAND: {
       sourceAddJobs.observeDemand(params.sourceKey, params.opening, params.detach, params.contexts ?? [], params.traceSource);
       const torrent = resolvedTorrents.get(params.sourceKey);

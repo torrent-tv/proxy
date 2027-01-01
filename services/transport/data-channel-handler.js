@@ -69,7 +69,7 @@ import { escapeLogLine } from "../../utils/logger.js";
 import { createReadParts, createThreadTime } from "../../utils/thread-time.js";
 import { PARTIAL_REQUEST_TTL_MS } from "./body-room.js";
 import { createDeliveryProbe, PROBE_INTERVAL_MS } from "./delivery-probe.js";
-import { forwardToLoopback, isValidRequestPath } from "./loopback-forward.js";
+import { forwardToLoopback, isTraceCheckpointAddress, isValidRequestPath } from "./loopback-forward.js";
 
 /** What the problem of a body that has no room says beyond its `detail`; no figure of the proxy. */
 const NO_MEMORY = { type: "no-capacity", reason: "memory", figures: null };
@@ -1335,6 +1335,19 @@ export function createDataChannelHandler({
       }
 
       const { type, id, causationid, data } = message.event;
+      // This operation is not an ordinary media request. Inspect the original
+      // header names before any code can normalize, strip or admit them.
+      if (type === "http.request" && isTraceCheckpointAddress(data.path, data.query) &&
+          (data.method !== "POST" || data.path !== "/api/trace-checkpoint" || data.query ||
+            Object.keys(data.headers).some(key => {
+              const name = key.toLowerCase();
+              return name.startsWith("x-ttv-actual-") || name.startsWith("x-ttv-opening-") || name.startsWith("x-ttv-wait-");
+            }))) {
+        // Never answer a second request under an already active correlation id.
+        if (requests.has(id) || partials.has(id)) peer.drops.dropped({ type: "http.request", reason: "duplicate", path: "/id" });
+        else sendProblem(channel, id, 404, "Unavailable.", undefined, true);
+        return;
+      }
       peer.sender = message.event.source;
       const viewerId = decodeURIComponent(peer.sender.slice(KIND.length));
       noteViewer(peerId, viewerId);
@@ -1678,12 +1691,13 @@ export function createDataChannelHandler({
    * @param {number}      status
    * @param {string}      detail
    * @param {object}      [extensions] - Further members of the problem body.
+   * @param {boolean} [noStore] - This diagnostic denial must not be cached.
    * @returns {void}
    */
-  function sendProblem(channel, requestId, status, detail, extensions) {
+  function sendProblem(channel, requestId, status, detail, extensions, noStore = false) {
     const body = problem(status, { detail, ...extensions });
     try {
-      channel.sendMessage(write("http.response", source, { status, headers: { "content-type": PROBLEM_CONTENT_TYPE } }, { causationid: requestId }).text);
+      channel.sendMessage(write("http.response", source, { status, headers: { "content-type": PROBLEM_CONTENT_TYPE, ...(noStore ? { "cache-control": "no-store" } : {}) } }, { causationid: requestId }).text);
       sendChunk(channel, requestId, Buffer.from(JSON.stringify(body)), false);
       sendChunk(channel, requestId, null, true);
     } catch {

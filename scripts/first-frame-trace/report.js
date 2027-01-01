@@ -2,7 +2,7 @@ import { actualTraceRecordKey } from "../../contract/actual-trace.js";
 import { actionLifecycle, currentOccurrenceScope, cutMarkers, publication, slot } from "./action.js";
 import { coverageFor } from "./coverage.js";
 import { admittedEvidence, clockWindowStarts, evidenceIndex, focusedEvidence, markerEvidence, subtitleChoiceConflicts } from "./evidence.js";
-import { diagnostic, InputError, clockWitnessesForContract, subtitleProvenanceForContract } from "./intake.js";
+import { diagnostic, InputError, clockWitnessesForContract, subtitleProvenanceForContract, nativeCheckpointsForContract } from "./intake.js";
 import { inventory, inventoryForContract, orphanRequirements, rowsByKey } from "./inventory.js";
 import { createAuditBindingBudget, projectOperations, unmappedProducers } from "./operations.js";
 import { buildPhysical } from "./physical.js";
@@ -60,7 +60,7 @@ export function spliceMarkerScope(lifecycle, marker, entries) {
   if (!marker.entry || !entries.some(({ record }) => slot(record.incarnation, record.sequence) ===
     slot(marker.entry.record.incarnation, marker.entry.record.sequence))) return lifecycle;
   const { record } = marker.entry;
-  if (record.scope?.revision !== lifecycle.scope.revision) return lifecycle;
+  if (record.event === "capture-checkpoint" || record.scope?.revision !== lifecycle.scope.revision) return lifecycle;
   return { ...lifecycle, scope: { ...lifecycle.scope, ...record.scope, ...(record.attempt === undefined ? {} : { attempt: record.attempt }) } };
 }
 
@@ -74,6 +74,7 @@ export function checkTrace(input, selectors) {
   const { producerVersions } = scenario;
   const clockWitnesses = clockWitnessesForContract(producerVersions.contract);
   const subtitleProvenance = subtitleProvenanceForContract(producerVersions.contract);
+  const nativeCheckpoints = nativeCheckpointsForContract(producerVersions.contract);
   const currentInventory = inventoryForContract(producerVersions.contract);
   const selected = scenario.actions.filter(action => selectors.page === undefined ||
     action.page === selectors.page && action.action === selectors.action).sort(sortAction);
@@ -83,7 +84,7 @@ export function checkTrace(input, selectors) {
     throw new InputError("limit-exceeded", { field: "action-record-expansion" });
   }
 
-  const index = evidenceIndex(candidates, { clockWitnesses, subtitleProvenance });
+  const index = evidenceIndex(candidates, { clockWitnesses, subtitleProvenance, nativeCheckpoints });
   const lifecycles = selected.map(action => actionLifecycle(records, action));
   // Retrospective conflict denial is separate from previously witnessed
   // publication cut identity. A later disputed slot cannot erase a cut.
@@ -92,7 +93,7 @@ export function checkTrace(input, selectors) {
   if (markerCount > MAX_CUTS || markerCount * candidates.length > MAX_PREFIX_RECORD_PAIRS) {
     throw new InputError("limit-exceeded", { field: "cut-expansion" });
   }
-  const global = sortedDiagnostics([...input.diagnostics, ...unmappedProducers(records, producerVersions, { clockWitnesses, subtitleProvenance }),
+  const global = sortedDiagnostics([...input.diagnostics, ...unmappedProducers(records, producerVersions, { clockWitnesses, subtitleProvenance, nativeCheckpoints }),
     ...orphanRequirements(producerVersions.contract).map(row => diagnostic("orphan-requirement", { row }))]);
   const model = buildPhysical(records, { boundedOwners, clockWitnesses, maxTraversal: selectors.maxTraversal });
 
@@ -107,7 +108,7 @@ export function checkTrace(input, selectors) {
   const actions = selected.map((action, indexInReport) => {
     const lifecycle = lifecycles[indexInReport];
     const focused = focusedEvidence(records, action);
-    const projection = projectOperations(records, action, lifecycle, model, focused, { producerVersions, clockWitnesses, subtitleProvenance,
+    const projection = projectOperations(records, action, lifecycle, model, focused, { producerVersions, clockWitnesses, subtitleProvenance, nativeCheckpoints,
       disputedChoices: subtitleChoiceConflicts(index, action, input.diagnostics) });
     const pathStart = model.diagnostics.length;
     const criticalPath = model.criticalPath({ ...action, originAt: lifecycle.originAt, terminal: lifecycle.terminal });
@@ -136,11 +137,11 @@ export function checkTrace(input, selectors) {
       const used = priorFocused.get(marker.sequence) ?? focusedEvidence(admitted, action, marker.sequence);
       priorFocused.set(marker.sequence, used);
       const availableFocused = [...priorFocused.entries()].filter(([sequence]) => sequence <= marker.sequence).flatMap(([, proofs]) => proofs);
-      const current = projectOperations(admitted, action, prefix, cutGraph, availableFocused, { marker, producerVersions, clockWitnesses, subtitleProvenance,
+      const current = projectOperations(admitted, action, prefix, cutGraph, availableFocused, { marker, producerVersions, clockWitnesses, subtitleProvenance, nativeCheckpoints,
         disputedChoices: subtitleChoiceConflicts(index, action, visibleDiagnostics, marker) });
       const cutPath = cutGraph.criticalPath({ ...action, originAt: prefix.originAt, terminal: marker.kind === "terminal" ? prefix.terminal : null });
       const diagnostics = sortedDiagnostics([...prefix.diagnostics, ...current.diagnostics, ...cutGraph.diagnostics,
-        ...unmappedProducers(admitted, producerVersions, { clockWitnesses, subtitleProvenance }), ...visibleDiagnostics]);
+        ...unmappedProducers(admitted, producerVersions, { clockWitnesses, subtitleProvenance, nativeCheckpoints }), ...visibleDiagnostics]);
       cutLimits.push(...diagnostics.filter(finding => finding.code === "limit-exceeded"));
       // Some prefix witnesses (for example the relay's signal forward and
       // answer) are evidence of an admitted owner, not a local service job.
@@ -257,8 +258,9 @@ export function prepareAudit(input, args, { allCuts = false } = {}) {
   if (candidates.length > MAX_ACTION_RECORD_PAIRS) throw new InputError("limit-exceeded", { field: "action-record-expansion" });
   const clockWitnesses = clockWitnessesForContract(producerVersions.contract);
   const subtitleProvenance = subtitleProvenanceForContract(producerVersions.contract);
+  const nativeCheckpoints = nativeCheckpointsForContract(producerVersions.contract);
   const currentInventory = inventoryForContract(producerVersions.contract);
-  const index = evidenceIndex(candidates, { audit: !allCuts, clockWitnesses, subtitleProvenance });
+  const index = evidenceIndex(candidates, { audit: !allCuts, clockWitnesses, subtitleProvenance, nativeCheckpoints });
   const lifecycle = actionLifecycle(records, action);
   const prospectiveLifecycle = actionLifecycle(markerEvidence(index, action.page), action, { prospective: true });
   const markers = cutMarkers(prospectiveLifecycle);
@@ -308,9 +310,9 @@ export function prepareAudit(input, args, { allCuts = false } = {}) {
   const counters = { indexBuilds: 1, globalGraphBuilds: 1, prefixScans: 0 };
   const audit = { selectedAction, input: input.auditInput, owners: input.owners, counters,
     markers: { total: journal.length, replayed: selected.length, notReplayed: journal.length - selected.length } };
-  const global = sortedDiagnostics([...input.diagnostics, ...unmappedProducers(records, producerVersions, { clockWitnesses, subtitleProvenance }),
+  const global = sortedDiagnostics([...input.diagnostics, ...unmappedProducers(records, producerVersions, { clockWitnesses, subtitleProvenance, nativeCheckpoints }),
     ...orphanRequirements(producerVersions.contract).map(row => diagnostic("orphan-requirement", { row }))]);
-  return { input, action, lifecycle, markers, selected, journal, currentInventory, index, producerVersions, clockWitnesses, subtitleProvenance, selectedAction, audit, counters, global, omittedProof };
+  return { input, action, lifecycle, markers, selected, journal, currentInventory, index, producerVersions, clockWitnesses, subtitleProvenance, nativeCheckpoints, selectedAction, audit, counters, global, omittedProof };
 }
 
 export function rejectLimits(diagnostics) {
@@ -322,15 +324,15 @@ export function rejectLimits(diagnostics) {
 // results for unchanged dependencies; the selected audit uses the batch
 // providers and its existing cumulative binding budget.
 export function projectAuditCut(ctx, marker, admitted, visibleDiagnostics, focused, args, stages = {}) {
-  const { action, producerVersions, currentInventory, clockWitnesses, subtitleProvenance, index } = ctx;
+  const { action, producerVersions, currentInventory, clockWitnesses, subtitleProvenance, nativeCheckpoints, index } = ctx;
   const prefix = stages.prefix ?? spliceMarkerScope(actionLifecycle(admitted, action, { prospective: true }), marker, admitted);
   const cutGraph = stages.graph ?? buildPhysical(admitted, { scope: prefix.scope, prospective: true, clockWitnesses,
     ...(clockWitnesses ? { boundedOwners: clockWindowStarts(index, ctx.input.scenario.captures, admitted) } : {}), maxTraversal: args.maxTraversal, audit: true });
   rejectLimits(cutGraph.diagnostics);
-  const current = stages.operations ?? projectOperations(admitted, action, prefix, cutGraph, typeof focused === "function" ? focused() : focused, { marker, producerVersions, clockWitnesses, subtitleProvenance,
+  const current = stages.operations ?? projectOperations(admitted, action, prefix, cutGraph, typeof focused === "function" ? focused() : focused, { marker, producerVersions, clockWitnesses, subtitleProvenance, nativeCheckpoints,
     disputedChoices: subtitleChoiceConflicts(index, action, visibleDiagnostics, marker), audit: true, bindingBudget: stages.bindingBudget ?? createAuditBindingBudget() });
   const cutPath = stages.path === undefined ? cutGraph.criticalPath({ ...action, originAt: prefix.originAt, terminal: marker.kind === "terminal" ? prefix.terminal : null }) : stages.path;
-  const unmapped = stages.unmapped ?? unmappedProducers(admitted, producerVersions, { clockWitnesses, subtitleProvenance });
+  const unmapped = stages.unmapped ?? unmappedProducers(admitted, producerVersions, { clockWitnesses, subtitleProvenance, nativeCheckpoints });
   const diagnostics = sortedDiagnostics([...prefix.diagnostics, ...current.diagnostics, ...cutGraph.diagnostics, ...unmapped, ...visibleDiagnostics]);
   rejectLimits(diagnostics);
   const physical = stages.exportedGraph ?? auditGraphProjection(cutGraph.physical);
@@ -346,7 +348,7 @@ export function projectAuditCut(ctx, marker, admitted, visibleDiagnostics, focus
 
 export function checkAudit(input, args) {
   const ctx = prepareAudit(input, args);
-  const { action, lifecycle, selected, journal, currentInventory, index, producerVersions, clockWitnesses, subtitleProvenance, selectedAction, audit, counters, global, omittedProof } = ctx;
+  const { action, lifecycle, selected, journal, currentInventory, index, producerVersions, clockWitnesses, subtitleProvenance, nativeCheckpoints, selectedAction, audit, counters, global, omittedProof } = ctx;
   const { scenario, records, boundedOwners } = input;
   const bindingBudget = createAuditBindingBudget();
   try {
@@ -354,7 +356,7 @@ export function checkAudit(input, args) {
     rejectLimits(model.diagnostics);
     // Retrospective operations are not licensed by a prospective marker. Their
     // physical facts remain present but an unperformed focused proof is unknown.
-    const actualProjection = projectOperations(records, action, lifecycle, model, [], { producerVersions, clockWitnesses, subtitleProvenance,
+    const actualProjection = projectOperations(records, action, lifecycle, model, [], { producerVersions, clockWitnesses, subtitleProvenance, nativeCheckpoints,
       disputedChoices: subtitleChoiceConflicts(index, action, input.diagnostics), audit: true, bindingBudget });
     const criticalPath = model.criticalPath({ ...action, originAt: lifecycle.originAt, terminal: lifecycle.terminal });
     rejectLimits([...model.diagnostics, ...actualProjection.diagnostics]);

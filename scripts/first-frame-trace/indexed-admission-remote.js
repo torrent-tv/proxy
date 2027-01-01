@@ -167,12 +167,47 @@ function family(record) {
   return names;
 }
 
+// Compute the valid extent of each native checkpoint aperture once. Later
+// bad markers shorten only subsequent prefixes; they do not erase an earlier
+// visible sample. Ordinary slot continuity/conflict checks remain separate.
+function checkpointPlan(rows, visit) {
+  const apertures = new Map(), interruptions = new Map();
+  let active = null, browserStop = Infinity;
+  for (const value of rows) {
+    visit(1);
+    const r = value.entry.record;
+    if (r.producer === "browser" && r.event === "stream" && (r.sequence !== 1 || r.phase !== "begin")) {
+      browserStop = Math.min(browserStop, r.sequence);
+    }
+    if (["loss", "discontinuity"].includes(r.event) && r.owner !== undefined) bucket(interruptions, r.owner, r.sequence);
+    if (r.event === "capture-checkpoint" && r.phase === "start" && ["proxy", "worker"].includes(r.producer)) {
+      active = { start: value.entry, through: r.sequence, nonces: new Set([r.checkpoint]) };
+      apertures.set(r.sequence, active);
+      continue;
+    }
+    if (!active) continue;
+    const first = active.start.record;
+    if (r.producer !== first.producer || r.event === "stream" || r.event === "capture-checkpoint" &&
+      (r.capture !== first.capture || r.page !== first.page || r.epoch !== first.epoch || active.nonces.has(r.checkpoint))) {
+      active = null;
+      continue;
+    }
+    active.through = r.sequence;
+    if (r.event === "capture-checkpoint") {
+      active.nonces.add(r.checkpoint);
+      if (r.phase === "end") active = null;
+    }
+  }
+  return { apertures, interruptions, browserStop };
+}
+
 /** Immutable native slot and receipt-key indexes for one proof cursor. */
 export function createRemoteIndex(index, charge, visit) {
   const slots = new Map();
   const byOwner = new Map();
   const order = new Map();
   const plans = new Map();
+  const checkpointPlans = new Map();
   const maps = new Map(Object.keys(remoteJoinKeys).map(name => [name, new Map()]));
   const observations = new Map();
   for (const owner of index.owners.keys()) order.set(owner, order.size);
@@ -207,6 +242,7 @@ export function createRemoteIndex(index, charge, visit) {
     const rows = byOwner.get(owner) ?? [];
     rows.sort((a, b) => a.sequence - b.sequence);
     plans.set(owner, ownerPlan(owner, rows, visit));
+    if (index.nativeCheckpoints) checkpointPlans.set(owner, checkpointPlan(rows, visit));
     for (const value of rows) {
       visit(1);
       const { record } = value.entry;
@@ -227,6 +263,12 @@ export function createRemoteIndex(index, charge, visit) {
       if (!value) return null;
       evidenceCharge(value, "remote-whole-slot");
       return visible(value, Infinity) ? value.entry : null;
+    },
+    checkpointMarker(owner, sequence) {
+      const value = slots.get(slot(owner, sequence));
+      if (!value) return null;
+      evidenceCharge(value, "native-checkpoint-slot");
+      return visible(value, value.at) ? value.entry : null;
     },
     lookup(name, key, through = Infinity, at = Infinity, from = 1) {
       const values = maps.get(name)?.get(key) ?? [];
@@ -253,19 +295,37 @@ export function createRemoteIndex(index, charge, visit) {
       }
       return records;
     },
-    prefix(boundary, starts, visibleAt = publication(boundary)) {
+    prefix(boundary, starts, visibleAt = publication(boundary), checkpointBrowser = false) {
       const owner = boundary.incarnation;
       const through = boundary.sequence;
       const at = visibleAt;
       const plan = plans.get(owner);
       const last = slots.get(slot(owner, through));
       if (!plan || !last) return null;
+      if (checkpointBrowser) {
+        charge(1, "checkpoint-browser-end", last.entry.source);
+        visit(1);
+        // The stopping slot matters only inside this receipt's prefix. The
+        // ordinary native slot checks below still prove visible continuity.
+        const stop = checkpointPlans.get(owner)?.browserStop;
+        if (stop === undefined || through >= stop) return null;
+      }
       evidenceCharge(last, "remote-prefix-boundary");
       if (!visible(last, at) || last.key !== actualTraceRecordKey(boundary)) return null;
       const beginning = plan.first(at);
       const opening = beginning?.sequence <= through && beginning.entry.record.event === "stream" && beginning.entry.record.phase === "begin";
-      const from = opening ? 1 : starts.get(owner)?.fromSequence;
-      if (from === undefined || from > through) return null;
+      const start = starts.get(owner);
+      const from = start?.checkpoint ? start.fromSequence : opening ? 1 : start?.fromSequence;
+      if (from === undefined || from > through || start?.checkpoint && through > start.throughSequence) return null;
+      if (start?.checkpoint) {
+        const checkpoints = checkpointPlans.get(owner);
+        const aperture = checkpoints?.apertures.get(from);
+        const interruptions = checkpoints?.interruptions.get(start.partner) ?? [];
+        visit(1);
+        charge(1, "native-checkpoint-aperture", start.startMarker?.source);
+        const firstInterruption = interruptions[lowerBound(interruptions, from, sequence => sequence)];
+        if (!aperture || aperture.start !== start.startMarker || through > aperture.through || firstInterruption <= through) return null;
+      }
       const first = slots.get(slot(owner, from));
       if (!first || first.segment === null || first.segment !== last.segment || plan.conflict(first.position, last.position) <= at) return null;
       return { owner, from, through, at, length: through - from + 1 };

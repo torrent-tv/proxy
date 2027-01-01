@@ -408,7 +408,7 @@ const stage = (key, previous, dirtyKeys, visits = 0, batchCalls = 0) => ({ token
 export function runChunkedAudit(input, args) {
   const invocationStart = performance.now();
   const ctx = prepareAudit(input, args, { allCuts: true });
-  const { action, markers, input: { records, boundedOwners }, producerVersions, currentInventory, lifecycle, clockWitnesses, subtitleProvenance } = ctx;
+  const { action, markers, input: { records, boundedOwners }, producerVersions, currentInventory, lifecycle, clockWitnesses, subtitleProvenance, nativeCheckpoints } = ctx;
   const retrospectiveMarkers = focusedMarkers(records, action);
   const identity = { format: 1, analyzerDigest: analyzerDigest(), scenarioDigest: input.scenario.rawDigest,
     selectedAction: ctx.selectedAction, input: input.auditInput, maxTraversal: args.maxTraversal,
@@ -581,7 +581,7 @@ export function runChunkedAudit(input, args) {
       let projection;
       if (operationDirty) {
         const budget = createAuditBindingBudget();
-        projection = projectOperations(members(), action, prefix, resolver(), focused, { marker, producerVersions, clockWitnesses, subtitleProvenance, disputedChoices, audit: true, bindingBudget: budget });
+        projection = projectOperations(members(), action, prefix, resolver(), focused, { marker, producerVersions, clockWitnesses, subtitleProvenance, nativeCheckpoints, disputedChoices, audit: true, bindingBudget: budget });
         rejectLimits(projection.diagnostics);
         addCounter("operationBatchCalls"); addCounter("bindingExpansions", budget.used);
         stageMeta.operations = stage(opKey, prev?.stages.operations, [...state.dirtyKeys.operations, "scope-model-or-focused-proof"], members().length, 1);
@@ -597,7 +597,7 @@ export function runChunkedAudit(input, args) {
       const coverage = coverageDirty ? coverageFor(projection.operations, graph.physical, terminal ? [path] : null, currentInventory) : lastCut.facts.coverage;
       if (coverageDirty) addCounter("coverageBatchCalls");
       stageMeta.coverage = stage(coverageKey, prev?.stages.coverage, ["operation-or-graph-path"], coverageDirty ? projection.operations.length + graph.physical.nodes.length + graph.physical.edges.length + (path?.edges.length ?? 0) : 0, Number(coverageDirty));
-      const unmapped = state.operationToken !== lastDeps?.operationToken || !prev ? unmappedProducers(members(), producerVersions, { clockWitnesses, subtitleProvenance }) : prev.cache.unmapped;
+      const unmapped = state.operationToken !== lastDeps?.operationToken || !prev ? unmappedProducers(members(), producerVersions, { clockWitnesses, subtitleProvenance, nativeCheckpoints }) : prev.cache.unmapped;
       const displayEntries = deps.displayEntries();
       const maxDisplaySequence = displayEntries.at(-1)?.record.sequence ?? -1;
       const displayBound = marker.sequence >= maxDisplaySequence ? "all-admitted-displays" : marker.sequence;
@@ -659,7 +659,7 @@ export function runChunkedAudit(input, args) {
         for (const commit of store.commits.proof) for (const value of store.readRows(commit.descriptor, "proofs", commit.directory)) yield compactProof(value);
       } };
       const budget = createAuditBindingBudget();
-      const projected = projectOperations(records, action, lifecycle, model, focused, { producerVersions, clockWitnesses, subtitleProvenance,
+      const projected = projectOperations(records, action, lifecycle, model, focused, { producerVersions, clockWitnesses, subtitleProvenance, nativeCheckpoints,
         disputedChoices: subtitleChoiceConflicts(ctx.index, action, input.diagnostics), audit: true, bindingBudget: budget });
       const path = model.criticalPath({ ...action, originAt: lifecycle.originAt, terminal: lifecycle.terminal });
       const diagnostics = sortedDiagnostics([...ctx.global, ...lifecycle.diagnostics, ...model.diagnostics, ...projected.diagnostics,

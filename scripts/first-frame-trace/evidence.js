@@ -2,7 +2,7 @@ import * as actualTrace from "../../contract/actual-trace.js";
 import { reconstructDeliveryCut } from "../../contract/delivery-trace-replay.js";
 import { reconstructOpeningCut } from "../../contract/opening-trace-replay.js";
 import { actionLifecycle, publication, scoped, slot } from "./action.js";
-import { canonicalRecords, InputError, windowWitness } from "./intake.js";
+import { canonicalRecords, InputError, windowWitness, checkpointWindowPair, checkpointReceiptPair } from "./intake.js";
 import { MAX_CLOCK_COMPARISONS } from "./physical-graph.js";
 
 const { actualTraceRecordKey, OPENING_ROW_IDS } = actualTrace;
@@ -111,10 +111,11 @@ function group(entries, identity) {
 }
 
 /** Preserve candidate assertions separately from the retrospective consensus. */
-export function evidenceIndex(entries, { audit = false, clockWitnesses = false, subtitleProvenance = false } = {}) {
+export function evidenceIndex(entries, { audit = false, clockWitnesses = false, subtitleProvenance = false, nativeCheckpoints = false } = {}) {
   const slots = group(entries, ({ record }) => slot(record.incarnation, record.sequence));
   const owners = group(entries, ({ record }) => record.incarnation);
   const index = { slots, owners };
+  if (nativeCheckpoints) index.nativeCheckpoints = true;
   if (clockWitnesses === true) {
     index.clockWitnesses = true;
     index.clockWitnessIndex = group(entries.filter(({ record }) => record.event === "clock-witness"),
@@ -354,14 +355,81 @@ function visibleOwner(index, owner, through = Infinity, at = Infinity) {
   return canonical(values);
 }
 
+// Checkpoint authority is an observed native aperture, not a causal reply.
+export const checkpointContext = record => ({ ...record.scope, page: record.page });
+export const checkpointNonce = record => tuple(record.capture, record.checkpoint);
+// Accepted begins/revisions/terminals define the selected action's active
+// intervals. Evaluate a receipt at its own sequence, not at a later cut's
+// terminal: retiring an action prevents new receipts, not prior observations.
+export function checkpointActionIntervals({ begins, ends }, charge = () => {}) {
+  const intervals = new Map();
+  let previous;
+  for (const [revision, begin] of begins) {
+    charge(1);
+    if (previous) previous.through = Math.min(previous.through, begin.record.sequence);
+    previous = { from: begin.record.sequence, through: ends.get(revision)?.record.sequence ?? Infinity };
+    intervals.set(revision, previous);
+  }
+  return intervals;
+}
+
+export function checkpointRequestCurrent(record, scope, identities, intervals, charge = () => {}) {
+  const context = checkpointContext(record);
+  const interval = intervals?.get(context.revision);
+  if (!interval || record.sequence <= interval.from || record.sequence >= interval.through ||
+    !["page", "action", "revision", "consumer", "generation", "seekId"].every(field => context[field] === scope[field])) return false;
+  const declarations = identities.get(observationRequestKey(context)) ?? [];
+  charge(declarations.length * 3);
+  return hasObservationRequest(identities, context) && declarations.some(identity => identity.sequence < record.sequence &&
+    identity.consumer === context.consumer);
+}
+
+export function checkpointStarts(pair, proof = null) {
+  return new Map(["proxy", "worker"].map(role => {
+    const declaration = pair[role], marker = proof?.[role];
+    return [declaration.incarnation, { checkpoint: true, fromSequence: marker?.record.sequence,
+      throughSequence: declaration.throughSequence, capture: pair.capture, page: pair.page, producer: role,
+      partner: pair[role === "proxy" ? "worker" : "proxy"].incarnation, epoch: marker?.record.epoch,
+      startMarker: marker, startReceipt: proof?.browser }];
+  }));
+}
+
+// The range check is deliberately independent of the indexed owner plan.
+// A source-alias loss is still observed; a recorder's own or paired-owner
+// interruption, reset, stream boundary or reused checkpoint nonce is not.
+function validCheckpointPrefix(prefix, start) {
+  if (!start?.checkpoint || !prefix.length) return !start?.checkpoint;
+  const nonces = new Set();
+  for (const [i, { record }] of prefix.entries()) {
+    if (record.producer !== start.producer || record.event === "stream" ||
+      ["loss", "discontinuity"].includes(record.event) && record.owner === start.partner) return false;
+    if (record.event !== "capture-checkpoint") continue;
+    if (record.capture !== start.capture || record.page !== start.page || record.epoch !== start.epoch ||
+      nonces.has(record.checkpoint) || record.phase === "start" && i !== 0 ||
+      record.phase === "end" && i !== prefix.length - 1) return false;
+    nonces.add(record.checkpoint);
+  }
+  return actualTraceRecordKey(prefix[0].record) === actualTraceRecordKey(start.startMarker.record);
+}
+
+function checkpointMarker(index, owner, sequence, audit) {
+  const values = index.slots.get(slot(owner, sequence)) ?? [];
+  audit?.charge(values.length);
+  if (!values.length) return null;
+  const at = Math.min(...values.map(({ record }) => publication(record)));
+  return canonical(values.filter(({ record }) => publication(record) <= at))[0] ?? null;
+}
+
 // An independently verified start, not a reconstruction from the scenario's
 // observed first/last rows, is required when the real stream begin is absent.
 function provedPrefix(index, boundary, starts) {
   const owner = boundary.incarnation;
   const available = visibleOwner(index, owner, boundary.sequence, publication(boundary));
   const first = available[0]?.record;
-  const from = first?.event === "stream" && first.phase === "begin" ? 1 : starts.get(owner)?.fromSequence;
-  if (from === undefined || from > boundary.sequence || boundary.sequence - from >= available.length) return [];
+  const start = starts.get(owner);
+  const from = start?.checkpoint ? start.fromSequence : first?.event === "stream" && first.phase === "begin" ? 1 : start?.fromSequence;
+  if (from === undefined || from > boundary.sequence || boundary.sequence - from >= available.length ||
+      start?.checkpoint && boundary.sequence > start.throughSequence) return [];
   const prefix = [];
   let previous = -1;
   for (const entry of available) {
@@ -374,7 +442,7 @@ function provedPrefix(index, boundary, starts) {
     prefix.push(entry);
   }
   const last = prefix.at(-1)?.record;
-  return last && actualTraceRecordKey(last) === actualTraceRecordKey(boundary) ? prefix : [];
+  return last && actualTraceRecordKey(last) === actualTraceRecordKey(boundary) && validCheckpointPrefix(prefix, start) ? prefix : [];
 }
 
 function exactResponse(record, index, starts, audit = null) {
@@ -406,7 +474,9 @@ function exactResponse(record, index, starts, audit = null) {
 // Build the visible contiguous owner prefix once per batch cut. A changed
 // assertion can retract the current proof even if the original clock is
 // still present; a captured earlier boundary never supplies publication.
-export function clockPrefixEntries(entries, owner, start = undefined) {
+// Native checkpoint receipts additionally require the original open browser
+// stream; legacy clock proof keeps its existing prefix semantics.
+export function clockPrefixEntries(entries, owner, start = undefined, stopAtStreamBoundary = false) {
   const first = entries.find(({ record }) => record.incarnation === owner)?.record;
   const from = first?.event === "stream" && first.phase === "begin" && first.sequence === 1 ? 1 : start;
   const trusted = new Map();
@@ -415,7 +485,8 @@ export function clockPrefixEntries(entries, owner, start = undefined) {
   for (const entry of entries) {
     const row = entry.record;
     if (row.incarnation !== owner || row.sequence < from) continue;
-    if (row.sequence !== sequence || publication(row) < previous || ["loss", "discontinuity"].includes(row.event) && (!row.owner || row.owner === owner)) break;
+    if (row.sequence !== sequence || publication(row) < previous || ["loss", "discontinuity"].includes(row.event) && (!row.owner || row.owner === owner) ||
+      stopAtStreamBoundary && row.event === "stream" && (row.sequence !== 1 || row.phase !== "begin")) break;
     trusted.set(sequence++, entry);
     previous = publication(row);
   }
@@ -591,7 +662,7 @@ function signalReceipts(browser, index, scope, audit = null) {
 }
 
 
-function visibleWindowStarts(captures, index, browser) {
+function visibleWindowStarts(captures, index, browser, audit = null) {
   const starts = new Map();
   const observers = new Map(browser.map(entry => [tuple(entry.source.role, entry.source.line), entry]));
   for (const [role, capture] of Object.entries(captures)) {
@@ -600,6 +671,17 @@ function visibleWindowStarts(captures, index, browser) {
       const first = canonical(index.slots.get(slot(declaration.incarnation, declaration.fromSequence)) ?? [])[0];
       if (!first || !windowWitness(declaration.start, role, declaration.incarnation, declaration.fromSequence, first, observers)) continue;
       starts.set(declaration.incarnation, { fromSequence: declaration.fromSequence });
+    }
+  }
+  if (index.nativeCheckpoints) {
+    const pair = checkpointWindowPair(captures);
+    if (pair) {
+      const entry = observers.get(tuple("browser", pair.proxy.start.line));
+      const trusted = clockPrefixEntries(browser, pair.page, undefined, true);
+      const proof = captures.browser.mode === "stream" && entry && trusted.get(entry.record.sequence) === entry &&
+        browser.filter(({ record }) => record.event === "capture-checkpoint" && checkpointNonce(record) === checkpointNonce(entry.record)).length === 1 ?
+        checkpointReceiptPair(entry, pair, "start", (owner, seq) => checkpointMarker(index, owner, seq, audit)) : null;
+      for (const [owner, start] of checkpointStarts(pair, proof)) starts.set(owner, start);
     }
   }
   return starts;
@@ -618,19 +700,19 @@ export function admittedEvidence(index, selected, marker, captures, options = {}
     record.producer === "browser" && record.sequence <= marker.sequence && publication(record) <= marker.at);
   const browser = canonical(visible, diagnostics);
   const observed = actionLifecycle(browser, selected, { prospective: true });
-  const scope = { ...observed.scope, ...marker.entry?.record.scope,
+  const scope = { ...observed.scope, ...(marker.entry?.record.event === "capture-checkpoint" ? {} : marker.entry?.record.scope),
     ...(marker.entry?.record.attempt === undefined ? {} : { attempt: marker.entry.record.attempt }) };
 
   const admitted = new Map();
   const observationWatermarks = new Map();
-  const starts = visibleWindowStarts(captures, index, browser);
-  const addPrefix = (boundary, preproved = null) => {
+  const starts = visibleWindowStarts(captures, index, browser, audit);
+  const addPrefix = (boundary, preproved = null, observational = false) => {
     if (!boundary || boundary.incarnation === selected.page) return [];
 
     const prefix = preproved ?? (audit ? audit.prefix(boundary, starts) : provedPrefix(index, boundary, starts));
     const old = admitted.get(boundary.incarnation) ?? [];
     if (prefix.length > old.length) admitted.set(boundary.incarnation, prefix);
-    if (prefix.length && boundary.request !== undefined) {
+    if (prefix.length && !observational && boundary.request !== undefined) {
       const key = tuple(boundary.incarnation, observationRequestKey(boundary));
       const previous = observationWatermarks.get(key);
       if (!previous || previous.sequence < boundary.sequence) observationWatermarks.set(key, boundary);
@@ -648,6 +730,37 @@ export function admittedEvidence(index, selected, marker, captures, options = {}
   for (const response of signalReceipts(browser, index, scope, audit)) addPrefix(response);
   for (const response of readinessBoundaries(browser, index, scope, audit)) addPrefix(response);
   const identities = observationRequests(browser);
+  if (index.nativeCheckpoints) {
+    const pair = checkpointWindowPair(captures);
+    const start = pair && starts.get(pair.proxy.incarnation);
+    if (start?.startReceipt) {
+      const trusted = clockPrefixEntries(browser, pair.page, undefined, true);
+      const receipts = browser.filter(({ record }) => record.event === "capture-checkpoint" && record.capture === pair.capture);
+      const intervals = checkpointActionIntervals(observed, count => audit?.charge(count));
+      const nonces = group(receipts, ({ record }) => checkpointNonce(record));
+      const barriers = browser.filter(({ record }) => ["loss", "discontinuity"].includes(record.event) &&
+        [pair.proxy.incarnation, pair.worker.incarnation].includes(record.owner));
+      let previous = start.startReceipt.record;
+      for (const entry of receipts) {
+        const r = entry.record;
+        if (r.sequence <= start.startReceipt.record.sequence) continue;
+        const increasing = r.proxy.sequence > previous.proxy.sequence && r.worker.sequence > previous.worker.sequence;
+        previous = r;
+        if (r.phase !== "sample" || !increasing || trusted.get(r.sequence) !== entry || nonces.get(checkpointNonce(r)).length !== 1 ||
+          !checkpointRequestCurrent(r, scope, identities, intervals, count => audit?.charge(count))) continue;
+        audit?.charge(barriers.length);
+        if (barriers.some(({ record }) => record.sequence >= start.startReceipt.record.sequence && record.sequence <= r.sequence)) continue;
+        const proof = checkpointReceiptPair(entry, pair, "sample", (owner, seq) => checkpointMarker(index, owner, seq, audit));
+        if (!proof) continue;
+        const proxy = audit ? audit.prefix(proof.proxy.record, starts) : provedPrefix(index, proof.proxy.record, starts);
+        const worker = audit ? audit.prefix(proof.worker.record, starts) : provedPrefix(index, proof.worker.record, starts);
+        if (proxy.length && worker.length) {
+          addPrefix(proof.proxy.record, proxy, true);
+          addPrefix(proof.worker.record, worker, true);
+        }
+      }
+    }
+  }
   const remote = [...admitted.values()].flat().filter(({ record }) => {
     if (!proxyObservation(record)) return true;
     // A prefix admitted by a different concurrent request is not a receipt

@@ -336,6 +336,8 @@ function validateTyped(record, source, adapter) {
   { source: safeSource, field: "event" });
   ensure(nativeCheckpointAdapters.has(adapter) || record.event !== "capture-checkpoint", { source: safeSource, field: "event" });
   ensure(forecastAdapters.has(adapter) || !FORECAST_PREDICTION_EVENTS.includes(record.event), { source: safeSource, field: "event" });
+  // The additive playlist-retention dictionary is not enabled for any published capture adapter.
+  ensure(!(record.event === "delivery-edge" && record.row === "B6.a.p" && record.kind === "playlist-retained"), { source: safeSource, field: "event" });
   ensure(OWNERS[source.role].has(producer), { source, field: "producer" });
   const bytes = Buffer.byteLength(JSON.stringify(record));
   if (bytes > MAX_ACTUAL_TRACE_BYTES) throw new InputError("limit-exceeded", { source: safeSource });

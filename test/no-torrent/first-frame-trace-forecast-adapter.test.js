@@ -280,3 +280,38 @@ test("0.22 exact fragment selected audit and chunk/resume retain actual aperture
   const exact = resumed.find(cut => cut.sequence === selected.sequence && cut.kind === selected.kind);
   assert.deepEqual(exact, selected);
 });
+
+const PLAYLIST_FENCE = { timeout: 10000 };
+test("historical 0.21 and 0.22 reject the additive playlist-retained kind at its exact native source locator", PLAYLIST_FENCE, async t => {
+  const failures = [];
+  for (const contract of ["0.21.0", "0.22.0"]) {
+    const tape = forecastTape({ forecasts: contract === "0.22.0", native: true, contract });
+    const control = prepare(t, tape);
+    // Existing accepted native aperture, clock/subtitle/readiness and, on
+    // 0.22 only, forecast material must remain legal at the old exact versions.
+    await control.standard();
+    await control.audit();
+    const scope = tape.browser.find(row => row.event === "delivery-cut").scope;
+    const { sequence, at, incarnation, producer, version } = tape.marker;
+    const fields = { sequence, at, incarnation, producer, version, event: "delivery-edge", scope,
+      row: "B6.a.p", kind: "playlist-retained", op: "native-playlist-observation", player: "native-player", selection: "native-audio-selection", stream: "alt-audio" };
+    for (const record of [
+      { ...fields, phase: "end", item: "native-playlist-item", outcome: "success", reason: "retained-page",
+        predecessor: { owner: incarnation, op: "prior-native-parser", phase: "end", sequence: tape.choice.sequence } },
+      { ...fields, phase: "observe", reason: "missing-predecessor" }
+    ]) {
+      valid(record); // Bundled shared superset accepts grammar; historical manifest must not.
+      const browser = tape.browser.map(row => row === tape.marker ? record : row);
+      const line = browser.indexOf(record) + 1;
+      const fixture = prepare(t, { ...tape, browser });
+      for (const [mode, run] of [["standard", fixture.standard], ["fragment-audit", fixture.audit]]) {
+        try {
+          await assertRejectedAt(run(), record, "browser", line, "event");
+        } catch (error) {
+          failures.push(`${contract} ${mode} ${record.phase}: ${error.message}`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(failures, [], "historical captures must never reinterpret the additive playlist-retained event");
+});

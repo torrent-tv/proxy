@@ -1,6 +1,6 @@
 /** Offline cut projection. Each producer is read in its own publication order. */
-import { actualTraceRecordKey, isOpeningId, validateActualTrace } from "./actual-trace.js";
-import { DELIVERY_COORDINATES, DELIVERY_ROW_IDS, DELIVERY_SCOPE_FIELDS, sameDeliveryScope } from "./delivery-trace.js";
+import { actualTraceRecordKey, isOpeningId, matchesCaptureCheckpointReceipt, validateActualTrace } from "./actual-trace.js";
+import { DELIVERY_COORDINATES, DELIVERY_ROW_IDS, DELIVERY_SCOPE_FIELDS, hasDeliveryScope, sameDeliveryScope } from "./delivery-trace.js";
 
 const tuple = (...values) => JSON.stringify(values);
 const compare = (a, b) => a === b ? 0 : a == null ? 1 : b == null ? -1 :
@@ -15,18 +15,21 @@ const by = (...fields) => (a, b) => {
 const ordinal = value => Number.isSafeInteger(value) && value >= 0;
 const same = (a, b, fields) => fields.every(field => a[field] === b[field]);
 const choose = (record, fields) => Object.fromEntries(fields.filter(field => record?.[field] !== undefined).map(field => [field, record[field]]));
-const group = (values, key) => {
+const group = (values, key, charge) => {
   const result = new Map();
   for (const value of values) {
+    charge?.(1);
     const name = key(value);
     if (result.has(name)) result.get(name).push(value);
     else result.set(name, [value]);
   }
   return result;
 };
-const unique = (values, key) => [...new Map(values.map(value => [key(value), value])).values()];
+const unique = (values, key, charge) => [...new Map(values.map(visit(charge, value => [key(value), value]))).values()];
 const ref = row => ({ owner: row.incarnation, sequence: row.sequence });
-const refs = rows => unique(rows.map(ref), value => tuple(value.owner, value.sequence)).sort(by("owner", "sequence"));
+const visit = (charge, fn) => charge ? (...args) => { charge(1); return fn(...args); } : fn;
+const sameRecord = (left, right) => Boolean(left && right && actualTraceRecordKey(left) === actualTraceRecordKey(right));
+const refs = (rows, charge) => unique(rows.map(visit(charge, ref)), value => tuple(value.owner, value.sequence), charge).sort(visit(charge, by("owner", "sequence")));
 const scopeKey = scope => tuple(...DELIVERY_SCOPE_FIELDS.map(field => scope?.[field]));
 const scopeOrder = (a, b) => by(...DELIVERY_SCOPE_FIELDS)(a.scope, b.scope);
 const edge = row => row.event === "delivery-edge";
@@ -41,6 +44,7 @@ const statusOf = record => {
   if (outcome === "superseded" || outcome === "cancelled") return outcome;
   if (["not-required", "not-applicable"].includes(reason)) return "inapplicable";
   if (reason === "not-reached") return "not-reached";
+  if (kind === "playlist-retained") return "unknown";
   if (["page-retained", "init-retained", "list-retained", "clock-retained"].includes(kind) &&
       ["ready", "end", "observe", "ack"].includes(phase)) return "held";
   if (["success", "no-change"].includes(outcome) || kind === "clock-consumed" && phase === "release") return "completed";
@@ -50,20 +54,22 @@ const statusOf = record => {
   return "unknown";
 };
 const failedOutcome = outcome => ["failed", "timeout", "refused", "cancelled", "superseded"].includes(outcome);
-const meaningfulTail = operations => operations.findLast(row => failedOutcome(row.outcome)) ??
-  operations.findLast(row => ["end", "ack", "discard"].includes(row.phase) && row.outcome !== undefined) ?? operations.at(-1);
+const meaningfulTail = (operations, charge) => operations.findLast(visit(charge, row => failedOutcome(row.outcome))) ??
+  operations.findLast(visit(charge, row => ["end", "ack", "discard"].includes(row.phase) && row.outcome !== undefined)) ?? operations.at(-1);
 const recordKeyOrder = value => {
   if (Array.isArray(value)) return value.map(recordKeyOrder);
   if (value !== null && typeof value === "object") return Object.fromEntries(Object.keys(value).sort().map(key => [key, recordKeyOrder(value[key])]));
   return value;
 };
 
-function partition(records) {
+function partition(records, charge, accept) {
   const owners = new Map();
   const conflicts = new Map();
   for (const raw of records) {
+    charge?.(1);
     if (validateActualTrace(raw)) continue;
     const record = recordKeyOrder(raw);
+    if (accept && !accept(record)) continue;
     const { incarnation, sequence } = record;
     if (!owners.has(incarnation)) owners.set(incarnation, new Map());
     const stream = owners.get(incarnation);
@@ -75,16 +81,17 @@ function partition(records) {
       stream.set(sequence, record);
     }
   }
-  return { streams: new Map([...owners].map(([owner, stream]) => [owner, [...stream.values()].sort(by("sequence"))])), conflicts };
+  return { streams: new Map([...owners].map(([owner, stream]) => [owner, [...stream.values()].sort(visit(charge, by("sequence")))])), conflicts };
 }
 
-function admitStream(stream, through, conflicts, note, owner) {
+function admitStream(stream, through, conflicts, note, owner, charge) {
   let sequence = 1;
   let previousTime = null;
   let producer = null;
   let ended = false;
   const result = [];
   for (const row of stream) {
+    charge?.(1);
     if (row.sequence > through) break;
     if (row.sequence !== sequence) note("missing-sequence", { owner }, [row]);
     sequence = row.sequence + 1;
@@ -128,57 +135,58 @@ const finalReceipt = row => edgeOf(row, "done-marker", "receive");
 
 // A sample is the owner's cumulative application count at one measured
 // boundary. A payload count, a lane total or a later frame isn't that sample.
-function boundarySamples(stream, row, layer, boundary, before = false) {
-  const previous = before ? stream.findLast(event => event.sequence < row.sequence && onEndpoint(event, row) && boundary(event)) : row;
-  const next = before ? row : stream.find(event => event.sequence > row.sequence && onEndpoint(event, row) && boundary(event));
-  return stream.filter(event => event.event === "delivery-counter" && event.layer === layer &&
+function boundarySamples(stream, row, layer, boundary, before = false, charge) {
+  const previous = before ? stream.findLast(visit(charge, event => event.sequence < row.sequence && onEndpoint(event, row) && boundary(event))) : row;
+  const next = before ? row : stream.find(visit(charge, event => event.sequence > row.sequence && onEndpoint(event, row) && boundary(event)));
+  return stream.filter(visit(charge, event => event.event === "delivery-counter" && event.layer === layer &&
     event.sequence > (previous?.sequence ?? 0) && (!next || event.sequence < next.sequence) &&
-    event.mark !== "first" && event.reason !== "unobserved" && onEndpoint(event, row));
+    event.mark !== "first" && event.reason !== "unobserved" && onEndpoint(event, row)));
 }
 
-function ordinaryProof(receipt, browser, stream, proxyEdges, intake, conflicts) {
-  const use = browser.filter(row => onEndpoint(row, receipt) && row.sequence <= receipt.sequence);
-  const frames = use.filter(bodyReceipt);
-  const headers = use.filter(headerReceipt);
+function ordinaryProof(receipt, browser, stream, proxyEdges, intake, conflicts, charge) {
+  const use = browser.filter(visit(charge, row => onEndpoint(row, receipt) && row.sequence <= receipt.sequence));
+  const frames = use.filter(visit(charge, bodyReceipt));
+  const headers = use.filter(visit(charge, headerReceipt));
   if (headers.length !== 1 || headers[0].sequence >= frames[0]?.sequence) return null;
   const header = headers[0];
-  const initial = unique([true, false].flatMap(before => boundarySamples(browser, header,
-    "application-received", nativeReceipt, before)), row => row.sequence).filter(sample => sample.bytes === header.sizeBytes);
+  const initial = unique([true, false].flatMap(visit(charge, before => boundarySamples(browser, header,
+    "application-received", nativeReceipt, before, charge))), row => row.sequence, charge).filter(visit(charge, sample => sample.bytes === header.sizeBytes));
   if (initial.length !== 1) return null;
 
-  const transmissions = proxyEdges.filter(row => row.incarnation === intake.incarnation && row.op === intake.op &&
-    row.sequence > intake.sequence && checkedBody(row));
-  const ambiguity = proxyEdges.filter(row => row.incarnation === intake.incarnation && row.op === intake.op &&
-    row.sequence > intake.sequence && edgeOf(row, "native-ambiguous"));
+  const transmissions = proxyEdges.filter(visit(charge, row => row.incarnation === intake.incarnation && row.op === intake.op &&
+    row.sequence > intake.sequence && checkedBody(row)));
+  const ambiguity = proxyEdges.filter(visit(charge, row => row.incarnation === intake.incarnation && row.op === intake.op &&
+    row.sequence > intake.sequence && edgeOf(row, "native-ambiguous")));
   const remoteBoundary = row => checkedBody(row) || finalDispatch(row);
-  const proxyCounts = (row, layer) => unique([true, false].flatMap(before =>
-    boundarySamples(stream, row, layer, remoteBoundary, before)), sample => sample.sequence).filter(sample =>
-      !conflicts?.has(sample.sequence) && stream.every(prior => prior.sequence <= intake.sequence ||
+  const proxyCounts = (row, layer) => unique([true, false].flatMap(visit(charge, before =>
+    boundarySamples(stream, row, layer, remoteBoundary, before, charge))), sample => sample.sequence, charge).filter(visit(charge, sample =>
+      !conflicts?.has(sample.sequence) && stream.every(visit(charge, prior => prior.sequence <= intake.sequence ||
         prior.sequence >= sample.sequence || prior.event !== "delivery-counter" || prior.layer !== layer ||
-        !onEndpoint(prior, sample) || !conflicts?.has(prior.sequence) && prior.counter === sample.counter && prior.bytes <= sample.bytes));
+        !onEndpoint(prior, sample) || !conflicts?.has(prior.sequence) && prior.counter === sample.counter && prior.bytes <= sample.bytes))));
   // The unique encoded header count identifies which side this browser
   // writes samples on. A neighbor's count must not prove this receipt.
   const before = initial[0].sequence < header.sequence;
   let previous = initial[0];
   let last;
   for (const seen of frames) {
-    const samples = boundarySamples(browser, seen, "application-received", nativeReceipt, before)
-      .filter(row => row.counter === previous.counter && row.sequence > previous.sequence && row.bytes - previous.bytes >= seen.sizeBytes);
-    const peers = transmissions.filter(row => row.phase === "dispatch" && row.sizeBytes === seen.sizeBytes &&
-      (!last || onEndpoint(last, row) && row.sequence > last.sequence));
-    const proved = samples.flatMap(received => {
+    charge?.(1);
+    const samples = boundarySamples(browser, seen, "application-received", nativeReceipt, before, charge)
+      .filter(visit(charge, row => row.counter === previous.counter && row.sequence > previous.sequence && row.bytes - previous.bytes >= seen.sizeBytes));
+    const peers = transmissions.filter(visit(charge, row => row.phase === "dispatch" && row.sizeBytes === seen.sizeBytes &&
+      (!last || onEndpoint(last, row) && row.sequence > last.sequence)));
+    const proved = samples.flatMap(visit(charge, received => {
       const bytes = received.bytes - header.sizeBytes;
-      return peers.flatMap(sent => {
-        const attempted = proxyCounts(sent, "application-attempted").filter(sample => sample.bytes === bytes);
+      return peers.flatMap(visit(charge, sent => {
+        const attempted = proxyCounts(sent, "application-attempted").filter(visit(charge, sample => sample.bytes === bytes));
         if (attempted.length !== 1) return [];
-        const next = transmissions.find(row => onEndpoint(row, sent) && row.sequence > sent.sequence && row.phase === "dispatch");
-        const returns = transmissions.filter(row => row.phase === "observe" && onEndpoint(row, sent) && row.sizeBytes === sent.sizeBytes &&
-          row.sequence > sent.sequence && (!next || row.sequence < next.sequence)).filter(row =>
-            proxyCounts(row, "application-admitted").filter(sample => sample.bytes === bytes).length === 1);
-        if (returns.length !== 1 || ambiguity.some(row => onEndpoint(row, sent) && row.sequence < returns[0].sequence)) return [];
+        const next = transmissions.find(visit(charge, row => onEndpoint(row, sent) && row.sequence > sent.sequence && row.phase === "dispatch"));
+        const returns = transmissions.filter(visit(charge, row => row.phase === "observe" && onEndpoint(row, sent) && row.sizeBytes === sent.sizeBytes &&
+          row.sequence > sent.sequence && (!next || row.sequence < next.sequence))).filter(visit(charge, row =>
+            proxyCounts(row, "application-admitted").filter(visit(charge, sample => sample.bytes === bytes)).length === 1));
+        if (returns.length !== 1 || ambiguity.some(visit(charge, row => onEndpoint(row, sent) && row.sequence < returns[0].sequence))) return [];
         return [{ received, sent }];
-      });
-    });
+      }));
+    }));
     if (proved.length !== 1) return null;
     previous = proved[0].received;
     last = proved[0].sent;
@@ -186,44 +194,46 @@ function ordinaryProof(receipt, browser, stream, proxyEdges, intake, conflicts) 
   return last;
 }
 
-const contradictedFinal = (marker, remote) => {
-  const next = remote.find(row => row.sequence > marker.sequence && onEndpoint(row, marker) && finalDispatch(row));
-  return remote.some(row => onEndpoint(row, marker) && edgeOf(row, "done-marker", "discard") && row.sequence > marker.sequence &&
-    (!next || row.sequence < next.sequence));
+const contradictedFinal = (marker, remote, charge) => {
+  const next = remote.find(visit(charge, row => row.sequence > marker.sequence && onEndpoint(row, marker) && finalDispatch(row)));
+  return remote.some(visit(charge, row => onEndpoint(row, marker) && edgeOf(row, "done-marker", "discard") && row.sequence > marker.sequence &&
+    (!next || row.sequence < next.sequence)));
 };
-function establishPeers(browser, streams, cut, note, index) {
-  const dispatch = group(browser.filter(row => activeBrowserEdge(row, cut) && native(row) && row.direction === "up" &&
-    edgeOf(row, "request-dispatch", "dispatch")), nativeKey);
-  const remote = [...streams.values()].flat().filter(row => row.producer === "proxy" && activeBrowserEdge(row, cut) && native(row) && !index.conflicts.get(row.incarnation)?.has(row.sequence));
-  const intakes = group(remote.filter(row => edgeOf(row, "request-intake", "receive") && row.direction === "up"), nativeKey);
-  const sends = group(remote.filter(row => row.direction === "down" && (finalDispatch(row) || checkedBody(row) ||
-    edgeOf(row, "native-ambiguous"))), nativeKey);
+function establishPeers(browser, streams, cut, note, index, charge, lineage = false) {
+  const dispatch = group(browser.filter(visit(charge, row => activeBrowserEdge(row, cut) && native(row) && row.direction === "up" &&
+    edgeOf(row, "request-dispatch", "dispatch"))), nativeKey, charge);
+  const remote = [...streams.values()].flatMap(visit(charge, rows => { charge?.(rows.length); return rows; })).filter(visit(charge, row => row.producer === "proxy" && activeBrowserEdge(row, cut) && native(row) && !index.conflicts.get(row.incarnation)?.has(row.sequence)));
+  const intakes = group(remote.filter(visit(charge, row => edgeOf(row, "request-intake", "receive") && row.direction === "up")), nativeKey, charge);
+  const sends = group(remote.filter(visit(charge, row => row.direction === "down" && (finalDispatch(row) || checkedBody(row) ||
+    edgeOf(row, "native-ambiguous")))), nativeKey, charge);
   const pairs = [];
   const prefixes = new Map();
-  const provedReceipts = new Map();
+  const provedReceipts = new Map(), receiptEvidence = lineage ? new Map() : null;
   const anchor = (target, witnesses) => {
     const prior = prefixes.get(target.incarnation);
     if (!prior || prior.through < target.sequence) prefixes.set(target.incarnation, { through: target.sequence, witnesses });
   };
-  const received = group(browser.filter(row => activeBrowserEdge(row, cut) && nativeReceipt(row)), nativeKey);
+  const received = group(browser.filter(visit(charge, row => activeBrowserEdge(row, cut) && nativeReceipt(row))), nativeKey, charge);
   for (const [key, browsers] of dispatch) {
+    charge?.(1);
     const peers = intakes.get(key) ?? [];
     const responses = received.get(key) ?? [];
     const markers = sends.get(key) ?? [];
     for (const receipt of responses) {
-      const actualDispatches = browsers.filter(row => row.sequence < receipt.sequence);
+      charge?.(1);
+      const actualDispatches = browsers.filter(visit(charge, row => row.sequence < receipt.sequence));
       if (!finalReceipt(receipt) && !bodyReceipt(receipt)) continue;
-      const supported = marker => peers.filter(intake =>
-        intake.incarnation === marker.incarnation && intake.sequence < marker.sequence);
-      const finalMarkers = markers.filter(row => finalDispatch(row) && !contradictedFinal(row, remote));
-      const exact = finalReceipt(receipt) ? finalMarkers.filter(target => !receipt.predecessor || witnessRef(receipt, target))
-        .flatMap(target => supported(target).map(intake => ({ intake, target }))) :
-        peers.flatMap(intake => {
-          const target = ordinaryProof(receipt, browser, streams.get(intake.incarnation), markers, intake, index.conflicts.get(intake.incarnation));
+      const supported = marker => peers.filter(visit(charge, intake =>
+        intake.incarnation === marker.incarnation && intake.sequence < marker.sequence));
+      const finalMarkers = markers.filter(visit(charge, row => finalDispatch(row) && !contradictedFinal(row, remote, charge)));
+      const exact = finalReceipt(receipt) ? finalMarkers.filter(visit(charge, target => !receipt.predecessor || witnessRef(receipt, target)))
+        .flatMap(visit(charge, target => supported(target).map(visit(charge, intake => ({ intake, target }))))) :
+        peers.flatMap(visit(charge, intake => {
+          const target = ordinaryProof(receipt, browser, streams.get(intake.incarnation), markers, intake, index.conflicts.get(intake.incarnation), charge);
           return target && (!receipt.predecessor || witnessRef(receipt, target)) ? [{ intake, target }] : [];
-        });
+        }));
       if (actualDispatches.length > 1 || exact.length > 1 || exact.length === 1 &&
-          finalReceipt(receipt) && finalMarkers.some(target => target.incarnation !== exact[0].target.incarnation && supported(target).length)) {
+          finalReceipt(receipt) && finalMarkers.some(visit(charge, target => target.incarnation !== exact[0].target.incarnation && supported(target).length))) {
         note("ambiguous-peer", receipt, [receipt, ...actualDispatches]);
         continue;
       }
@@ -234,59 +244,72 @@ function establishPeers(browser, streams, cut, note, index) {
       const { intake, target } = exact[0];
       anchor(target, [receipt, target]);
       provedReceipts.set(receipt, target);
+      receiptEvidence?.set(receipt, [actualDispatches[0], intake, receipt, target]);
       pairs.push({ browser: actualDispatches[0], proxy: intake, direction: "up" });
       pairs.push({ browser: receipt, proxy: target, direction: "down" });
     }
     // Only the admitted browser prefix can identify an unproved peer.
-    for (const receipt of responses) if (receipt.predecessor && !prefixes.has(receipt.predecessor.owner)) {
-      prefixes.set(receipt.predecessor.owner, { through: null, witnesses: [] });
+    for (const receipt of responses) {
+      charge?.(1);
+      if (receipt.predecessor && !prefixes.has(receipt.predecessor.owner)) prefixes.set(receipt.predecessor.owner, { through: null, witnesses: [] });
     }
   }
   // A direct response can carry a narrower, independently witnessed HTTP
   // predecessor. This never supplies a native lane or app counter.
-  for (const receipt of browser.filter(row => activeBrowserEdge(row, cut) && edgeOf(row, "response-receive", "receive") &&
-      row.wire === undefined && row.request !== undefined && row.predecessor)) {
-    const candidates = (streams.get(receipt.predecessor.owner) ?? []).filter(target => target.producer === "proxy" &&
+  for (const receipt of browser.filter(visit(charge, row => activeBrowserEdge(row, cut) && edgeOf(row, "response-receive", "receive") &&
+      row.wire === undefined && row.request !== undefined && row.predecessor))) {
+    const candidates = (streams.get(receipt.predecessor.owner) ?? []).filter(visit(charge, target => target.producer === "proxy" &&
       target.row === "HTTP" && target.wire === undefined && target.request === receipt.request &&
       ["headers", "local-eof"].includes(target.kind) && sameDeliveryScope(target.scope, receipt.scope) &&
-      witnessRef(receipt, target) && !index.conflicts.get(target.incarnation)?.has(target.sequence));
+      witnessRef(receipt, target) && !index.conflicts.get(target.incarnation)?.has(target.sequence)));
     if (candidates.length === 1) {
       const [eof] = candidates;
-      const local = (streams.get(eof.incarnation) ?? []).filter(row => row.producer === "proxy" && row.row === "HTTP" &&
+      const local = (streams.get(eof.incarnation) ?? []).filter(visit(charge, row => row.producer === "proxy" && row.row === "HTTP" &&
         row.kind === "direct-http" && row.wire === undefined && row.request === eof.request && sameDeliveryScope(row.scope, eof.scope) &&
-        row.phase === "begin" && row.sequence < eof.sequence);
+        row.phase === "begin" && row.sequence < eof.sequence));
       if (local.length === 1 && eof.kind === "local-eof" && eof.outcome === "success" && receipt.status === eof.status &&
           receipt.sizeBytes === eof.sizeBytes && receipt.status >= 200 && receipt.status < 300 && ordinal(receipt.sizeBytes)) {
         anchor(eof, [receipt, eof]);
         provedReceipts.set(receipt, eof);
+        receiptEvidence?.set(receipt, [receipt, local[0], eof]);
       } else {
         note("missing-peer", receipt, [receipt]);
       }
     } else note("missing-peer", receipt, [receipt]);
   }
   // A receipt can expose a missing peer even where our dispatch evidence was lost.
-  for (const [key, list] of received) if (!dispatch.has(key) && list.some(row => row.predecessor)) note("missing-peer", list[0], list);
-  const candidates = group(pairs, pair => tuple(endpointKey(pair.browser), endpointKey(pair.proxy)));
-  const fromBrowser = group(pairs, pair => endpointKey(pair.browser));
-  const fromProxy = group(pairs, pair => endpointKey(pair.proxy));
+  for (const [key, list] of received) {
+    charge?.(1);
+    if (!dispatch.has(key) && list.some(visit(charge, row => row.predecessor))) note("missing-peer", list[0], list);
+  }
+  const candidates = group(pairs, pair => tuple(endpointKey(pair.browser), endpointKey(pair.proxy)), charge);
+  const fromBrowser = group(pairs, pair => endpointKey(pair.browser), charge);
+  const fromProxy = group(pairs, pair => endpointKey(pair.proxy), charge);
   const lanePairs = [];
   const unsafe = new Set();
   for (const entries of candidates.values()) {
+    charge?.(1);
     const { browser: b, proxy: p } = entries[0];
-    if (new Set(fromBrowser.get(endpointKey(b)).map(pair => endpointKey(pair.proxy))).size !== 1 ||
-        new Set(fromProxy.get(endpointKey(p)).map(pair => endpointKey(pair.browser))).size !== 1) {
-      note("ambiguous-peer", b, entries.map(pair => pair.browser));
+    if (new Set(fromBrowser.get(endpointKey(b)).map(visit(charge, pair => endpointKey(pair.proxy)))).size !== 1 ||
+        new Set(fromProxy.get(endpointKey(p)).map(visit(charge, pair => endpointKey(pair.browser)))).size !== 1) {
+      note("ambiguous-peer", b, entries.map(visit(charge, pair => pair.browser)));
       unsafe.add(p.incarnation);
       continue;
     }
     lanePairs.push({ browser: endpoint(b), proxy: endpoint(p),
-      directions: ["up", "down"].filter(direction => entries.some(entry => entry.direction === direction)),
-      evidence: refs(entries.flatMap(entry => [entry.browser, entry.proxy])) });
+      directions: ["up", "down"].filter(visit(charge, direction => entries.some(visit(charge, entry => entry.direction === direction)))),
+      evidence: refs(entries.flatMap(visit(charge, entry => [entry.browser, entry.proxy])), charge) });
   }
-  for (const owner of unsafe) prefixes.set(owner, { through: null, witnesses: [] });
-  for (const [receipt, target] of provedReceipts) if (unsafe.has(target.incarnation)) provedReceipts.delete(receipt);
-  return { prefixes, provedReceipts, lanePairs: lanePairs.filter(pair => !unsafe.has(pair.proxy.owner))
-    .sort((a, b) => by("owner", "association", "lane")(a.browser, b.browser) || by("owner", "association", "lane")(a.proxy, b.proxy)) };
+  for (const owner of unsafe) {
+    charge?.(1);
+    prefixes.set(owner, { through: null, witnesses: [] });
+  }
+  for (const [receipt, target] of provedReceipts) {
+    charge?.(1);
+    if (unsafe.has(target.incarnation)) provedReceipts.delete(receipt);
+  }
+  return { prefixes, provedReceipts, receiptEvidence, lanePairs: lanePairs.filter(visit(charge, pair => !unsafe.has(pair.proxy.owner)))
+    .sort(visit(charge, (a, b) => by("owner", "association", "lane")(a.browser, b.browser) || by("owner", "association", "lane")(a.proxy, b.proxy))) };
 }
 
 const clockIdentity = ["player", "selection", "track", "item", "stream", "sn", "part", "cc", "chunk"];
@@ -380,7 +403,8 @@ function witnessedBufferLifetime(row, target, history, precedents, admitted, pic
 }
 
 function preceding(row, admitted, precedents, bufferHistory, note, picture) {
-  if (!row.predecessor) return null;
+  // This cross-revision value lineage has its own native transfer proof.
+  if (!row.predecessor || row.kind === "playlist-retained") return null;
   const target = priorRecord(row, admitted);
   const adoption = row.row === "B4.alloc" && row.reason === "seek-changed" && target?.row === "B4.alloc" &&
     row.incarnation === target.incarnation && same(row, target, ["request", "wire"]) &&
@@ -399,7 +423,7 @@ function preceding(row, admitted, precedents, bufferHistory, note, picture) {
     (edgeOf(target, "replica-wire", "receive") ||
       row.kind === "demand-snapshot" && edgeOf(target, "report-adopted", "end") &&
       target.outcome === "success" && precedents.has(target));
-  let match = edge(target ?? {}) && witnessRef(row, target) &&
+  let match = edge(target ?? {}) && target.kind !== "playlist-retained" && witnessRef(row, target) &&
     (report ? reportRelation : row.row === "B9" && edgeOf(row, "buffer-attached", "end") && row.outcome === "success" ?
       witnessedBufferLifetime(row, target, bufferHistory, precedents, admitted, picture) :
       sameDeliveryScope(row.scope, target.scope) || adoption || retention) &&
@@ -430,7 +454,7 @@ function preceding(row, admitted, precedents, bufferHistory, note, picture) {
 
 const knownIdentity = record => choose(record, DELIVERY_COORDINATES);
 const compatible = (a, b, keys) => keys.every(key => a[key] === undefined || b[key] === undefined || a[key] === b[key]);
-function projectRows(edges, cut, precedents, note) {
+function projectRows(edges, cut, precedents, note, playlistProofs = new Map(), currentPlaylists = new Set()) {
   const logical = group(edges, row => tuple(row.row, row.incarnation, scopeKey(row.scope), row.op));
   const operations = [...logical.values()].flatMap(rows => {
     const attempts = group(rows, row => row.attempt);
@@ -452,21 +476,25 @@ function projectRows(edges, cut, precedents, note) {
     const first = rows[0];
     const last = meaningfulTail(rows);
     const fields = Object.assign({}, ...rows.map(knownIdentity));
-    const current = sameDeliveryScope(first.scope, cut.scope) &&
-      (first.producer !== "browser" || compatible(cut, fields, ["player", "selection"]) || last.outcome === "superseded");
+    const playlist = first.kind === "playlist-retained";
+    const proof = playlist && rows.length === 1 ? playlistProofs.get(first) : null;
+    const current = sameDeliveryScope(first.scope, cut.scope) && (!playlist || currentPlaylists.has(last)) &&
+      (first.producer !== "browser" || compatible(cut, fields, playlist ? ["player"] : ["player", "selection"]) || last.outcome === "superseded");
     const matching = rows.every(row => (sameDeliveryScope(row.scope, first.scope) ||
       row.scope === undefined && first.scope === undefined && row.consumer === first.consumer) && compatible(row, fields, DELIVERY_COORDINATES));
     let state = matching ? statusOf(last) : "unknown";
     const predecessors = rows.flatMap(row => precedents.has(row) ? [precedents.get(row)] : []);
     if (!matching) note("wrong-epoch", first, rows);
     if (rows.some(row => row.predecessor && !precedents.has(row)) && !["failed", "cancelled", "superseded"].includes(state)) state = "unknown";
+    if (playlist) state = proof ? "held" : "unknown";
     all.get(first.row).push({ owner: first.incarnation, op: first.op, kind: first.kind, scope: first.scope, ...fields,
       ...choose(last, ["consumer", "reportMode"]), state,
-      reason: matching ? last.reason ?? (state === "unknown" ? "unobserved" : null) : "wrong-epoch", outcome: matching ? last.outcome ?? null : null,
+      reason: matching ? playlist && !proof && last.phase === "end" ? "missing-predecessor" : last.reason ?? (state === "unknown" ? "unobserved" : null) : "wrong-epoch",
+      outcome: matching && (!playlist || proof) ? last.outcome ?? null : null,
       relation: current ? ["cancelled", "superseded"].includes(state) ? "historical" :
-        state === "held" && predecessors.some(predecessor => !sameDeliveryScope(first.scope, predecessor.scope)) ? "retained" : "current" :
-        first.scope === undefined ? "owner-observed" : "historical", evidence: refs(rows),
-      predecessors: refs(predecessors) });
+        state === "held" && (proof || predecessors.some(predecessor => !sameDeliveryScope(first.scope, predecessor.scope))) ? "retained" : "current" :
+        first.scope === undefined ? "owner-observed" : "historical", evidence: proof ? proof.evidence : refs(rows),
+      predecessors: proof ? refs([proof.parse]) : refs(predecessors) });
   }
   return Object.fromEntries([...all].sort(([a], [b]) => compare(a, b)).map(([row, values]) => {
     const ops = values.sort(by("owner", "op", "attempt"));
@@ -480,17 +508,19 @@ function projectRows(edges, cut, precedents, note) {
 
 const counterKeyFields = ["owner", "counter", "layer", "direction", "association", "lane"];
 const counterIdentity = ["request", "wire", "op", "traffic"];
-function projectCounters(admitted, gaps, note) {
-  const counters = group(admitted.filter(row => row.event === "delivery-counter"),
-    row => tuple(row.incarnation, ...counterKeyFields.slice(1).map(key => row[key])));
+function projectCounters(admitted, gaps, note, charge) {
+  const counters = group(admitted.filter(visit(charge, row => row.event === "delivery-counter")),
+    row => tuple(row.incarnation, ...counterKeyFields.slice(1).map(visit(charge, key => row[key]))), charge);
   const result = [];
   for (const samples of counters.values()) {
+    charge?.(1);
     const first = samples[0];
     let last = null;
     let why = null;
     let total = null;
     let backlog = null;
     for (const sample of samples) {
+      charge?.(1);
       if (!same(first, sample, counterIdentity) || (first.scope || sample.scope) && !sameDeliveryScope(first.scope, sample.scope) ||
           last?.mark === "terminal" || last && sample.mark === "first" ||
           total !== null && sample.totalBytes !== undefined && sample.totalBytes !== total ||
@@ -506,17 +536,17 @@ function projectCounters(admitted, gaps, note) {
       total = sample.totalBytes ?? total;
       backlog = sample.backlogBytes ?? backlog;
     }
-    const damaged = gaps.some(gap => gap.kind === "gap" && gap.owner === first.incarnation &&
-      ["missing-sequence", "conflicting-duplicate", "capture-gap"].includes(gap.reason));
-    const status = why || damaged ? "unknown" : samples.some(sample => sample.reason === "unobserved") ||
+    const damaged = gaps.some(visit(charge, gap => gap.kind === "gap" && gap.owner === first.incarnation &&
+      ["missing-sequence", "conflicting-duplicate", "capture-gap"].includes(gap.reason)));
+    const status = why || damaged ? "unknown" : samples.some(visit(charge, sample => sample.reason === "unobserved")) ||
       first.mark !== "first" || first.bytes !== 0 ? "bounded" : "known";
     if (why) note(why, first, samples);
     result.push({ owner: first.incarnation, ...choose(first, [...counterKeyFields.slice(1), "scope", ...counterIdentity]),
       status, reason: why ?? (damaged ? "capture-gap" : last?.reason ?? null), firstBytes: first.bytes, lastBytes: last?.bytes ?? null,
       deltaBytes: why || damaged || !last || last === first && first.mark !== "first" ? null : last.bytes - first.bytes, totalBytes: total,
-      backlogBytes: backlog, terminal: !why && !damaged && last?.mark === "terminal", evidence: refs(samples) });
+      backlogBytes: backlog, terminal: !why && !damaged && last?.mark === "terminal", evidence: refs(samples, charge) });
   }
-  return result.sort(by(...counterKeyFields));
+  return result.sort(visit(charge, by(...counterKeyFields)));
 }
 
 const opScopeFields = ["player", "selection"];
@@ -524,54 +554,55 @@ const itemFields = DELIVERY_COORDINATES.filter(field => !["request", "wire", "at
 const itemKey = row => tuple(scopeKey(row.scope), row.player, row.selection, row.item);
 const acceptedMarker = row => (row.kind === "body-validated" || row.kind === "transfer-accepted") && row.outcome === "success";
 const rejectedMarker = row => failedOutcome(row.outcome);
-const isAttemptEdge = row => loader(row) && !["parse-playlist", "page-retained"].includes(row.kind) || ["Drain", "HlsCancel"].includes(row.row);
+const isAttemptEdge = row => loader(row) && !["parse-playlist", "page-retained", "playlist-retained"].includes(row.kind) || ["Drain", "HlsCancel"].includes(row.row);
 const wireAttemptKey = row => row.request === undefined ? tuple(row.incarnation, row.op, row.attempt) : tuple(row.request, row.wire);
-const activeSameWire = (rows, counter) => rows.some(row => counter.owner === row.incarnation && sameDeliveryScope(row.scope, counter.scope) &&
-  row.op === counter.op && same(row, counter, ["request", "wire", "association", "lane"]));
+const activeSameWire = (rows, counter, charge) => rows.some(visit(charge, row => counter.owner === row.incarnation && sameDeliveryScope(row.scope, counter.scope) &&
+  row.op === counter.op && same(row, counter, ["request", "wire", "association", "lane"])));
 
-function projectTransfer(records, counters, required, precedents, provedReceipts, note) {
-  const requests = group(records.filter(isAttemptEdge), wireAttemptKey);
+function projectTransfer(records, counters, required, precedents, provedReceipts, note, charge) {
+  const requests = group(records.filter(visit(charge, isAttemptEdge)), wireAttemptKey, charge);
   // Requests may be known only at a native-owner callback, while a validated
   // loader edge has the same locator but no wire ID (e.g. direct HTTP).
   const attempts = [];
   for (const rows of requests.values()) {
-    const first = rows.find(row => edgeOf(row, "request-dispatch", "dispatch")) ?? rows[0];
-    const semantic = rows.findLast(row => edgeOf(row, "body-validated", "end") && row.outcome === "success" &&
+    charge?.(1);
+    const first = rows.find(visit(charge, row => edgeOf(row, "request-dispatch", "dispatch"))) ?? rows[0];
+    const semantic = rows.findLast(visit(charge, row => edgeOf(row, "body-validated", "end") && row.outcome === "success" &&
       row.reason !== "missing-identity" && row.player !== undefined && row.selection !== undefined && row.stream !== undefined &&
-      same(row, first, ["item", "player", "selection", "stream", "attempt"]));
-    const rejected = rows.findLast(rejectedMarker);
-    const dispatch = rows.find(row => edgeOf(row, "request-dispatch", "dispatch"));
-    const observed = counters.filter(counter => counter.direction === "down" && activeSameWire(rows, counter));
-    const arrivals = observed.filter(counter => counter.layer === "body-received" && counter.status !== "unknown");
-    const acceptedCounts = observed.filter(counter => counter.layer === "body-accepted" && counter.status !== "unknown");
-    const totalBytes = unique(arrivals.filter(counter => counter.totalBytes !== null), counter => counter.totalBytes);
+      same(row, first, ["item", "player", "selection", "stream", "attempt"])));
+    const rejected = rows.findLast(visit(charge, rejectedMarker));
+    const dispatch = rows.find(visit(charge, row => edgeOf(row, "request-dispatch", "dispatch")));
+    const observed = counters.filter(visit(charge, counter => counter.direction === "down" && activeSameWire(rows, counter, charge)));
+    const arrivals = observed.filter(visit(charge, counter => counter.layer === "body-received" && counter.status !== "unknown"));
+    const acceptedCounts = observed.filter(visit(charge, counter => counter.layer === "body-accepted" && counter.status !== "unknown"));
+    const totalBytes = unique(arrivals.filter(visit(charge, counter => counter.totalBytes !== null)), counter => counter.totalBytes, charge);
     const bytes = arrivals.length === 1 ? arrivals[0].lastBytes : null;
     const total = totalBytes.length === 1 ? totalBytes[0].totalBytes : null;
-    const receipts = dispatch && dispatch.wire !== undefined ? rows.filter(row => provedReceipts.has(row) &&
-      row.sequence > dispatch.sequence && same(row, dispatch, ["op", "attempt"])) : [];
-    const finals = receipts.filter(row => finalReceipt(row) && finalDispatch(provedReceipts.get(row)));
+    const receipts = dispatch && dispatch.wire !== undefined ? rows.filter(visit(charge, row => provedReceipts.has(row) &&
+      row.sequence > dispatch.sequence && same(row, dispatch, ["op", "attempt"]))) : [];
+    const finals = receipts.filter(visit(charge, row => finalReceipt(row) && finalDispatch(provedReceipts.get(row))));
     const receipt = finals.length === 1 ? finals[0] : null;
-    const headers = receipt ? rows.filter(row => headerReceipt(row) && onEndpoint(row, receipt) &&
-      row.sequence > dispatch.sequence && row.sequence < receipt.sequence) : [];
-    const admissions = receipt ? rows.filter(row => edgeOf(row, "transfer-accepted", "end") && row.outcome === "success" &&
-      onEndpoint(row, receipt) && row.sequence > receipt.sequence && same(row, dispatch, ["item", "player", "selection", "stream", "attempt"])) : [];
+    const headers = receipt ? rows.filter(visit(charge, row => headerReceipt(row) && onEndpoint(row, receipt) &&
+      row.sequence > dispatch.sequence && row.sequence < receipt.sequence)) : [];
+    const admissions = receipt ? rows.filter(visit(charge, row => edgeOf(row, "transfer-accepted", "end") && row.outcome === "success" &&
+      onEndpoint(row, receipt) && row.sequence > receipt.sequence && same(row, dispatch, ["item", "player", "selection", "stream", "attempt"]))) : [];
     const admission = admissions.length === 1 ? admissions[0] : null;
     const acceptedCount = acceptedCounts.length === 1 ? acceptedCounts[0] : null;
     const arrival = arrivals.length === 1 ? arrivals[0] : null;
     const onAdmission = counter => admission && counter && same(admission, counter, ["op", "request", "wire", "association", "lane"]);
-    const inOrder = (counter, low, high = Infinity) => counter.evidence.some(mark => mark.owner === receipt.incarnation &&
-      mark.sequence > low && mark.sequence <= high);
+    const inOrder = (counter, low, high = Infinity) => counter.evidence.some(visit(charge, mark => mark.owner === receipt.incarnation &&
+      mark.sequence > low && mark.sequence <= high));
     const nativeFull = Boolean(semantic && !rejected && receipt && headers.length === 1 && headers[0].status >= 200 &&
       headers[0].status < 300 && admission && semantic.sequence > receipt.sequence && ordinal(semantic.sizeBytes) &&
       bytes === semantic.sizeBytes && total === bytes && admission.sizeBytes === bytes &&
       onAdmission(arrival) && inOrder(arrival, headers[0].sequence, Math.max(semantic.sequence, admission.sequence)) &&
       onAdmission(acceptedCount) && inOrder(acceptedCount, receipt.sequence) &&
       acceptedCount.lastBytes === bytes && acceptedCount.totalBytes === bytes);
-    const directReceipt = rows.filter(row => row.wire === undefined && edgeOf(row, "response-receive", "receive") &&
-      provedReceipts.has(row));
-    const directAdmissions = directReceipt.length === 1 ? rows.filter(row => row.wire === undefined &&
+    const directReceipt = rows.filter(visit(charge, row => row.wire === undefined && edgeOf(row, "response-receive", "receive") &&
+      provedReceipts.has(row)));
+    const directAdmissions = directReceipt.length === 1 ? rows.filter(visit(charge, row => row.wire === undefined &&
       edgeOf(row, "transfer-accepted", "end") && row.outcome === "success" && row.sequence > directReceipt[0].sequence &&
-      precedents.get(row) === directReceipt[0] && same(row, directReceipt[0], ["request", "op", "sizeBytes", "attempt"])) : [];
+      precedents.get(row) === directReceipt[0] && same(row, directReceipt[0], ["request", "op", "sizeBytes", "attempt"]))) : [];
     const directFull = Boolean(directAdmissions.length === 1 && semantic && !rejected &&
       semantic.sequence > directReceipt[0].sequence && semantic.sizeBytes === directReceipt[0].sizeBytes);
     const full = nativeFull || directFull;
@@ -579,23 +610,23 @@ function projectTransfer(records, counters, required, precedents, provedReceipts
     const accepted = nativeFull ? admission : directFull ? directAdmissions[0] : null;
     const end = rejected ?? accepted ?? semantic;
     if (totalBytes.length > 1 || arrivals.length > 1 || acceptedCounts.length > 1) note("wrong-epoch", first, rows);
-    const tail = meaningfulTail(rows);
+    const tail = meaningfulTail(rows, charge);
     const inferred = statusOf(tail);
     const state = rejected ? statusOf(rejected) : full ? "completed" :
       ["queued", "blocked", "active", "held"].includes(inferred) ? inferred : "unknown";
     const reason = end?.reason ?? (!full ? tail.reason ??
       (semantic ? receipts.length ? "missing-bound" : "missing-peer" :
         total === null ? "missing-bound" : "unobserved") : null);
-    const evidence = unique([...refs(receipt ? [...rows, provedReceipts.get(receipt)] : rows),
-      ...observed.flatMap(counter => counter.evidence)], r => tuple(r.owner, r.sequence)).sort(by("owner", "sequence"));
+    const evidence = unique([...refs(receipt ? [...rows, provedReceipts.get(receipt)] : rows, charge),
+      ...observed.flatMap(visit(charge, counter => counter.evidence))], r => tuple(r.owner, r.sequence), charge).sort(visit(charge, by("owner", "sequence")));
     attempts.push({ owner: first.incarnation, op: first.op, first, state, reason, outcome: end?.outcome ?? null,
       ...choose(first, ["request", "wire", "attempt"]), admission: accepted ? ref(accepted) : null,
       totalBytes: directFull ? exact : total, receivedBytes: directReceipt.length === 1 ? directReceipt[0].sizeBytes : bytes, acceptedBytes: exact,
       remainingBytes: full ? 0 :
         required === true && !rejected && bytes !== null && total !== null && bytes < total ? total - bytes : null, evidence });
   }
-  const current = attempts.toSorted((a, b) => a.first.sequence - b.first.sequence).at(-1);
-  const held = records.findLast(row => {
+  const current = attempts.toSorted(visit(charge, (a, b) => a.first.sequence - b.first.sequence)).at(-1);
+  const held = records.findLast(visit(charge, row => {
     if (!edgeOf(row, "page-retained") || !["end", "ready", "ack"].includes(row.phase) ||
         row.reason !== "retained-page" || row.initMode !== "page-retained" ||
         row.stream === undefined || rejectedMarker(row)) return false;
@@ -603,8 +634,8 @@ function projectTransfer(records, counters, required, precedents, provedReceipts
     return prior?.producer === "browser" && edgeOf(prior, "body-validated") && acceptedMarker(prior) &&
       prior.reason !== "missing-identity" && same(row, prior, ["item", "player", "selection", "stream", "sn"]) &&
       row.sn === "init" && compatible(row, prior, ["sizeBytes", "track", "level", "part", "cc"]);
-  });
-  for (const record of records.filter(row => edgeOf(row, "page-retained") && row !== held)) {
+  }));
+  for (const record of records.filter(visit(charge, row => edgeOf(row, "page-retained") && row !== held))) {
     if (!rejectedMarker(record)) note("missing-row-evidence", record, [record]);
   }
   return {
@@ -612,13 +643,322 @@ function projectTransfer(records, counters, required, precedents, provedReceipts
     currentAttempt: !held && current ? choose(current, ["owner", "op", "attempt"]) : null,
     totalBytes: current?.totalBytes ?? null, receivedBytes: current?.receivedBytes ?? null, acceptedBytes: current?.acceptedBytes ?? null,
     remainingBytes: held ? 0 : current?.remainingBytes ?? null,
-    attempts: attempts.sort(by("owner", "op", "attempt")).map(entry => {
+    attempts: attempts.sort(visit(charge, by("owner", "op", "attempt"))).map(visit(charge, entry => {
       const { first: _first, attempt: _attempt, ...values } = entry;
       const relation = entry === current ? "current" : ["cancelled", "superseded"].includes(entry.state) ? "competing" : "historical";
       return { ...values, relation };
-    }),
-    evidence: held ? refs([held, precedents.get(held)]) : current?.evidence ?? []
+    })),
+    evidence: held ? refs([held, precedents.get(held)], charge) : current?.evidence ?? []
   };
+}
+
+const playlistIdentity = ["player", "selection", "item", "stream"];
+const playlistAttempt = ["request", "wire", "attempt", ...playlistIdentity];
+const playlistKey = row => tuple(row.scope?.consumer, row.player);
+const playlistItem = row => tuple(playlistKey(row), row.selection, row.item, row.stream);
+const playlistCounterKey = row => tuple(scopeKey(row.scope), row.request, row.wire);
+const playlistRecord = row => edgeOf(row, "playlist-retained");
+const bodyCutKey = row => tuple(scopeKey(row.scope), row.op);
+const upperSequence = (records, sequence, charge) => {
+  let first = 0, last = records.length;
+  while (first < last) {
+    charge?.(1);
+    const middle = Math.floor((first + last) / 2);
+    if (records[middle].sequence <= sequence) first = middle + 1;
+    else last = middle;
+  }
+  return first;
+};
+const orderedPrefix = (records, sequence, charge) => {
+  const end = upperSequence(records, sequence, charge);
+  charge?.(end);
+  return records.slice(0, end);
+};
+const latestBySequence = (records, sequence, charge) => records[upperSequence(records, sequence, charge) - 1];
+
+// A historical peer is not part of the current attempt aperture. Check its
+// original contiguous native owner prefix separately, once per owner, before
+// using any exact historical receipt. Later slots cannot repair an earlier gap.
+function cleanThrough(stream, conflicts, charge) {
+  let previous;
+  for (const row of stream) {
+    charge?.(1);
+    if (row.sequence !== (previous?.sequence ?? 0) + 1 || conflicts?.has(row.sequence) ||
+        (!previous && (row.event !== "stream" || row.phase !== "begin")) ||
+        previous && (previous.producer !== row.producer || previous.event === "stream" && previous.phase === "end" ||
+          (row.observedAt ?? row.at) < (previous.observedAt ?? previous.at)) ||
+        ["loss", "discontinuity"].includes(row.event) && (!row.owner || row.owner === row.incarnation)) break;
+    previous = row;
+  }
+  return previous?.sequence ?? 0;
+}
+
+const publication = row => row.observedAt ?? row.at;
+const audioInventory = row => row.row === "AudioList" && (edgeOf(row, "inventory", "end") && row.outcome === "success" ||
+  edgeOf(row, "inventory", "observe") && row.audioState === "unknown" && row.reason === "audio-unknown" && row.outcome === undefined);
+const appendGroup = (map, key, value) => {
+  if (!map.has(key)) map.set(key, []);
+  map.get(key).push(value);
+};
+
+// The caller supplies already-admitted evidence and verified native prefix
+// descriptors. Raw continuity never enters the transfer/receipt indexes.
+function prefixAuthority(descriptors, index, browser, slots, cut, charge) {
+  const declarations = group(Array.isArray(descriptors) ? descriptors.filter(visit(charge, value => value && typeof value === "object")) : [],
+    value => value.owner, charge);
+  const cache = new Map(), checked = new Map(), receipts = new Map(), publications = new Set(), interruptions = new Set();
+  if (declarations.size) for (const row of browser) {
+    charge?.(1);
+    publications.add(publication(row));
+    if (row.event === "capture-checkpoint") appendGroup(receipts, row.checkpoint, row);
+    if (["loss", "discontinuity"].includes(row.event)) interruptions.add(row.owner);
+  }
+  const declaration = owner => declarations.get(owner)?.length === 1 ? declarations.get(owner)[0] : null;
+  const validate = owner => {
+    if (checked.has(owner)) return checked.get(owner);
+    checked.set(owner, null);
+    const d = declaration(owner);
+    if (!d || !Array.isArray(d.records) || !ordinal(d.fromSequence) || d.fromSequence === 0 || !ordinal(d.throughSequence) ||
+        d.throughSequence < d.fromSequence || d.records.length !== d.throughSequence - d.fromSequence + 1 ||
+        !Number.isFinite(d.at) || !publications.has(d.at) || d.at > publication(browser.at(-1)) ||
+        !d.startReceipt || !d.proxyStart || !d.workerStart || d.startReceipt.phase !== "start" ||
+        d.startReceipt.incarnation !== cut.incarnation || !sameRecord(slots.get(tuple(cut.incarnation, d.startReceipt.sequence)), d.startReceipt) ||
+        receipts.get(d.startReceipt.checkpoint)?.length !== 1 || publication(d.startReceipt) > d.at ||
+        !matchesCaptureCheckpointReceipt(d.startReceipt, d.proxyStart, d.workerStart)) return null;
+    const start = [d.proxyStart, d.workerStart].find(value => value.incarnation === owner);
+    if (!start || start.sequence !== d.fromSequence || !sameRecord(d.records[0], start)) return null;
+    const partner = start.producer === "proxy" ? d.workerStart : d.proxyStart;
+    if (interruptions.has(owner) || interruptions.has(partner.incarnation) || index.conflicts.get(owner)?.size ||
+        index.conflicts.get(partner.incarnation)?.has(partner.sequence)) return null;
+    const logicalPartner = latestBySequence(index.streams.get(partner.incarnation) ?? [], partner.sequence, charge);
+    if (logicalPartner?.sequence === partner.sequence && !sameRecord(logicalPartner, partner)) return null;
+    const nonces = new Set();
+    let previous = -1, workerSequence = 0;
+    for (const [i, record] of d.records.entries()) {
+      charge?.(1);
+      if (validateActualTrace(record) || record.incarnation !== owner || record.producer !== start.producer ||
+          record.sequence !== d.fromSequence + i || publication(record) < previous || record.event === "stream" ||
+          ["loss", "discontinuity"].includes(record.event) && (!record.owner || record.owner === owner || record.owner === partner.incarnation)) return null;
+      previous = publication(record);
+      if (record.event === "capture-checkpoint") {
+        if (!same(record, start, ["capture", "page", "epoch"]) || nonces.has(record.checkpoint) ||
+            record.phase === "start" && i !== 0 || record.phase === "end" && i !== d.records.length - 1) return null;
+        if (record.producer === "proxy") {
+          if (record.worker.owner !== partner.incarnation || record.worker.epoch !== partner.epoch || record.worker.sequence <= workerSequence) return null;
+          workerSequence = record.worker.sequence;
+        }
+        nonces.add(record.checkpoint);
+      }
+    }
+    for (const record of index.streams.get(owner) ?? []) {
+      charge?.(1);
+      if (record.sequence < d.fromSequence || record.sequence > d.throughSequence ||
+          !sameRecord(record, d.records[record.sequence - d.fromSequence])) return null;
+    }
+    const result = { d, start, partner };
+    checked.set(owner, result);
+    return result;
+  };
+  return owner => {
+    if (cache.has(owner)) return cache.get(owner);
+    cache.set(owner, null);
+    const value = validate(owner);
+    if (!value) return null;
+    const { d, partner } = value;
+    const peer = declarations.has(partner.incarnation) ? validate(partner.incarnation) : null;
+    if (declarations.has(partner.incarnation) && (!peer || !sameRecord(peer.d.startReceipt, d.startReceipt) ||
+        !sameRecord(peer.d.proxyStart, d.proxyStart) || !sameRecord(peer.d.workerStart, d.workerStart))) return null;
+    if (!peer && (index.streams.get(partner.incarnation) ?? []).some(visit(charge, record => record.sequence >= partner.sequence &&
+      (record.event === "stream" || ["loss", "discontinuity"].includes(record.event) && (!record.owner ||
+        record.owner === owner || record.owner === partner.incarnation) || record.event === "capture-checkpoint" &&
+          (!same(record, partner, ["capture", "page", "epoch"]) || record.phase === "start" && record.sequence !== partner.sequence))))) return null;
+    // A native checkpoint boundary itself needs its actual paired browser
+    // receipt. Other boundaries have already been admitted by the caller.
+    const witnesses = [d.startReceipt, d.proxyStart, d.workerStart];
+    const boundary = d.records.at(-1);
+    if (boundary.event === "capture-checkpoint" && boundary.phase !== "start") {
+      const received = receipts.get(boundary.checkpoint);
+      if (received?.length !== 1 || publication(received[0]) > d.at) return null;
+      const receipt = received[0];
+      const peerRef = boundary.producer === "proxy" ? receipt.worker : receipt.proxy;
+      if (peerRef.owner !== partner.incarnation || peerRef.epoch !== partner.epoch) return null;
+      const counterpart = peer ? peer.d.records[peerRef.sequence - peer.d.fromSequence] :
+        (index.streams.get(peerRef.owner) ?? []).find(visit(charge, row => row.sequence === peerRef.sequence));
+      if (!counterpart || !(boundary.producer === "proxy" ? matchesCaptureCheckpointReceipt(receipt, boundary, counterpart) :
+        matchesCaptureCheckpointReceipt(receipt, counterpart, boundary))) return null;
+      witnesses.push(receipt, boundary, counterpart);
+    }
+    const result = { through: d.throughSequence, evidence: refs(witnesses) };
+    cache.set(owner, result);
+    return result;
+  };
+}
+
+function projectPlaylistRetentions(browser, cut, index, slots, precedents, gaps, note, origin, { verifiedPrefixes, charge } = {}) {
+  const current = browser.filter(visit(charge, row => playlistRecord(row) && sameDeliveryScope(row.scope, cut.scope)));
+  const proofs = new Map(), currentPlaylists = new Set();
+  if (!current.length) return { proofs, currentPlaylists };
+  const scopes = new Map(), items = new Map(), itemHistory = new Map(), counters = new Map(), oldCuts = new Map(), namedCuts = new Map();
+  const historyByAction = new Map(), inputs = new Map(), actions = new Map(), operations = new Map(), selections = new Map();
+  const activeInventory = [], inventories = [];
+  const nativeCutKey = row => tuple(row.scope.page, row.scope.action, row.scope.revision, row.scope.generation, row.cut);
+  for (const row of browser) {
+    charge?.(1);
+    if (row.scope) appendGroup(scopes, scopeKey(row.scope), row);
+    if (row.event === "delivery-counter") appendGroup(counters, playlistCounterKey(row), row);
+    if (row.event === "delivery-cut") {
+      appendGroup(namedCuts, nativeCutKey(row), row);
+      if (row.kind === "body-accepted") appendGroup(oldCuts, bodyCutKey(row), row);
+    }
+    if (row.event === "action" || row.event === "identity") appendGroup(historyByAction, row.action, row);
+    if (row.event === "action") appendGroup(actions, row.action, row);
+    if (row.event === "input") appendGroup(inputs, row.input, row);
+    if (!edge(row)) continue;
+    appendGroup(operations, row.op, row);
+    if (row.item !== undefined) {
+      appendGroup(items, itemKey(row), row);
+      if (row.row === "B6.a.p") appendGroup(itemHistory, playlistItem(row), row);
+    }
+    if (["AudioList", "AudioChange", "Quality"].includes(row.row) || row.row === "B9" && bufferRetired(row)) {
+      appendGroup(selections, playlistKey(row), row);
+    }
+    if (audioInventory(row) && row.scope?.consumer === cut.scope.consumer) inventories.push(row);
+  }
+  const sourceOrigins = new Map();
+  const validSourceOrigin = old => {
+    if (!sourceOrigins.has(old)) {
+      const history = orderedPrefix(historyByAction.get(old.scope.action) ?? [], old.sequence, charge);
+      const identities = new Set([old.scope.action, ...history.filter(visit(charge, value => value.event === "identity"))
+        .map(visit(charge, value => value.input ?? (value.relation === "input" ? value.value : undefined))).filter(visit(charge, value => value !== undefined))]);
+      sourceOrigins.set(old, originalAction([...history, ...[...identities].flatMap(visit(charge, id =>
+        orderedPrefix(inputs.get(id) ?? [], old.sequence, charge)))], old, charge));
+    }
+    return sourceOrigins.get(old);
+  };
+  const latest = group(current, playlistKey, charge);
+  const unresolvedOwner = current.findLast(visit(charge, row => row.phase === "observe" && row.player === undefined));
+  const activeAt = row => {
+    const action = latestBySequence(actions.get(row.scope.action) ?? [], row.sequence, charge);
+    return action && action.phase !== "end" && action.revision === row.scope.revision;
+  };
+  const namelessInventory = [];
+  for (const value of inventories) {
+    charge?.(1);
+    if (!activeAt(value)) continue;
+    if (sameDeliveryScope(value.scope, cut.scope)) activeInventory.push(value);
+    if (value.player === undefined && value.audioState === "unknown") namelessInventory.push(value);
+  }
+  const cleanBrowser = origin && browser[0]?.sequence === 1 && browser[0].event === "stream" && browser[0].phase === "begin" &&
+    !gaps.some(visit(charge, gap => gap.kind === "gap" && gap.owner === cut.incarnation));
+  const candidates = [];
+  // Only the latest actual observation for a current native owner/stream may
+  // certify it. An explicit unknown cannot resurrect an older success.
+  for (const observed of latest.values()) {
+    charge?.(1);
+    const row = observed.at(-1);
+    if (unresolvedOwner && row.sequence < unresolvedOwner.sequence) continue;
+    currentPlaylists.add(row);
+    if (row.phase !== "end" || !cleanBrowser || !compatible(row, cut, ["player"]) || !activeAt(row) ||
+        operations.get(row.op).length !== 1) continue;
+    const parse = priorRecord(row, slots);
+    const body = parse && priorRecord(parse, slots);
+    if (!parse || !body || !witnessRef(row, parse) || parse.incarnation !== row.incarnation ||
+        !edgeOf(parse, "parse-playlist", "end") || parse.row !== "B6.a.p" || parse.outcome !== "success" ||
+        !same(row, parse, playlistIdentity) || !same(row.scope, parse.scope, ["page", "action", "consumer"]) ||
+        parse.scope.revision > row.scope.revision || !activeAt(parse) || parse.request === undefined || parse.attempt === undefined ||
+        !witnessRef(parse, body) || !currentOwner(parse, body) || !edgeOf(body, "body-validated", "end") ||
+        body.row !== "B6.a.p" || body.outcome !== "success" || body.reason === "missing-identity" ||
+        !same(parse, body, playlistAttempt)) continue;
+    const selected = selections.get(playlistKey(row)) ?? [];
+    const lifetimeScope = value => value.scope.action === row.scope.action &&
+      (sameDeliveryScope(value.scope, parse.scope) || sameDeliveryScope(value.scope, row.scope) ||
+        value.scope.revision > parse.scope.revision && value.scope.revision < row.scope.revision);
+    const relevantInventory = activeInventory.filter(visit(charge, value => value.player === row.player || value.player === undefined || value.audioState !== "unknown"));
+    const inventory = latestBySequence(relevantInventory, row.sequence - 1, charge);
+    if (inventory?.audioState !== "separate" || inventory.outcome !== "success" || !same(inventory, row, ["player", "selection"]) ||
+        !same(relevantInventory.at(-1), inventory, ["player", "selection", "audioState"]) ||
+        namelessInventory.some(visit(charge, value => value.sequence > parse.sequence &&
+          lifetimeScope(value)))) continue;
+    // The independently observed current audio selection is not the MAIN
+    // cut's selection. Do not retain through a replacement of its lifetime.
+    if (selected.some(visit(charge, value => value.sequence > parse.sequence && lifetimeScope(value) && activeAt(value) && (
+      audioInventory(value) &&
+        (value.audioState !== "separate" || value.selection !== row.selection) ||
+      value.row === "AudioChange" && edgeOf(value, "soundtrack", "end") && value.outcome === "success" ||
+      value.row === "Quality" && edgeOf(value, "picture-quality", "end") && value.outcome === "success" ||
+      bufferRetired(value) && value.selection === row.selection && (value.stream === "alt-audio" || value.trackType === "audio") &&
+        value.item === row.item)))) continue;
+    if ((itemHistory.get(playlistItem(row)) ?? []).some(visit(charge, value => value.sequence > parse.sequence && !playlistRecord(value) &&
+      (edgeOf(value, "parse-playlist") || edgeOf(value, "audio-playlist") || edgeOf(value, "body-validated"))))) continue;
+    const sourceRows = items.get(itemKey(parse)) ?? [];
+    const attemptRows = sourceRows.filter(visit(charge, value => same(value, body, playlistAttempt) && value.sequence < row.sequence));
+    const dispatches = attemptRows.filter(visit(charge, value => edgeOf(value, "request-dispatch", "dispatch") && value.sequence < body.sequence));
+    const asks = attemptRows.filter(visit(charge, value => value.row === "B6.a.p" && edgeOf(value, "audio-playlist") &&
+      ["begin", "dispatch"].includes(value.phase) && value.sequence < body.sequence));
+    const admissions = attemptRows.filter(visit(charge, value => edgeOf(value, "transfer-accepted", "end") && value.outcome === "success"));
+    if (dispatches.length !== 1 || asks.length !== 1 || admissions.length !== 1 ||
+        attemptRows.filter(visit(charge, value => edgeOf(value, "body-validated", "end"))).length !== 1 ||
+        attemptRows.filter(visit(charge, value => edgeOf(value, "parse-playlist", "end"))).length !== 1 ||
+        attemptRows.some(visit(charge, value => failedOutcome(value.outcome)))) continue;
+    const admission = admissions[0];
+    const old = (oldCuts.get(bodyCutKey(admission)) ?? []).find(visit(charge, value => value.sequence > body.sequence &&
+      value.sequence < row.sequence && isCutMilestone(admission, value)));
+    if (!old || namedCuts.get(nativeCutKey(old)).length !== 1 || !validSourceOrigin(old)) continue;
+    candidates.push({ row, parse, body, admission, old, sourceRows });
+  }
+  // Historical receipts use the same native peer authority as an ordinary
+  // delivery cut. Index only the requested historical scopes once. Never
+  // admit those remote prefixes into the selected current cut's physical work.
+  const cohorts = group(candidates, value => scopeKey(value.old.scope), charge);
+  const remote = new Map();
+  for (const [owner, stream] of index.streams) if (owner !== cut.incarnation) {
+    for (const value of stream) {
+      charge?.(1);
+      if (!value.scope || !cohorts.has(scopeKey(value.scope))) continue;
+      const key = scopeKey(value.scope);
+      if (!remote.has(key)) remote.set(key, new Map());
+      const owners = remote.get(key);
+      if (!owners.has(owner)) owners.set(owner, []);
+      owners.get(owner).push(value);
+    }
+  }
+  const trusted = new Map();
+  const authority = prefixAuthority(verifiedPrefixes, index, browser, slots, cut, charge);
+  const interrupted = new Set(browser.filter(visit(charge, value => ["loss", "discontinuity"].includes(value.event))).map(visit(charge, value => value.owner)));
+  for (const [key, cohort] of cohorts) {
+    charge?.(1);
+    const high = cohort.reduce(visit(charge, (last, value) => value.old.sequence > last.sequence ? value.old : last), cohort[0].old);
+    const historical = orderedPrefix(scopes.get(key) ?? [], high.sequence, charge);
+    const paired = establishPeers(historical, remote.get(key) ?? new Map(), high, () => {}, index, charge, true);
+    const receipts = new Map([...paired.provedReceipts].filter(visit(charge, ([receipt, target]) => {
+      if (!trusted.has(target.incarnation)) trusted.set(target.incarnation,
+        authority(target.incarnation) ?? { through: cleanThrough(index.streams.get(target.incarnation) ?? [], index.conflicts.get(target.incarnation), charge), evidence: [] });
+      return target.sequence <= trusted.get(target.incarnation).through && !interrupted.has(target.incarnation) &&
+        (!receipt.predecessor || witnessRef(receipt, target));
+    })));
+    const sourceReceipts = new Map([...receipts.keys()].map(visit(charge, receipt => [tuple(receipt.incarnation, receipt.sequence), paired.receiptEvidence.get(receipt) ?? []])));
+    for (const { row, parse, body, admission, old, sourceRows } of cohort) {
+      charge?.(1);
+      const rows = orderedPrefix(sourceRows, old.sequence, charge);
+      const samples = unique(rows.filter(visit(charge, isAttemptEdge)), playlistCounterKey, charge).flatMap(visit(charge, value =>
+        orderedPrefix(counters.get(playlistCounterKey(value)) ?? [], old.sequence, charge)));
+      const transfer = projectTransfer(rows, projectCounters(samples, [], () => {}, charge), true, precedents, receipts, () => {}, charge);
+      const attempt = transfer.attempts.find(visit(charge, value => value.relation === "current"));
+      if (transfer.state !== "completed" || attempt?.admission?.owner !== admission.incarnation ||
+          attempt.admission.sequence !== admission.sequence || !same(attempt, body, ["request", "wire"]) ||
+          transfer.currentAttempt?.attempt !== body.attempt) continue;
+      const peerEvidence = refs(attempt.evidence.flatMap(visit(charge, value => sourceReceipts.get(tuple(value.owner, value.sequence)) ?? [])), charge);
+      const aperture = unique(attempt.evidence, value => value.owner, charge).flatMap(visit(charge, value => trusted.get(value.owner)?.evidence ?? []));
+      charge?.(attempt.evidence.length + aperture.length + peerEvidence.length + 4);
+      const evidence = unique([...refs([row, parse, body, old], charge), ...attempt.evidence, ...peerEvidence, ...aperture], value => tuple(value.owner, value.sequence), charge).sort(visit(charge, by("owner", "sequence")));
+      proofs.set(row, { parse, evidence });
+    }
+  }
+  for (const row of currentPlaylists) if (!proofs.has(row)) {
+    if (row.phase === "observe") note(row.reason, row, [row], "unavailable");
+    else note("missing-predecessor", row, [row]);
+  }
+  return { proofs, currentPlaylists };
 }
 
 const bufferKeyFields = ["player", "selection", "buffer", "track", "trackType"];
@@ -900,7 +1240,7 @@ function withinTerminal(row) {
   return ["end", "discard"].includes(row.phase) && row.outcome !== undefined;
 }
 
-function projectItems(edges, admitted, counters, cut, precedents, provedReceipts, note) {
+function projectItems(edges, admitted, counters, cut, precedents, provedReceipts, note, playlistProofs) {
   const own = edges.filter(row => row.producer === "browser");
   const scoped = own.filter(row => sameDeliveryScope(row.scope, cut.scope));
   const current = scoped.filter(row => compatible(row, cut, ["player"]));
@@ -1086,6 +1426,18 @@ function projectItems(edges, admitted, counters, cut, precedents, provedReceipts
     } else if (inventory && inventory.audioState !== "unknown") continue;
     note("audio-unknown", { ...first, row: "AudioList" }, inventory ? [inventory] : []);
   }
+  // The old measured load remains historical. This current value lineage is
+  // neither a transfer attempt nor a new parse or buffer membership.
+  for (const [row, proof] of playlistProofs) {
+    if (result.some(value => itemKey(value) === itemKey(row))) continue;
+    const { evidence } = proof;
+    result.push({ scope: row.scope, ...choose(row, playlistIdentity), required: true,
+      demand: { state: "unknown", reason: "unobserved", evidence: [] },
+      transfer: { state: "held", reason: "retained-page", currentAttempt: null, totalBytes: null,
+        receivedBytes: null, acceptedBytes: null, remainingBytes: null, attempts: [], evidence },
+      page: { state: "held", reason: "retained-page", remainingWork: null, evidence, predecessors: refs([proof.parse]) },
+      buffers: [], evidence });
+  }
   return result.sort((a, b) => scopeOrder(a, b) || compare(a.item, b.item) || by(...opScopeFields)(a, b));
 }
 
@@ -1251,24 +1603,25 @@ function projectIntervals(edges, gaps, note) {
 }
 
 const selectorFields = ["page", "action", "revision", "generation"];
-function provisionalOrigin(browser, cut) {
+function provisionalOrigin(browser, cut, charge) {
   const { page, action, revision } = cut.scope;
   if (revision !== 0) return false;
-  const [begin, end, extra] = browser.filter(row => row.event === "input" && row.page === page && row.input === action);
+  const [begin, end, extra] = browser.filter(visit(charge, row => row.event === "input" && row.page === page && row.input === action));
   return begin?.phase === "begin" && begin.originAt === cut.originAt && begin.originAt <= begin.at &&
     extra === undefined && (end === undefined || end.phase === "end" && end.kind === begin.kind &&
       end.originAt === begin.originAt && end.outcome === "success");
 }
 
-function originalAction(browser, cut) {
+function originalAction(browser, cut, charge) {
   const { page, action, revision } = cut.scope;
-  const actions = browser.filter(row => row.event === "action" && row.page === page && row.action === action);
-  if (!actions.length) return provisionalOrigin(browser, cut);
+  const actions = browser.filter(visit(charge, row => row.event === "action" && row.page === page && row.action === action));
+  if (!actions.length) return provisionalOrigin(browser, cut, charge);
   const begin = actions[0];
   if (begin.phase !== "begin" || begin.originAt !== cut.originAt || begin.originAt > begin.at) return false;
   let current = begin;
   let terminal;
   for (const row of actions.slice(1)) {
+    charge?.(1);
     if (row.originAt !== cut.originAt || row.phase === "begin") return false;
     if (row.phase === "revise") {
       if (row.revision <= current.revision || terminal && (row.kind !== "retry" ||
@@ -1281,12 +1634,12 @@ function originalAction(browser, cut) {
     }
   }
   if (current.revision !== revision) return false;
-  const inputs = new Set(browser.filter(row => row.event === "identity" && row.page === page && row.action === action &&
-    (row.revision === undefined || row.revision <= revision) && row.sequence > begin.sequence)
-    .map(row => row.input ?? (row.relation === "input" ? row.value : undefined)).filter(value => value !== undefined));
-  return inputs.size === 1 && browser.some(row => row.event === "input" && row.phase === "begin" &&
+  const inputs = new Set(browser.filter(visit(charge, row => row.event === "identity" && row.page === page && row.action === action &&
+    (row.revision === undefined || row.revision <= revision) && row.sequence > begin.sequence))
+    .map(visit(charge, row => row.input ?? (row.relation === "input" ? row.value : undefined))).filter(visit(charge, value => value !== undefined)));
+  return inputs.size === 1 && browser.some(visit(charge, row => row.event === "input" && row.phase === "begin" &&
     row.page === page && inputs.has(row.input) && row.originAt === cut.originAt && row.originAt <= row.at &&
-    row.sequence < begin.sequence);
+    row.sequence < begin.sequence));
 }
 
 function isAllocationRefusal(row, cut) {
@@ -1305,6 +1658,7 @@ function witnessedAllocationRefusal(bound, edges) {
 }
 
 function isCutMilestone(row, cut) {
+  if (playlistRecord(row)) return false;
   if (!activeBrowserObservation(row, cut) || row.op !== cut.op || row.sequence >= cut.sequence ||
       ["player", "selection", "item", "request"].some(key => cut[key] !== undefined && cut[key] !== row[key])) return false;
   const success = row.outcome === "success" || row.outcome === "no-change";
@@ -1343,6 +1697,41 @@ function certifiedCut(bound, cut, items, edges, precedents) {
   return true;
 }
 
+/** Resolve only current native playlist lineage at an actual visible browser slot. */
+export function resolvePlaylistRetentions(records, { scope, throughSequence, originAt, verifiedPrefixes, charge } = {}) {
+  if (!Array.isArray(records) || !hasDeliveryScope(scope) || !ordinal(throughSequence) || throughSequence === 0 ||
+      !Number.isFinite(originAt) || originAt < 0 || charge !== undefined && typeof charge !== "function") return [];
+  const candidates = new Map();
+  const index = partition(records, charge, row => {
+    if (row.producer !== "browser") return true;
+    if (row.incarnation !== scope.page || row.sequence > throughSequence) return false;
+    if (playlistRecord(row) && sameDeliveryScope(row.scope, scope) && !candidates.has(row.sequence)) candidates.set(row.sequence, row);
+    return true;
+  });
+  if (!candidates.size) return [];
+  const gaps = [];
+  const note = (reason, context, _evidence, kind = "gap") => gaps.push({ kind, reason, owner: context?.incarnation ?? context?.owner });
+  const browser = admitStream(index.streams.get(scope.page) ?? [], throughSequence, index.conflicts.get(scope.page), note, scope.page, charge);
+  const context = { incarnation: scope.page, scope, originAt };
+  const slots = new Map(), life = [], precedents = new Map();
+  for (const row of browser) {
+    charge?.(1);
+    slots.set(tuple(row.incarnation, row.sequence), row);
+    if (row.event === "input" || ["action", "identity"].includes(row.event) && row.action === scope.action) life.push(row);
+    if (edgeOf(row, "transfer-accepted", "end") && row.predecessor) {
+      const prior = priorRecord(row, slots);
+      if (prior && currentOwner(row, prior) && witnessRef(row, prior)) precedents.set(row, prior);
+    }
+  }
+  const origin = browser.at(-1)?.sequence === throughSequence && life.some(visit(charge, row => row.event === "action")) && originalAction(life, context, charge);
+  const { proofs } = projectPlaylistRetentions(browser, context, index, slots, precedents, gaps, note, origin, { verifiedPrefixes, charge });
+  return [...candidates.values()].sort(visit(charge, by("sequence"))).map(visit(charge, row => {
+    const proof = proofs.get(row);
+    return { ...ref(row), scope: row.scope, state: proof ? "held" : "unknown",
+      reason: proof ? "retained-page" : row.phase === "observe" ? row.reason : "missing-predecessor", evidence: proof?.evidence ?? refs([row]) };
+  }));
+}
+
 /** Locate and reconstruct the witnessed state at one exact browser cut. */
 export function reconstructDeliveryCut(records, selector) {
   const gaps = [];
@@ -1371,7 +1760,8 @@ export function reconstructDeliveryCut(records, selector) {
   }
   const cut = selected[0];
   const browser = admitStream(index.streams.get(cut.incarnation), cut.sequence, index.conflicts.get(cut.incarnation), note, cut.incarnation);
-  if (!originalAction(browser, cut)) note("unverified-origin", cut, [cut]);
+  const origin = originalAction(browser, cut);
+  if (!origin) note("unverified-origin", cut, [cut]);
   const cutWitnesses = browser.filter(row => isCutMilestone(row, cut));
   const bound = cutWitnesses.findLast(edge) ?? cutWitnesses.at(-1);
   const selection = { ...choose(bound, ["player", "selection", "item", "request"]), ...cut };
@@ -1398,13 +1788,15 @@ export function reconstructDeliveryCut(records, selector) {
     }
   }
   const counters = projectCounters(admitted, gaps, note);
-  const rows = projectRows(edges, selection, precedents, note);
+  const { proofs: playlistProofs, currentPlaylists } = projectPlaylistRetentions(browser, selection, index, possiblePredecessors, precedents, gaps, note, origin);
+  for (const [row, proof] of playlistProofs) precedents.set(row, proof.parse);
+  const rows = projectRows(edges, selection, precedents, note, playlistProofs, currentPlaylists);
   const reports = projectReports(edges, cut, paired.lanePairs, precedents, note);
   if (reports.length) rows.C2.reports = reports;
   const admittedRecords = new Set(admitted);
   const provedReceipts = new Map([...paired.provedReceipts].filter(([receipt, target]) =>
     admittedRecords.has(target) && (!receipt.predecessor || precedents.get(receipt) === target)));
-  const items = projectItems(edges, admitted, counters, selection, precedents, provedReceipts, note);
+  const items = projectItems(edges, admitted, counters, selection, precedents, provedReceipts, note, playlistProofs);
   if (!certifiedCut(bound, selection, items, edges, precedents)) note("missing-cut-witness", cut, [cut]);
   const intervals = projectIntervals(edges.filter(row => sameDeliveryScope(row.scope, cut.scope)), gaps, note);
   return finish({ cut, rows, items, physical: { prefixes: streams.sort(by("owner")), lanePairs: paired.lanePairs, counters }, intervals });

@@ -33,10 +33,10 @@
  * dropped when the file is read — not converted, not scaled.
  *
  * AND WHETHER IT IS COMPARABLE. A speed is used only for a source of the same
- * codec, bit depth and frame, whose bitrate is no higher than the one it was
- * seen on — a slower reading on harder material is safe to apply to easier
- * material, the reverse is not — and it is the SLOWEST such reading that is
- * used. The largest peak and the longest preparation are used, for the same
+ * codec, bit depth, frame and picture rate (`megapixelsPerSecond`, equal), whose
+ * bitrate is no higher than the one it was seen on — a slower reading on harder
+ * material is safe to apply to easier material, the reverse is not — and it is
+ * the SLOWEST such reading that is used. The largest peak and the longest preparation are used, for the same
  * reason: each errs toward the viewer.
  *
  * Written when something is noted — a run ending, a move completing — which
@@ -85,7 +85,8 @@ const FILE_VERSION = 1;
  * @property {number | null} bitDepth
  * @property {number} width
  * @property {number} height
- * @property {number} megabitsPerSecond
+ * @property {number} megabitsPerSecond - The picture's rate.
+ * @property {number} megapixelsPerSecond - Width × height × frame rate ÷ 1e6.
  */
 
 export class LocalObservations {
@@ -314,8 +315,9 @@ export class LocalObservations {
   }
 
   /**
-   * The slowest this mode has been seen running alone on comparable material,
-   * or null where nothing comparable has been seen.
+   * The slowest this mode has been seen running alone on comparable material —
+   * the same codec, bit depth, size and `megapixelsPerSecond`, and a bitrate no
+   * lower — or null where nothing comparable has been seen.
    *
    * @param {import("./output/OutputSpec.js").OutputSpec} spec
    * @param {ContentDescriptor | null} content
@@ -334,6 +336,7 @@ export class LocalObservations {
         (seen?.bitDepth ?? null) === (content.bitDepth ?? null) &&
         seen?.width === content.width &&
         seen?.height === content.height &&
+        seen?.megapixelsPerSecond === content.megapixelsPerSecond &&
         seen?.megabitsPerSecond >= content.megabitsPerSecond
       ) {
         slowest = slowest === null ? reading.speedX : Math.min(slowest, reading.speedX);
@@ -402,7 +405,8 @@ export class LocalObservations {
     return Boolean(content) &&
       typeof content.codec === "string" && content.codec.length > 0 &&
       content.width > 0 && content.height > 0 &&
-      Number.isFinite(content.megabitsPerSecond) && content.megabitsPerSecond > 0;
+      Number.isFinite(content.megabitsPerSecond) && content.megabitsPerSecond > 0 &&
+      Number.isFinite(content.megapixelsPerSecond) && content.megapixelsPerSecond > 0;
   }
 }
 
@@ -452,9 +456,10 @@ function firstFrameFeatures(features) {
 }
 
 /**
- * What an observation of an encode is filed as having been made FROM.
+ * What an observation of an encode is filed as having been made FROM: the
+ * codec, depth, size, bitrate and picture rate the file's decode facts state.
  *
- * @param {{ width: number | null, height: number | null, decode: { codec: string, bitDepth: number | null, megabitsPerSecond: number } | null } | null} file
+ * @param {{ width: number | null, height: number | null, decode: { codec: string, bitDepth: number | null, megabitsPerSecond: number, megapixelsPerSecond: number } | null } | null} file
  * @returns {ContentDescriptor | null}
  */
 export function contentOf(file) {
@@ -469,6 +474,7 @@ export function contentOf(file) {
     bitDepth: decode.bitDepth ?? null,
     width,
     height,
-    megabitsPerSecond: decode.megabitsPerSecond
+    megabitsPerSecond: decode.megabitsPerSecond,
+    megapixelsPerSecond: decode.megapixelsPerSecond
   };
 }

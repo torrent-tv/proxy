@@ -34,7 +34,7 @@ import { jsFilesUnder, sourceOf } from "./helpers/source-text.js";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PROXY = path.join(HERE, "..", "..");
 const FINGERPRINT = Object.freeze({ ffmpeg: "8.1.2", x264: "core 164", cpu: "test", threads: 4, devices: {} });
-const CONTENT = { codec: "h264", bitDepth: 8, width: 1280, height: 720, megabitsPerSecond: 5 };
+const CONTENT = { codec: "h264", bitDepth: 8, width: 1280, height: 720, megabitsPerSecond: 5, megapixelsPerSecond: 22.1184 };
 const OBSERVATIONS = "local-observations.json";
 
 /** The files named local-observations.json that were written to, and where; none reach the disk. */

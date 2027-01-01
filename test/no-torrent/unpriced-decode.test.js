@@ -188,6 +188,10 @@ test("each decode input a source does not state is named", () => {
   assert.deepEqual(sourceFile.missingDecodeInputs({ ...STATED, bitrateKbps: null }), ["bitrate"]);
 });
 
+test("a source whose picture track states its rate misses no decode input without a file rate", () => {
+  assert.deepEqual(sourceFile.missingDecodeInputs({ ...STATED, bitrateKbps: null, videoBitrateKbps: 7603 }), []);
+});
+
 test("a source whose frame rate is not stated misses no decode input", () => {
   for (const fps of [null, undefined, 0, -24, Number.NaN]) {
     assert.deepEqual(sourceFile.missingDecodeInputs({ ...STATED, fps }), [], `with fps ${fps}`);

@@ -779,11 +779,14 @@ Written by the proxy while a viewer's session opens (torrent-tv/meta#520).
   can state a fact, because `the picture states no rate in its headers or first frames` or `the file states no duration`
   (both, joined with `; `). Written each time the plan reads its declarations and needs the index, before the plan line.
 - `encode choice: ... decoding <how>; ...`: `priced from the startup model at <x> Mpx/s and <y> Mbit/s` means the host's
-  decode model priced the source; `<s> s per second, measured on this file` means an observation of this file did;
+  decode model priced the source, and `; decode family <family> for <codec>[ <depth>-bit]` follows: `<family>` is the
+  one whose terms were used (`h264` where the codec's family was not measured), the depth is written when the file
+  states it, and a source with no codec name is `unnamed codec`. `<y>` is the picture's own rate, as the opening
+  line's `picture=<n>kbps`; `<s> s per second, measured on this file` means an observation of this file did;
   `unpriced: <reason>` means nothing did, and every size reads `=unpriced`.
 - `transcode "<file>": no output suits this viewer — <reason>`: for a host that is calibrated and cannot price the decode,
   the reason is `this machine has no measurement of decoding` (the host has no decode model: its H.264 calibration clips did not fit,
-every other codec being priced as H.264, or it was started without transcoding) or
+without which there is no model for any codec, or it was started without transcoding) or
   `the source's decoding cost is unknown: it states no <size, bitrate>` (the file lacks the figure the model is
   priced on). The viewer is then sent to another proxy (`no-capacity`).
 

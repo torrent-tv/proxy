@@ -35,7 +35,7 @@ import { recordWrites, whyNotAtomic } from "./helpers/recorded-writes.js";
 import { until } from "./helpers/wait.js";
 
 const FINGERPRINT = Object.freeze({ ffmpeg: "8.1.2", x264: "core 164", cpu: "test", threads: 4, devices: {} });
-const CONTENT = { codec: "h264", bitDepth: 8, width: 1280, height: 720, megabitsPerSecond: 5 };
+const CONTENT = { codec: "h264", bitDepth: 8, width: 1280, height: 720, megabitsPerSecond: 5, megapixelsPerSecond: 22.1184 };
 const SPEC = outputSpec({ transcodeVideo: true, width: 1280, height: 720, preset: "veryfast" });
 
 const tempDir = (t) => {

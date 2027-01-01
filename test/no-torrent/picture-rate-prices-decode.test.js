@@ -9,7 +9,7 @@
  * gave it no rate, so decoding had no price and no re-encode of it had one.
  *
  * The chain under test, each link the real one: the Matroska bytes through
- * `readTracks`, `playbackDeclarations`, `sourceDecodeCharacteristics`, and the
+ * `readTracks`, the playback planner, `sourceDecodeCharacteristics`, and the
  * candidate's price from `EncodeCost.loadForCandidate` on a fake calibrated host.
  * The bytes are built here; no ffmpeg, no torrent.
  *
@@ -23,13 +23,14 @@ import test from "node:test";
 
 import { EncodeCost } from "../../services/encode/quality/EncodeCost.js";
 import { playbackDeclarations } from "../../services/media/playback-declarations.js";
-import { SourceFile, sourceDecodeCharacteristics } from "../../services/media/SourceFile.js";
+import { sourceDecodeCharacteristics } from "../../services/media/SourceFile.js";
 import { ContainerOrchestrator } from "../../services/media/ContainerOrchestrator.js";
 import { readPlaybackDeclarations } from "../../services/media/read-playback-declarations.js";
 import { blocksAt, cluster, decodeOrderTimes, simpleBlock } from "./helpers/matroska-blocks.js";
 import { buildMatroska } from "./helpers/matroska-file.js";
 import { audioEntry, tracksOf, videoEntry } from "./helpers/matroska-tracks.js";
 import { outputSpec } from "./helpers/output-spec.js";
+import { plannedMedia } from "./helpers/planned-media.js";
 
 const WIDTH = 720;
 const HEIGHT = 480;
@@ -52,25 +53,22 @@ const BENCHMARK = [{
   interpolationError: null
 }];
 
-/** The file as the plan declares it, read from bytes of the Laputa shape; `entries` replace the picture's. */
-async function declared(videoOptions = { defaultDuration: FILM_NANOSECONDS }) {
+/** What the plan reads from bytes of the Laputa shape; `videoOptions` replace the picture's. */
+async function readOf(videoOptions = { defaultDuration: FILM_NANOSECONDS }) {
   const tracks = await tracksOf(
     videoEntry({ codecId: "V_MPEG2", width: WIDTH, height: HEIGHT, ...videoOptions }),
     audioEntry({ codecId: "A_AC3" })
   );
-  return playbackDeclarations({ tracks, media: { format: "matroska", durationSeconds: 5400, bitrateKbps: BITRATE_KBPS } });
+  return { tracks, media: { format: "matroska", durationSeconds: 5400, bitrateKbps: BITRATE_KBPS } };
 }
 
-/** What the plan stores about the picture, and what a session reads back of it. */
-function mediaInfoOf(facts) {
-  return { width: facts.videoWidth, height: facts.videoHeight, fps: facts.fps, bitrateKbps: facts.bitrateKbps, codec: facts.videoCodec };
-}
+/** The file as the plan declares it. */
+const declared = async (videoOptions) => playbackDeclarations(await readOf(videoOptions));
 
-function fileOf(facts) {
-  const file = new SourceFile({ sourceKey: "laputa", fileIndex: 0, name: "Laputa_the_Castle_in_the_Sky.mkv" });
-  file.media = mediaInfoOf(facts);
-  return file;
-}
+/** What a session reads back of the plan, as the planner stores it. */
+const mediaInfoOf = async (read) => (await plannedMedia(read)).sessionInfo;
+
+const fileOf = async (read) => (await plannedMedia(read)).file;
 
 function costOnCalibratedHost() {
   return new EncodeCost({
@@ -95,7 +93,7 @@ test("the plan declares the picture rate of an MPEG-2 track that states only Def
 });
 
 test("the Laputa shape states what decoding it costs per second, in the units the fitted model takes", async () => {
-  const source = sourceDecodeCharacteristics(mediaInfoOf(await declared()));
+  const source = sourceDecodeCharacteristics(await mediaInfoOf(await readOf()));
   assert.notEqual(source, null, "a decode cost exists");
   // Float arithmetic: the rate is 1e9 / ns here and 1 / (ns / 1e9) in the reader.
   assert.ok(Math.abs(source.megapixelsPerSecond - (WIDTH * HEIGHT * FILM_FPS) / 1e6) < 1e-9, `Mpx/s was ${source.megapixelsPerSecond}`);
@@ -104,8 +102,9 @@ test("the Laputa shape states what decoding it costs per second, in the units th
 });
 
 test("a 360x240 libx264 candidate of the Laputa shape costs the decode of its source plus its encode", async () => {
-  const facts = await declared();
-  const load = costOnCalibratedHost().loadForCandidate(candidate(), fileOf(facts));
+  const read = await readOf();
+  const facts = playbackDeclarations(read);
+  const load = costOnCalibratedHost().loadForCandidate(candidate(), await fileOf(read));
   assert.ok(load.costSec > 0, `costSec was ${load.costSec}`);
   const decodeSec = MPEG2_DECODE_MODEL.pixelTerm * ((WIDTH * HEIGHT * facts.fps) / 1e6)
     + MPEG2_DECODE_MODEL.bitrateTerm * (BITRATE_KBPS / 1000);
@@ -113,9 +112,9 @@ test("a 360x240 libx264 candidate of the Laputa shape costs the decode of its so
 });
 
 test("the same candidate of a file that states no rate has no cost", async () => {
-  const facts = await declared({});
-  assert.equal(facts.fps, null);
-  assert.equal(costOnCalibratedHost().loadForCandidate(candidate(), fileOf(facts)).costSec, null);
+  const read = await readOf({});
+  assert.equal(playbackDeclarations(read).fps, null);
+  assert.equal(costOnCalibratedHost().loadForCandidate(candidate(), await fileOf(read)).costSec, null);
 });
 
 // ---------------------------------------------------------------------------
@@ -146,29 +145,30 @@ function laputaWithoutDefaultDuration() {
   };
 }
 
-/** What the plan declares for these bytes, read as the plan reads them: tracks, media info, then the declarations. */
-async function declaredFrom(file) {
+/** What the plan reads from these bytes, as the plan reads them: tracks and media info. */
+async function readFrom(file) {
   const params = { sourceKey: "laputa", fileIndex: 0, fileSize: file.length, label: "Laputa_the_Castle_in_the_Sky.mkv",
     readRange: async (start, end) => file.subarray(start, end + 1) };
   const result = await readPlaybackDeclarations(new ContainerOrchestrator(), params, { info() {} });
   assert.equal(result.kind, "result", JSON.stringify(result));
-  return playbackDeclarations({ ...result.value, media: { ...result.value.media, bitrateKbps: BITRATE_KBPS } });
+  return { ...result.value, media: { ...result.value.media, bitrateKbps: BITRATE_KBPS } };
 }
 
 test("the plan declares the picture rate of the Laputa shape from its first blocks, within a tick of the true one", async () => {
   const { file, window } = laputaWithoutDefaultDuration();
-  const facts = await declaredFrom(file);
+  const facts = playbackDeclarations(await readFrom(file));
   const span = (Math.max(...window) - Math.min(...window)) * TICK_SECONDS;
   assert.ok(Math.abs(facts.fps - FILM_TRUE_FPS) <= (FILM_TRUE_FPS * TICK_SECONDS) / span, `fps was ${facts.fps}`);
   assert.equal(facts.video.fpsSource, "frame timestamps");
 });
 
 test("a 360x240 libx264 candidate of the Laputa shape with no DefaultDuration costs the decode of its source plus its encode", async () => {
-  const facts = await declaredFrom(laputaWithoutDefaultDuration().file);
+  const read = await readFrom(laputaWithoutDefaultDuration().file);
+  const facts = playbackDeclarations(read);
   assert.deepEqual([facts.videoWidth, facts.videoHeight, facts.bitrateKbps], [WIDTH, HEIGHT, BITRATE_KBPS]);
-  const source = sourceDecodeCharacteristics(mediaInfoOf(facts));
+  const source = sourceDecodeCharacteristics(await mediaInfoOf(read));
   assert.notEqual(source, null, "a decode cost exists");
-  const load = costOnCalibratedHost().loadForCandidate(candidate(), fileOf(facts));
+  const load = costOnCalibratedHost().loadForCandidate(candidate(), await fileOf(read));
   assert.ok(load.costSec > 0, `costSec was ${load.costSec}`);
   const decodeSec = MPEG2_DECODE_MODEL.pixelTerm * ((WIDTH * HEIGHT * facts.fps) / 1e6) + MPEG2_DECODE_MODEL.bitrateTerm * (BITRATE_KBPS / 1000);
   assert.ok(Math.abs(load.costSec - (decodeSec + 1 / ENCODE_SPEED)) < 1e-9, `costSec was ${load.costSec}`);

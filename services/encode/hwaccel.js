@@ -26,7 +26,7 @@ import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { fitDecodeCost } from "./decode-cost-fit.js";
+import { decodeCostOf, fitDecodeCost } from "./decode-cost-fit.js";
 import { penaltiesFrom } from "./contention.js";
 import { fileURLToPath } from "node:url";
 import {
@@ -459,17 +459,13 @@ export async function detectTonemapSupport({ ffmpegBin, logger, startupProcesses
 // term the data does not determine can be refused instead of published as a
 // zero that looks measured. See `assets/calibration/NOTICE.md`.
 //
-// One set PER CODEC FAMILY, because a family is what the model describes. The
-// fit used to be H.264 only, while a video that has to be RE-ENCODED is by
-// definition one the browser could not play — which is to say HEVC, 10-bit or
-// AV1 — and those decode dearer per pixel on the same box. Pricing them with
-// H.264 constants is the one case the model is always asked about and was never
-// measured on.
+// One set PER CODEC FAMILY, because a family is what the model describes, and a
+// source is priced with its own family's terms (`decodeCostOf`). A video that
+// has to be RE-ENCODED is one the browser could not play, and codecs do not
+// cost the same per pixel on one machine.
 //
-// A family that has no set of its own is priced with H.264's, which is what
-// happened to every family before this; the line says so rather than implying
-// it. AV1 has no set yet: the survey of 2026-07-10 found it rare where HEVC was
-// 18 % of releases, so it waits for the same treatment.
+// A family that has no set of its own is priced with H.264's, and the log says
+// so. AV1 has a set of 8-bit clips only.
 const CALIBRATION_SETS = {
   h264: [
     "cal-h264-1080-hi.mp4",
@@ -492,9 +488,8 @@ const CALIBRATION_SETS = {
     "cal-hevc10-480-lo.mp4"
   ],
   // MPEG-4 Part 2 is what XviD and DivX releases carry — about 8 % of the
-  // releases surveyed on 2026-07-10 — and it was priced as H.264 until these
-  // (torrent-tv/meta#3). MPEG-2 is what DVD rips carry, AV1 a growing share of
-  // recent releases. VC-1 has no set: ffmpeg has no VC-1 encoder to make one.
+  // releases surveyed on 2026-07-10 (torrent-tv/meta#3). MPEG-2 is what DVD
+  // rips carry, AV1 a growing share of recent releases. VC-1 has no set: ffmpeg has no VC-1 encoder to make one.
   mpeg4: [
     "cal-mpeg4-1080-hi.mp4",
     "cal-mpeg4-1080-lo.mp4",
@@ -603,11 +598,9 @@ function parseClipCharacteristics(stderr) {
  * version made on this host. Any source is then priced from figures the probe
  * already has — nothing is added to a session's cold start.
  *
- * They are also properties of the CODEC, and the clips are H.264: HEVC, AV1 and
- * 10-bit decode dearer per pixel on the same machine, and a source that has to
- * be re-encoded is by definition one this browser could not play, which is
- * usually not H.264. So the fit is optimistic exactly there. Closing that needs
- * clips in those codecs, and is its own roadmap item.
+ * They are also properties of the CODEC: the clips are fitted per codec family
+ * (`CALIBRATION_SETS`), a source is priced with the terms of its own family, and
+ * a family with no clips, or whose clips did not fit, with the H.264 terms.
  *
  * @param {{ ffmpegBin: string, logger?: import("../../utils/logger.js").ProxyLogger, clipsDir?: string }} options
  * @returns {Promise<{ pixelTerm: number, bitrateTerm: number, constantTerm: number } | null>}
@@ -1230,10 +1223,11 @@ function decodePipedStream(ffmpegBin, stream, logger = null, processorCores = nu
 /**
  * How many times realtime this host can DECODE a source of these
  * characteristics, from the startup fit. `null` when the fit is unavailable or
- * the source figures are not known.
+ * the source figures are not known. The terms are those of the source's codec
+ * family (`decodeCostOf`).
  *
- * @param {{ pixelTerm: number, bitrateTerm: number, constantTerm: number } | null} model
- * @param {{ megapixelsPerSecond: number, megabitsPerSecond: number }} source
+ * @param {{ pixelTerm: number, bitrateTerm: number, constantTerm: number, families?: object } | null} model
+ * @param {{ megapixelsPerSecond: number, megabitsPerSecond: number, codec?: string | null, bitDepth?: number | null }} source
  * @returns {number | null}
  */
 export function decodeSpeedFor(model, source) {
@@ -1245,7 +1239,7 @@ export function decodeSpeedFor(model, source) {
   if (!Number.isFinite(pixels) || pixels <= 0 || !Number.isFinite(bits) || bits < 0) {
     return null;
   }
-  const cost = model.pixelTerm * pixels + model.bitrateTerm * bits + model.constantTerm;
+  const cost = decodeCostOf(model, source);
   if (!(cost > 0)) {
     return null;
   }
@@ -1282,9 +1276,9 @@ export function predictedRealtimeSpeed({
   }
   const encodeSpeed = encodePixelsPerSec / outputPixelsPerSec;
   // What this very file has been seen to cost, when it has been: the clips are
-  // H.264 and a source that has to be re-encoded usually is not, so a figure
-  // taken from the encoder actually running on THIS source beats any model of
-  // a stand-in. It arrives seconds into playback and replaces the estimate.
+  // stand-ins, and a codec with none is priced as H.264, so a figure taken from
+  // the encoder actually running on THIS source beats any model of a stand-in.
+  // It arrives seconds into playback and replaces the estimate.
   const decodeSpeed = Number.isFinite(observedDecodeCostSec) && observedDecodeCostSec > 0
     ? 1 / observedDecodeCostSec
     : (source ? decodeSpeedFor(decodeModel, source) : null);

@@ -24,7 +24,7 @@ import { trackChoicesOf } from "../viewer/segment-demands.js";
 import { softwareDescriptor } from "../encode/hwaccel.js";
 import { resolveSegmentFormat } from "../encode/segment-formats/index.js";
 import { Timelines } from "../encode/output/Timeline.js";
-import { SourceFiles } from "../media/SourceFile.js";
+import { PICTURE_RATE_SOURCE, SourceFiles } from "../media/SourceFile.js";
 import { SegmentStore } from "../storage/segment-store/SegmentStore.js";
 import { EncodeCost } from "../encode/quality/EncodeCost.js";
 import { QualityOffer } from "../encode/quality/QualityOffer.js";
@@ -368,9 +368,12 @@ export function wireOutputs({
         return;
       }
       const alone = Number(qualityStateOf(session).lastAloneSpeed);
+      // A picture rate that is only the whole file's bound is heavier than the
+      // picture: a speed filed under it would count as seen on harder material.
+      const bounded = session.file?.pictureRate?.source === PICTURE_RATE_SOURCE.FILE_BOUND;
       parts.localObservations.noteEncode({
         spec: session.spec,
-        content: contentOf(session.file),
+        content: bounded ? null : contentOf(session.file),
         aloneSpeedX: Number.isFinite(alone) && alone > 0 ? alone : null,
         segmentKbps: segmentRatesOf(session)
       });

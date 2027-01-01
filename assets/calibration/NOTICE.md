@@ -134,7 +134,6 @@ machine — which is the thing being measured. Measured on a desktop 2026-08-20,
 1080p at ~5.8 Mbit/s: 7.7x as 8-bit HEVC and 6.3x as 10-bit, so it is a real
 difference and not a rounding.
 
-AV1 has no set yet. The release survey of 2026-07-10 found it rare where HEVC
-was 18 %, so it is priced as H.264 until it is worth the startup seconds — and
-the log says which families were measured and which are falling back, rather
-than leaving it to be inferred.
+AV1 has a set of 8-bit clips (`cal-av1-*`, listed above). A family that was not
+measured is priced as H.264, and the log says which families were measured and
+which are falling back, rather than leaving it to be inferred.

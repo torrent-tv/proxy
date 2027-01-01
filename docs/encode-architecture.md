@@ -382,7 +382,8 @@ the picture that owns the prepared output and the picture currently on screen.
    `EncodeCost.presetSpeedOf`: the startup measurement of that mode at this
    frame, this file's decoding as measured on it, the family's other work and
    the share of the machine left to encoders — and no faster than that mode
-   was seen running alone here on comparable material, so a setting a viewer
+   was seen running alone here on comparable material (see
+   `encode/LocalObservations.js` below), so a setting a viewer
    was moved off is not priced back above realtime. Then over a run, its open
    included: `effectiveSpeed = film / (open + film / processing)`
    (`quality/effective-speed.js`), at this output's measured open and the
@@ -1243,7 +1244,11 @@ not forecast future changes in host load.
 `encode/LocalObservations.js` stores observations from admitted encodes in the
 proxy's `local-observations.json`. It keeps speed without competing encodes,
 average and peak segment rates, output preparation time and the viewer buffer at
-a transition. A matching fingerprint is required. These observations refine
+a transition. A matching fingerprint is required. A speed applies only to a
+source of comparable material: the same codec, bit depth, size and picture rate
+(`megapixelsPerSecond`), with a bitrate no higher than the one it was seen on.
+No speed is filed for a picture whose rate is only bounded by the whole file's;
+its segment rates are filed as for any other. These observations refine
 output cost, the peak estimate of an unbounded hardware encoder and transition
 preparation timing; an empty or stale file leaves the base policy in force.
 

@@ -126,9 +126,11 @@ was refused (torrent-tv/meta#239).
 A video track's picture rate is a fact its container reader writes once, on the
 `VideoTrack`, with where it came from (`fpsSource`); everything else reads it through
 `playbackDeclarations` and keeps no copy (torrent-tv/meta#520). Decoding is priced on it
-(`sourceDecodeCharacteristics`). Every video track the proxy can play has one, so no
-re-encode is refused for a frame rate: `missingDecodeInputs` names only `size` and
-`bitrate`. The order of sources is a statement first, the most exact first, then a
+(`sourceDecodeCharacteristics`), on the picture's size, its own rate (`sourcePictureRate`: the track's rate, else the
+file's minus the soundtracks', else the file's) and the codec family and depth (`decodeCostOf`); the planner states
+these facts once for the offer and for the session (torrent-tv/meta#540). Every video
+track the proxy can play has a frame rate, so no re-encode is refused for one:
+`missingDecodeInputs` names only `size` and `bitrate`. The order of sources is a statement first, the most exact first, then a
 measurement, the cheapest first; a file that states its rate costs no byte more than
 before:
 

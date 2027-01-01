@@ -46,7 +46,8 @@ export function playbackDeclarations({ tracks, media, fileBytes = null }) {
     fps: video?.fps ?? null, fpsSource: video?.fpsSource ?? null, isHdr: video?.isHdr ?? false, bitDepth: video?.bitDepth ?? null,
     // The picture's own average, where the container states it per track.
     videoBitrateKbps: video?.bitrateKbps ?? null,
-    // The measured whole-file average prices decoding; it never addresses packets.
+    // The whole file's average. Decoding is priced on the picture's own rate
+    // (`sourcePictureRate`), which this bounds or completes; it never addresses packets.
     bitrateKbps: Number.isFinite(media.bitrateKbps) ? media.bitrateKbps
       : Number.isSafeInteger(fileBytes) && fileBytes > 0 && media.durationSeconds > 0
         ? fileBytes * 8 / media.durationSeconds / 1000 : null,

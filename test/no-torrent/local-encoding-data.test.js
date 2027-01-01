@@ -299,7 +299,7 @@ test("what is kept applies only on the configuration it was seen on, and survive
   const filePath = path.join(directory, "local-observations.json");
   try {
     const first = new LocalObservations({ fingerprint: FINGERPRINT, filePath });
-    const content = { codec: "hevc", bitDepth: 10, width: 1920, height: 1080, megabitsPerSecond: 8 };
+    const content = { codec: "hevc", bitDepth: 10, width: 1920, height: 1080, megabitsPerSecond: 8, megapixelsPerSecond: 50 };
     first.noteEncode({ spec: specAt(), content, aloneSpeedX: 1.7, segmentKbps: { averageKbps: 2100, peakKbps: 3900 } });
     first.notePreparation({ spec: specAt(), seconds: 6.5, bufferedSec: 41 });
 
@@ -398,7 +398,7 @@ test("first-frame retention excludes older outcomes without measured stages", ()
 
 test("a speed seen on easier material is not applied to harder material, and the slowest comparable one is used", () => {
   const observations = new LocalObservations({ fingerprint: FINGERPRINT, filePath: "" });
-  const light = { codec: "hevc", bitDepth: 10, width: 1920, height: 1080, megabitsPerSecond: 4 };
+  const light = { codec: "hevc", bitDepth: 10, width: 1920, height: 1080, megabitsPerSecond: 4, megapixelsPerSecond: 50 };
   const heavy = { ...light, megabitsPerSecond: 12 };
   observations.noteEncode({ spec: specAt(), content: light, aloneSpeedX: 2.4, segmentKbps: null });
   assert.equal(observations.slowestAloneSpeed(specAt(), heavy), null, "a lighter source says nothing about a heavier one");
@@ -406,6 +406,62 @@ test("a speed seen on easier material is not applied to harder material, and the
   assert.equal(observations.slowestAloneSpeed(specAt(), light), 1.3, "both apply to the lighter source, and the slower wins");
   assert.equal(observations.slowestAloneSpeed(specAt(), { ...light, codec: "h264" }), null, "another codec is not comparable");
   assert.equal(observations.slowestAloneSpeed(specAt({ preset: "fast" }), light), null, "another mode is not this one");
+});
+
+test("a content without a picture rate is not filed", () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "ttv-observations-"));
+  const filePath = path.join(directory, "local-observations.json");
+  try {
+    const observations = new LocalObservations({ fingerprint: FINGERPRINT, filePath });
+    const content = { codec: "hevc", bitDepth: 10, width: 1920, height: 1080, megabitsPerSecond: 8 };
+    observations.noteEncode({ spec: specAt(), content, aloneSpeedX: 1.7, segmentKbps: { averageKbps: 2100, peakKbps: 3900 } });
+    assert.deepEqual(JSON.parse(readFileSync(filePath, "utf8")).entries.speed, {});
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("a picture rate of zero or infinity files no speed", () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "ttv-observations-"));
+  const filePath = path.join(directory, "local-observations.json");
+  try {
+    const observations = new LocalObservations({ fingerprint: FINGERPRINT, filePath });
+    const content = { codec: "hevc", bitDepth: 10, width: 1920, height: 1080, megabitsPerSecond: 8 };
+    for (const megapixelsPerSecond of [0, Infinity]) {
+      observations.noteEncode({ spec: specAt(), content: { ...content, megapixelsPerSecond }, aloneSpeedX: 1.7,
+        segmentKbps: { averageKbps: 2100, peakKbps: 3900 } });
+      assert.deepEqual(JSON.parse(readFileSync(filePath, "utf8")).entries.speed, {},
+        `filed at ${megapixelsPerSecond} megapixels per second`);
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("a content without a picture rate is compared with no reading", () => {
+  const observations = new LocalObservations({ fingerprint: FINGERPRINT, filePath: "" });
+  const rated = { codec: "hevc", bitDepth: 10, width: 1920, height: 1080, megabitsPerSecond: 8, megapixelsPerSecond: 50 };
+  const { megapixelsPerSecond, ...unrated } = rated;
+  observations.noteEncode({ spec: specAt(), content: rated, aloneSpeedX: 1.7, segmentKbps: null });
+  assert.equal(observations.slowestAloneSpeed(specAt(), unrated), null);
+});
+
+test("a stored reading without a picture rate applies to no source", () => {
+  const directory = mkdtempSync(path.join(os.tmpdir(), "ttv-observations-"));
+  const filePath = path.join(directory, "local-observations.json");
+  const software = configurationKeyOf(FINGERPRINT, { name: "libx264", kind: "software" });
+  const rated = { codec: "hevc", bitDepth: 10, width: 1920, height: 1080, megabitsPerSecond: 8, megapixelsPerSecond: 50 };
+  const { megapixelsPerSecond, ...unrated } = rated;
+  try {
+    const modeKey = new LocalObservations({ fingerprint: FINGERPRINT, filePath: "" }).modeKeyOf(specAt());
+    writeFileSync(filePath, JSON.stringify({ version: 1,
+      entries: { speed: { [modeKey]: [{ content: unrated, speedX: 1.7, at: 1 }] } } }));
+    const observations = new LocalObservations({ fingerprint: FINGERPRINT, filePath });
+    observations.load([software]);
+    assert.equal(observations.slowestAloneSpeed(specAt(), rated), null);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test("an encoder with no bound of its own takes the peak seen, as an estimate and never as a bound", () => {
@@ -436,7 +492,7 @@ test("a file of another shape is not read as observations", () => {
 test("what an encode was made from is described by the file's own facts", () => {
   assert.deepEqual(
     contentOf({ width: 1920, height: 1080, decode: { codec: "hevc", bitDepth: 10, megabitsPerSecond: 8, megapixelsPerSecond: 50 } }),
-    { codec: "hevc", bitDepth: 10, width: 1920, height: 1080, megabitsPerSecond: 8 }
+    { codec: "hevc", bitDepth: 10, width: 1920, height: 1080, megabitsPerSecond: 8, megapixelsPerSecond: 50 }
   );
   assert.equal(contentOf({ width: 0, height: 0, decode: null }), null);
 });

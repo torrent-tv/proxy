@@ -721,6 +721,21 @@ export function createPlaybackPlanner({
           operation?.mark("milestone", { mark: "branch-selected", reason: "dependency-pending", count: inventory.pendingFileIndexes.length });
         }
         ensureCurrent();
+        // The picture facts decoding and the link are priced on, said once: the
+        // first offer and the media info a session learns from must not differ.
+        const pictureFacts = {
+          width: videoFacts.width,
+          height: videoFacts.height,
+          fps: videoFacts.fps,
+          bitrateKbps: probe.bitrateKbps,
+          videoBitrateKbps: probe.videoBitrateKbps,
+          audioTracks: probe.audioTracks,
+          // Which family of the decode measurement prices this source. A video
+          // that has to be re-encoded is one the browser could not play, so it
+          // is usually NOT H.264, and H.264 constants are wrong for it.
+          codec: videoCodec,
+          bitDepth: videoFacts.bitDepth
+        };
         const plan = {
           mode: requiresTranscode ? "hls" : "direct",
           directUrl,
@@ -763,17 +778,7 @@ export function createPlaybackPlanner({
           // does, as the host learns what this source costs. Stripped on the way
           // out — it is not part of the plan the browser is given.
           mediaInfoForOffer: {
-            width: videoFacts.width,
-            height: videoFacts.height,
-            fps: videoFacts.fps,
-            bitrateKbps: probe.bitrateKbps,
-            videoBitrateKbps: probe.videoBitrateKbps,
-            audioTracks: probe.audioTracks,
-            // Which family of the decode measurement prices this source. A video
-            // that has to be re-encoded is one the browser could not play, so it
-            // is usually NOT H.264, and H.264 constants are wrong for it.
-            codec: videoCodec,
-            bitDepth: videoFacts.bitDepth,
+            ...pictureFacts,
             // Which file this is, so the offer can be answered from what an
             // encoder has already learned about THIS source rather than from the
             // startup clips — the same correction a live session applies.
@@ -804,15 +809,9 @@ export function createPlaybackPlanner({
             videoCodec: plan.videoCodec,
             audioCodec: plan.audioCodec,
             durationSeconds: durationSeconds,
-            width: videoFacts.width,
-            height: videoFacts.height,
-            bitrateKbps: probe.bitrateKbps,
-            videoBitrateKbps: probe.videoBitrateKbps,
-            audioTracks: probe.audioTracks,
-            fps: videoFacts.fps,
+            ...pictureFacts,
             startTime: probe.startTimeSeconds,
             isHdr: videoFacts.isHdr,
-            bitDepth: videoFacts.bitDepth,
             // Retain every declared stream count for failed-run diagnostics.
             streamCounts: probe.streamCounts
           });

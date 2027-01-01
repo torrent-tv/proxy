@@ -58,8 +58,10 @@ import { contentionPenalty } from "../contention.js";
 import { ENCODE_RUN_STATE, liveRunsOf, processCanBeSignalled } from "../encode-run-state.js";
 import { canSustainOutput, chooseSoftwareEncodeSettings, speedBar, unpricedDecodeReason } from "../hwaccel.js";
 import { throughputAt } from "../throughput.js";
+import { pricedFamilyOf } from "../decode-cost-fit.js";
 import { computeOutputDimensions, TRANSCODE_FPS } from "../args.js";
 import { logger } from "../../../utils/logger.js";
+import { escapeLogLine } from "../../../utils/log-line.js";
 import { qualityStateOf } from "./OutputQualityState.js";
 import { audioReadingFor } from "../audio-work-rate.js";
 import { effectiveSpeed } from "./effective-speed.js";
@@ -1334,7 +1336,10 @@ export class EncodeCost {
       const unpriced = decodeCostSec === null ? unpricedDecodeReason({ decodeModel: this.#host().decodeModel, source, missingDecode }) : null;
       const decoding = decodeCostSec !== null ? `${decodeCostSec.toFixed(4)} s per second, measured on this file`
         : unpriced !== null ? `unpriced: ${unpriced}`
-          : `priced from the startup model at ${source.megapixelsPerSecond.toFixed(2)} Mpx/s and ${source.megabitsPerSecond.toFixed(2)} Mbit/s`;
+          : `priced from the startup model at ${source.megapixelsPerSecond.toFixed(2)} Mpx/s and ${source.megabitsPerSecond.toFixed(2)} Mbit/s` +
+            // The codec's name can be an AVI's own four bytes.
+            `; decode family ${pricedFamilyOf(this.#host().decodeModel, source)} for ` +
+            `${source.codec ? escapeLogLine(source.codec) : "unnamed codec"}${source.bitDepth ? ` ${source.bitDepth}-bit` : ""}`;
       logger.info(`encode choice: ${choice.width}x${choice.height}@${Number(outputFps).toFixed(3)} ${choice.preset} against ${choice.bar.toFixed(2)}x; ` +
         `priced ${priced}; ${opened}decoding ${decoding}; ` +
         `machine ${availability?.known ? `${Math.round(availability.share * 100)}% to spare` : "share unknown"}; ` +

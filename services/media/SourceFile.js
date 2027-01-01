@@ -33,7 +33,8 @@
 
 /**
  * What a source does not state that its decoding cost is priced on, in this
- * order: its `size` (width or height not greater than 0) and its `bitrate`.
+ * order: its `size` (width or height not greater than 0) and its `bitrate`
+ * (the picture's rate, {@link sourcePictureRate}, is unknown).
  * Empty when the cost can be priced. A frame rate is not named: no video track
  * the proxy plays is left without one (the container reader, then the complete
  * packet index state it; `read-playback-declarations.js`), so a refusal never
@@ -41,7 +42,7 @@
  * rate, which only a fake can make, still has no decode figures
  * ({@link sourceDecodeCharacteristics}).
  *
- * @param {{ width: number | null, height: number | null, fps: number | null, bitrateKbps: number | null } | null} mediaInfo
+ * @param {{ width: number | null, height: number | null, fps: number | null, bitrateKbps: number | null, videoBitrateKbps?: number | null, audioTracks?: Array<{ bitrateKbps?: number | null }> } | null} mediaInfo
  * @returns {string[]}
  */
 export function missingDecodeInputs(mediaInfo) {
@@ -49,7 +50,7 @@ export function missingDecodeInputs(mediaInfo) {
   if (!(Number(mediaInfo?.width) > 0) || !(Number(mediaInfo?.height) > 0)) {
     missing.push("size");
   }
-  if (!(Number(mediaInfo?.bitrateKbps) > 0)) {
+  if (sourcePictureBitrateKbps(mediaInfo) === null) {
     missing.push("bitrate");
   }
   return missing;
@@ -62,9 +63,11 @@ export function missingDecodeInputs(mediaInfo) {
  * The codec and bit depth travel with the rates because they decide WHICH
  * measurement applies: the model is fitted per codec family, and a video that
  * has to be re-encoded is by definition one the browser could not play — HEVC,
- * 10-bit — which is exactly where H.264 constants are wrong.
+ * 10-bit — which is exactly where H.264 constants are wrong. The rate is the
+ * picture's own ({@link sourcePictureRate}): the clips the model is fitted on
+ * are read by their video stream's rate.
  *
- * @param {{ width: number | null, height: number | null, fps: number | null, bitrateKbps: number | null, codec?: string | null, bitDepth?: number | null } | null} mediaInfo
+ * @param {{ width: number | null, height: number | null, fps: number | null, bitrateKbps: number | null, videoBitrateKbps?: number | null, audioTracks?: Array<{ bitrateKbps?: number | null }>, codec?: string | null, bitDepth?: number | null } | null} mediaInfo
  * @returns {{ megapixelsPerSecond: number, megabitsPerSecond: number, codec: string, bitDepth: number | null } | null}
  */
 export function sourceDecodeCharacteristics(mediaInfo) {
@@ -74,7 +77,7 @@ export function sourceDecodeCharacteristics(mediaInfo) {
   const width = Number(mediaInfo.width);
   const height = Number(mediaInfo.height);
   const fps = Number(mediaInfo.fps);
-  const kbps = Number(mediaInfo.bitrateKbps);
+  const kbps = sourcePictureBitrateKbps(mediaInfo);
   const depth = Number(mediaInfo?.bitDepth);
   return {
     megapixelsPerSecond: (width * height * fps) / 1e6,

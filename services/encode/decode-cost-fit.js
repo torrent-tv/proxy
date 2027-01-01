@@ -353,20 +353,32 @@ export function decodeFamilyOf(source) {
 }
 
 /**
+ * Which family's terms of this model price a source: the family of its codec and
+ * depth when the model has it, and `h264` otherwise.
+ *
+ * @param {{ families?: Record<string, DecodeCostModel> } | null} model
+ * @param {{ codec?: string | null, bitDepth?: number | null }} source
+ * @returns {string}
+ */
+export function pricedFamilyOf(model, source) {
+  const family = decodeFamilyOf(source);
+  return model?.families?.[family] ? family : "h264";
+}
+
+/**
  * What a model prices one source at.
  *
  * The model may carry a set of per-family fits (`families`) alongside the H.264
- * terms it also spreads at the top level, which is what a caller that knows
- * nothing about codecs still reads. When the source names a codec and that
- * family was measured, its own constants are used.
+ * terms it also spreads at the top level. A source is priced with the terms of
+ * the family {@link pricedFamilyOf} names; a model with no `families` prices
+ * every source with its top-level terms.
  *
  * @param {DecodeCostModel & { families?: Record<string, DecodeCostModel> }} model
  * @param {{ megapixelsPerSecond: number, megabitsPerSecond: number, codec?: string | null, bitDepth?: number | null }} source
  * @returns {number} Seconds of work per second of content.
  */
 export function decodeCostOf(model, source) {
-  const family = decodeFamilyOf(source);
-  const terms = model?.families?.[family] ?? model;
+  const terms = model?.families?.[pricedFamilyOf(model, source)] ?? model;
   return (
     terms.pixelTerm * source.megapixelsPerSecond +
     terms.bitrateTerm * source.megabitsPerSecond +

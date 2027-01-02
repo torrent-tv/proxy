@@ -16,6 +16,7 @@ import { createAuditBindingBudget, projectOperations, unmappedProducers } from "
 import { buildPhysical, MAX_TRAVERSAL } from "../../scripts/first-frame-trace/physical.js";
 import { atOnlyConflict, crossClock, ownerReceipts, transferParse, viewer } from "./fixtures/first-frame-trace/causal/tapes.js";
 import { scene } from "./fixtures/first-frame-trace/integration-601/tapes.js";
+import { subtitleGate } from "./fixtures/first-frame-trace/causal/subtitle-gate.js";
 
 const script = fileURLToPath(new URL("../../scripts/check-first-frame-trace.mjs", import.meta.url));
 const guard = fileURLToPath(new URL("./support/refuse-torrent.cjs", import.meta.url));
@@ -666,4 +667,46 @@ test("late old-scope native cut invalidates immutable input carry across a resum
   finish(prepared, output, 8, next);
   finish(prepared, whole, 800);
   assert.deepEqual(reconstruct(output, expected), reconstruct(whole, expected));
+});
+
+const R6_CHUNK = { timeout };
+for (const label of ["seek", "subtitle"]) test("R6 compact resumed native action prefix retains exact " + label + " proof", R6_CHUNK, t => {
+  const seek = scene({ kind: "seek" });
+  seek.scenario.producerVersions.contract = "0.23.0";
+  const intent = seek.browser.find(row => row.event === "frame-observation" && row.phase === "intent");
+  const ack = seek.browser.find(row => row.event === "frame-observation" && row.phase === "report-acknowledged");
+  intent.seekId = "previous-seek";
+  const s = subtitleGate(), browser = s.rows.filter(row => row.producer === "browser"), proxy = s.rows.filter(row => row.producer === "proxy");
+  const capture = records => ({ format: "typed-v2", mode: "stream", owners: [{ incarnation: records[0].incarnation }] });
+  const subtitle = { browser, proxy, scenario: { version: 1, producerVersions: { proxy: "2.124.2", contract: "0.23.0", server: "0.79.13", addon: null },
+    captures: { browser: capture(browser), proxy: capture(proxy) }, actions: [s.v.selected] } };
+  const seen = (op, row) => op.evidence.some(loc => loc.owner === row.incarnation && loc.sequence === row.sequence);
+  {
+    const tape = label === "seek" ? seek : subtitle;
+    const prepared = prepare(t, tape), output = join(prepared.dir, label);
+    const first = invoke(prepared, output, 3);
+    accepted(first); assert.equal(first.runStatus, "pending");
+    const initial = committed(output)[0], digest = sha(readFileSync(join(initial.directory, "descriptor.json")));
+    const final = finish(prepared, output, 8, first);
+    assert.equal(sha(readFileSync(join(initial.directory, "descriptor.json"))), digest);
+    const cuts = committed(output).flatMap(commit => rows(commit.directory, commit.descriptor, "cuts"));
+    assert.equal(cuts.length, final.progress.prospectiveTotal);
+    const terminal = cuts.find(cut => cut.kind === "terminal");
+    assert.ok(terminal, label);
+    if (label === "seek") {
+      const earlier = cuts.find(cut => cut.sequence === intent.sequence);
+      assert.ok(earlier && !earlier.facts.operations.some(op => op.key === "S1.1" && seen(op, ack)));
+      const original = terminal.facts.operations.find(op => op.key === "S1.1" && seen(op, intent));
+      assert.ok(original && seen(original, ack)); assert.equal(original.identity.seekId, "previous-seek");
+      assert.deepEqual([original.work, original.service], [null, null]);
+    } else {
+      const earlier = cuts.find(cut => cut.sequence === s.first.evaluated.sequence);
+      assert.ok(earlier && !earlier.facts.operations.some(op => ["C3", "SubVeto"].includes(op.key) && op.applicability === "excluded"));
+      for (const key of ["C3", "SubVeto"]) {
+        const excluded = terminal.facts.operations.find(op => op.key === key && op.applicability === "excluded");
+        assert.ok(excluded, key); assert.deepEqual([excluded.work, excluded.service], [null, null]);
+        assert.ok(seen(excluded, s.ready.evaluated));
+      }
+    }
+  }
 });

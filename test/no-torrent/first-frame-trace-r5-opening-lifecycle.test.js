@@ -224,3 +224,103 @@ test("a conflicting native input edge retracts its original association instead 
   assert.ok(result.diagnostics.some(d => d.code === "missing-operation" && d.row === "A0.1" &&
     d.identity?.revision === 2), "raw attach/end/satisfy records cannot override the conflicting physical association");
 });
+
+const R6_HELD_SOURCE = { timeout };
+function heldSourceAcrossActions({ changeFile = false, changeSource = false, retain = true, held = true, second = null, reusedRegistration = null } = {}) {
+  const v = viewer("r6-held-source-page", { setup: { inputKind: "torrent", source: "retained", connection: "reused" } });
+  const first = openingScope(v), bridge = { ...first, revision: 2 };
+  const original = { row: "A1", op: "original-native-parse", resource: "parse-resource-alias" };
+  const previous = { ...original, scope: first, attempt: "parse-attempt", edge: "parse-original" };
+  v.write(101, "opening-op", { ...original, phase: "start" });
+  v.write(102, "opening-link", { ...previous, phase: "attach" });
+  const parsed = v.write(103, "opening-op", { ...original, phase: "end", outcome: "success" });
+  v.write(104, "opening-link", { ...previous, phase: "satisfy" });
+  const historicalA4 = { row: "A4", op: "historical-registration", resource: "historical-registration-resource" };
+  if (reusedRegistration) {
+    const old = { ...historicalA4, scope: first, attempt: "historical-registration-attempt", edge: "historical-registration-demand", role: "required" };
+    v.write(105, "opening-link", { ...old, phase: "attach" });
+    v.write(105, "opening-op", { ...historicalA4, phase: "dispatch" });
+    v.write(105, "opening-op", { ...historicalA4, phase: "end", outcome: "success" });
+    v.write(105, "opening-link", { ...old, phase: "satisfy" });
+  }
+  v.write(105, "identity", { page: first.page, action: first.action, revision: 1, source: "native-source", file: 0 });
+  v.write(106, "action", { ...v.intent, revision: 2, phase: "revise" });
+  const retained = { ...original, scope: bridge, attempt: "parse-attempt", edge: "prior-native-retain" };
+  v.write(107, "opening-link", { ...retained, phase: "attach" });
+  const kept = retain ? v.write(108, "opening-link", { ...retained, phase: "retain" }) : null;
+  v.write(109, "identity", { page: first.page, action: first.action, revision: 2, source: "native-source", file: 0 });
+  v.write(110, "opening-cut", { scope: bridge, attempt: retained.attempt, kind: "early", originAt: v.origin });
+  v.end(111, "success", { revision: 2 });
+  const next = { ...first, action: "next-native-seek", revision: 1 }, originAt = 120;
+  const selection = { page: next.page, action: next.action, kind: "seek", setup: { route: "hls", seek: "unbuffered", source: "retained", connection: "reused" } };
+  v.write(originAt, "input", { page: next.page, input: "next-native-gesture", kind: "seek", phase: "begin", originAt });
+  v.write(originAt, "action", { page: next.page, action: next.action, revision: 1, kind: "seek", phase: "begin", originAt });
+  v.write(originAt, "identity", { page: next.page, action: next.action, revision: 1, input: "next-native-gesture", consumer: next.consumer });
+  const identity = v.write(121, "identity", { page: next.page, action: next.action, revision: 1,
+    source: changeSource ? "different-native-source" : "native-source", file: changeFile ? 1 : 0 });
+  const op = { row: "A4", op: "current-registration", resource: "registration-resource" };
+  const link = { ...op, scope: next, attempt: "next-attempt", edge: "current-registration-demand", role: "required" };
+  let reusedAttach, reusedKeep;
+  if (reusedRegistration) {
+    const acquired = { ...link, ...historicalA4, edge: "current-retained-registration-demand",
+      ...(reusedRegistration === "wrong-resource" ? { resource: "different-registration-resource" } : {}) };
+    reusedAttach = v.write(122, "opening-link", { ...acquired, phase: "attach" });
+    reusedKeep = v.write(122, "opening-link", { ...acquired, phase: "retain" });
+  }
+  if (!held) v.write(122, "opening-op", { ...op, phase: "start" });
+  const attach = v.write(123, "opening-link", { ...link, phase: "attach" });
+  if (held) v.write(124, "opening-op", { ...op, phase: "milestone", mark: "branch-selected", reason: "already-held" });
+  v.write(125, "opening-op", { ...op, phase: "end", outcome: "success" });
+  const satisfied = v.write(126, "opening-link", { ...link, phase: "satisfy" });
+  const cut = v.write(127, "opening-cut", { scope: next, attempt: link.attempt, kind: "early", originAt });
+  let secondAttach, secondSatisfied;
+  if (second) {
+    const other = { row: "A4", op: "second-registration", resource: "second-registration-resource" };
+    const otherLink = { ...link, ...other, edge: "second-registration-demand", ...(second === "attempt" ? { attempt: "different-attempt" } : {}) };
+    if (second === "fresh") v.write(128, "opening-op", { ...other, phase: "start" });
+    secondAttach = v.write(129, "opening-link", { ...otherLink, phase: "attach" });
+    if (second !== "fresh") v.write(130, "opening-op", { ...other, phase: "milestone", mark: "branch-selected", reason: "already-held" });
+    v.write(131, "opening-op", { ...other, phase: "end", outcome: "success" });
+    secondSatisfied = v.write(132, "opening-link", { ...otherLink, phase: "satisfy" });
+  }
+  v.write(150, "action", { page: next.page, action: next.action, revision: 1, phase: "end", originAt, endedAt: 150, outcome: "success" });
+  v.close();
+  return { v, selection, parsed, kept, identity, attach, satisfied, cut, secondAttach, secondSatisfied, reusedAttach, reusedKeep };
+}
+test("R6 current already-held A4 for exact same selected source and file does not require another A1 parse", R6_HELD_SOURCE, () => {
+  const t = heldSourceAcrossActions();
+  const result = evaluate(t.v.rows, t.selection);
+  assert.equal(result.graph.openingDemand([{ owner: t.kept.incarnation, sequence: t.kept.sequence }]), "retained");
+  assert.equal(result.graph.operationFacts([{ owner: t.attach.incarnation, sequence: t.attach.sequence }]).disposition, "held");
+  assert.ok(!result.diagnostics.some(row => row.code === "missing-operation" && row.row === "A1" && row.identity?.action === t.selection.action));
+  const current = result.operations.find(row => row.key === "A1" && row.identity.action === t.selection.action);
+  assert.ok(current && (current.applicability === "excluded" || current.state === "cached"));
+  for (const witness of [t.parsed, t.kept, t.identity, t.satisfied]) assert.ok(current.evidence.some(loc => seen(loc, witness)));
+  assert.deepEqual([current.work, current.service], [null, null]);
+  const repeated = heldSourceAcrossActions({ second: "equivalent" });
+  const early = evaluate(repeated.v.rows.filter(row => row.sequence <= repeated.cut.sequence), repeated.selection, true);
+  assert.ok(early.operations.some(row => row.key === "A1" && row.identity.action === repeated.selection.action && (row.applicability === "excluded" || row.state === "cached")));
+  const both = evaluate(repeated.v.rows, repeated.selection);
+  for (const member of [repeated.attach, repeated.secondAttach]) assert.equal(both.graph.operationFacts([{ owner: member.incarnation, sequence: member.sequence }]).disposition, "held");
+  assert.ok(!both.diagnostics.some(row => row.code === "missing-operation" && row.row === "A1" && row.identity?.action === repeated.selection.action));
+  const equivalent = both.operations.find(row => row.key === "A1" && row.identity.action === repeated.selection.action);
+  assert.ok(equivalent && (equivalent.applicability === "excluded" || equivalent.state === "cached"));
+  for (const member of [repeated.parsed, repeated.kept, repeated.identity, ...repeated.v.rows.filter(row => ["current-registration", "second-registration"].includes(row.op))]) assert.ok(equivalent.evidence.some(loc => seen(loc, member)), member.op + ":" + member.phase);
+  assert.deepEqual([equivalent.work, equivalent.service], [null, null]);
+  const mixed = heldSourceAcrossActions({ reusedRegistration: "accepted", second: "equivalent" });
+  const joined = evaluate(mixed.v.rows, mixed.selection);
+  assert.equal(joined.graph.openingDemand([{ owner: mixed.reusedKeep.incarnation, sequence: mixed.reusedKeep.sequence }]), "retained");
+  assert.ok(!joined.diagnostics.some(row => row.code === "missing-operation" && row.row === "A1" && row.identity?.action === mixed.selection.action));
+  const heldA1 = joined.operations.find(row => row.key === "A1" && row.identity.action === mixed.selection.action);
+  assert.ok(heldA1 && (heldA1.applicability === "excluded" || heldA1.state === "cached"));
+  for (const member of [mixed.parsed, mixed.kept, mixed.identity, ...mixed.v.rows.filter(row => ["historical-registration", "current-registration", "second-registration"].includes(row.op))]) assert.ok(heldA1.evidence.some(loc => seen(loc, member)), member.op + ":" + member.phase);
+  assert.deepEqual([heldA1.work, heldA1.service], [null, null]);
+  const invalid = heldSourceAcrossActions({ reusedRegistration: "wrong-resource", second: "equivalent" });
+  const rejected = evaluate(invalid.v.rows, invalid.selection);
+  assert.notEqual(rejected.graph.openingDemand([{ owner: invalid.reusedKeep.incarnation, sequence: invalid.reusedKeep.sequence }]), "retained");
+  assert.ok(rejected.diagnostics.some(row => row.row === "A1" && row.code === "missing-operation"));
+  for (const options of [{ changeFile: true }, { changeSource: true }, { retain: false }, { held: false }, { second: "fresh" }, { second: "attempt" }]) {
+    const other = heldSourceAcrossActions(options), negative = evaluate(other.v.rows, other.selection);
+    assert.ok(negative.diagnostics.some(row => row.row === "A1" && row.code === "missing-operation"), JSON.stringify(options));
+  }
+});

@@ -128,10 +128,9 @@ test("a real visible historical stream begin overrides ordinary window, but not 
   assert.ok(index.audit.used < 100 && i.audit.used < 100 && n.audit.used < 100);
 });
 
-function clockTape() {
+function clockTape(lengths = [4604, 4775, 5128, 5745, 6129, 6447]) {
   const v = viewer(page, { kind: "seek", setup: { route: "hls", seek: "buffered" } });
   const pFrom = 13082, wFrom = 14126;
-  const lengths = [4604, 4775, 5128, 5745, 6129, 6447];
   const pRows = Array.from({ length: 13206 }, (_, i) => row(pFrom + i));
   const wRows = Array.from({ length: 14685 }, (_, i) => row(wFrom + i, {}, "worker", worker));
   const pair = (phase, n, browserAt, pAt, wAt) => {
@@ -161,8 +160,8 @@ function clockTape() {
     v.write(receiptAt, "clock", { ...tuple, sentAt, receiptAt, receivedAt, preparedAt, captureStart: receivedAt,
       captureEnd: preparedAt, ageMinMs: 0, ageMaxMs: 50 });
   }
-  const terminal = v.end(800);
-  const end = pair("end", 2, 810, pRows.length - 1, wRows.length - 1);
+  const terminal = v.end(Math.max(800, 180 + lengths.length * 100));
+  const end = pair("end", 2, terminal.at + 10, pRows.length - 1, wRows.length - 1);
   v.close();
   checked([...v.rows, ...pRows, ...wRows]);
   const entries = [...entriesOf(v.rows, "browser"), ...entriesOf([...pRows, ...wRows])];
@@ -279,4 +278,30 @@ test("observational paired sample retains source alias loss without granting rea
   assert.deepEqual(admittedEvidence(index, v.selected, marker, unseenStart, { audit: true }),
     admittedEvidence(oracle, v.selected, marker, unseenStart), "cached valid prefix cannot confer authority on mismatched start locator");
   assert.ok(index.audit.used < 400, "only small actual prefix and keyed facts charged");
+});
+
+const R6_PREFIX = { timeout: 10000 };
+test("R6 ten overlapping native clock endpoints admit only their exact winning prefix within unchanged budget", R6_PREFIX, () => {
+  const lengths = Array.from({ length: 10 }, (_, n) => 6300 + n * 200);
+  const t = clockTape(lengths), largest = lengths.at(-1);
+  const standard = admittedEvidence(evidenceIndex(t.entries, mode), t.v.selected, t.marker, t.captures);
+  const wanted = expected(t.entries, t.pRows.slice(0, largest));
+  assert.deepEqual(standard.entries.filter(e => e.record.incarnation === proxy), wanted);
+  const index = evidenceIndex(t.entries, { audit: true, ...mode });
+  assert.deepEqual(admittedEvidence(index, t.v.selected, t.marker, t.captures, { audit: true }), standard);
+  // 3 charged unique-slot verification visits plus one winning materialization
+  // and bounded witness/endpoint lookups, not ten overlapping array copies.
+  assert.ok(index.audit.used < largest * 5 + 5000, `comparison work ${index.audit.used} for ${largest} verified slots`);
+  const starts = aperture(t.entries, t.start.pr.sequence, t.end.pr.sequence, { startReceipt: t.entries.find(e => e.record === t.start.br) });
+  const previous = index.audit.used;
+  assert.deepEqual(lookup(index, t.boundaries.at(-1), starts), wanted);
+  assert.ok(index.audit.used - previous < 100, "existing explicit array API preserves exact winning materialization");
+  const visibleConflict = { ...t.pRows[1], at: t.boundaries.at(-1).at, job: "later-visible-dispute" };
+  checked([visibleConflict]);
+  const disputed = [...t.entries, { record: visibleConflict, source: { role: "proxy", line: t.pRows.length + t.wRows.length + 1,
+    owner: proxy, sequence: visibleConflict.sequence } }];
+  const conflicting = evidenceIndex(disputed, { audit: true, ...mode });
+  assert.deepEqual(lookup(conflicting, t.boundaries[0], starts), wanted.slice(0, lengths[0]), "earlier native prefix remains exact");
+  assert.deepEqual(lookup(conflicting, t.boundaries.at(-1), starts), [], "later visible conflict retracts whole affected aperture");
+  assert.equal(MAX_CLOCK_COMPARISONS, 100000);
 });

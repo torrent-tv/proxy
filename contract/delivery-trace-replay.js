@@ -62,29 +62,51 @@ const recordKeyOrder = value => {
   return value;
 };
 
-function partition(records, charge, accept) {
+function partition(records, charge, accept, { entryView = false, cohortPage } = {}) {
   const owners = new Map();
   const conflicts = new Map();
-  for (const raw of records) {
+  for (const input of records) {
     charge?.(1);
+    const raw = entryView ? input?.record : input;
     if (validateActualTrace(raw)) continue;
     const record = recordKeyOrder(raw);
-    if (accept && !accept(record)) continue;
+    if (accept && !accept(record, input)) continue;
     const { incarnation, sequence } = record;
-    if (!owners.has(incarnation)) owners.set(incarnation, new Map());
-    const stream = owners.get(incarnation);
+    if (!owners.has(incarnation)) owners.set(incarnation, { stream: new Map(), rows: [], scopes: new Map(), ordered: true, last: 0 });
+    const state = owners.get(incarnation);
+    const { stream } = state;
     const prior = stream.get(sequence);
     if (prior && actualTraceRecordKey(prior) !== actualTraceRecordKey(record)) {
       if (!conflicts.has(incarnation)) conflicts.set(incarnation, new Set());
       conflicts.get(incarnation).add(sequence);
     } else if (!prior) {
+      if (sequence <= state.last) state.ordered = false;
+      state.last = sequence;
       stream.set(sequence, record);
+      state.rows.push(record);
+      // Index the same first-valid native rows, in the same owner order as
+      // the canonical stream. Irrelevant historical cohorts need no rescan.
+      if (cohortPage !== undefined && incarnation !== cohortPage && record.scope) {
+        appendGroup(state.scopes, scopeKey(record.scope), record);
+      }
     }
   }
-  return { streams: new Map([...owners].map(([owner, stream]) => [owner, [...stream.values()].sort(visit(charge, by("sequence")))])), conflicts };
+  const streams = new Map(), slots = new Map();
+  const cohorts = cohortPage === undefined ? null : new Map();
+  for (const [owner, { stream, rows, scopes, ordered }] of owners) {
+    charge?.(1);
+    streams.set(owner, ordered ? rows : rows.sort(visit(charge, by("sequence"))));
+    slots.set(owner, stream);
+    for (const [key, values] of scopes) {
+      charge?.(1);
+      if (!cohorts.has(key)) cohorts.set(key, new Map());
+      cohorts.get(key).set(owner, ordered ? values : values.sort(visit(charge, by("sequence"))));
+    }
+  }
+  return { streams, conflicts, slots, cohorts };
 }
 
-function admitStream(stream, through, conflicts, note, owner, charge) {
+function admitStream(stream, through, conflicts, note, owner, charge, accept) {
   let sequence = 1;
   let previousTime = null;
   let producer = null;
@@ -110,6 +132,7 @@ function admitStream(stream, through, conflicts, note, owner, charge) {
     if ((row.event === "loss" || row.event === "discontinuity") &&
         (row.owner === undefined || row.owner === row.incarnation)) note("capture-gap", { owner }, [row]);
     result.push(row);
+    accept?.(row);
   }
   if (sequence <= through) note("missing-sequence", { owner }, []);
   return result;
@@ -703,16 +726,11 @@ const appendGroup = (map, key, value) => {
 
 // The caller supplies already-admitted evidence and verified native prefix
 // descriptors. Raw continuity never enters the transfer/receipt indexes.
-function prefixAuthority(descriptors, index, browser, slots, cut, charge) {
+function prefixAuthority(descriptors, index, browser, slots, cut, charge, { receipts, publications, interrupted: interruptions }, entryView) {
+  const rawRecord = value => entryView ? value?.record : value;
   const declarations = group(Array.isArray(descriptors) ? descriptors.filter(visit(charge, value => value && typeof value === "object")) : [],
     value => value.owner, charge);
-  const cache = new Map(), checked = new Map(), receipts = new Map(), publications = new Set(), interruptions = new Set();
-  if (declarations.size) for (const row of browser) {
-    charge?.(1);
-    publications.add(publication(row));
-    if (row.event === "capture-checkpoint") appendGroup(receipts, row.checkpoint, row);
-    if (["loss", "discontinuity"].includes(row.event)) interruptions.add(row.owner);
-  }
+  const cache = new Map(), checked = new Map();
   const declaration = owner => declarations.get(owner)?.length === 1 ? declarations.get(owner)[0] : null;
   const validate = owner => {
     if (checked.has(owner)) return checked.get(owner);
@@ -726,20 +744,29 @@ function prefixAuthority(descriptors, index, browser, slots, cut, charge) {
         receipts.get(d.startReceipt.checkpoint)?.length !== 1 || publication(d.startReceipt) > d.at ||
         !matchesCaptureCheckpointReceipt(d.startReceipt, d.proxyStart, d.workerStart)) return null;
     const start = [d.proxyStart, d.workerStart].find(value => value.incarnation === owner);
-    if (!start || start.sequence !== d.fromSequence || !sameRecord(d.records[0], start)) return null;
+    if (!start || start.sequence !== d.fromSequence || !sameRecord(rawRecord(d.records[0]), start)) return null;
     const partner = start.producer === "proxy" ? d.workerStart : d.proxyStart;
     if (interruptions.has(owner) || interruptions.has(partner.incarnation) || index.conflicts.get(owner)?.size ||
         index.conflicts.get(partner.incarnation)?.has(partner.sequence)) return null;
     const logicalPartner = latestBySequence(index.streams.get(partner.incarnation) ?? [], partner.sequence, charge);
     if (logicalPartner?.sequence === partner.sequence && !sameRecord(logicalPartner, partner)) return null;
     const nonces = new Set();
-    let previous = -1, workerSequence = 0;
-    for (const [i, record] of d.records.entries()) {
+    let previous = -1, workerSequence = 0, matched = 0;
+    const logical = index.slots.get(owner);
+    for (let i = 0; i < d.records.length; i++) {
       charge?.(1);
+      const record = rawRecord(d.records[i]);
       if (validateActualTrace(record) || record.incarnation !== owner || record.producer !== start.producer ||
           record.sequence !== d.fromSequence + i || publication(record) < previous || record.event === "stream" ||
           ["loss", "discontinuity"].includes(record.event) && (!record.owner || record.owner === owner || record.owner === partner.incarnation)) return null;
       previous = publication(record);
+      // Raw-only filtered observations establish continuity, not delivery
+      // membership. Match only first-valid canonical logical owner slots.
+      const admitted = logical?.get(record.sequence);
+      if (admitted) {
+        if (!sameRecord(admitted, record)) return null;
+        matched++;
+      }
       if (record.event === "capture-checkpoint") {
         if (!same(record, start, ["capture", "page", "epoch"]) || nonces.has(record.checkpoint) ||
             record.phase === "start" && i !== 0 || record.phase === "end" && i !== d.records.length - 1) return null;
@@ -750,11 +777,7 @@ function prefixAuthority(descriptors, index, browser, slots, cut, charge) {
         nonces.add(record.checkpoint);
       }
     }
-    for (const record of index.streams.get(owner) ?? []) {
-      charge?.(1);
-      if (record.sequence < d.fromSequence || record.sequence > d.throughSequence ||
-          !sameRecord(record, d.records[record.sequence - d.fromSequence])) return null;
-    }
+    if (matched !== (logical?.size ?? 0)) return null;
     const result = { d, start, partner };
     checked.set(owner, result);
     return result;
@@ -775,14 +798,15 @@ function prefixAuthority(descriptors, index, browser, slots, cut, charge) {
     // A native checkpoint boundary itself needs its actual paired browser
     // receipt. Other boundaries have already been admitted by the caller.
     const witnesses = [d.startReceipt, d.proxyStart, d.workerStart];
-    const boundary = d.records.at(-1);
+    const boundary = rawRecord(d.records.at(-1));
     if (boundary.event === "capture-checkpoint" && boundary.phase !== "start") {
       const received = receipts.get(boundary.checkpoint);
       if (received?.length !== 1 || publication(received[0]) > d.at) return null;
       const receipt = received[0];
       const peerRef = boundary.producer === "proxy" ? receipt.worker : receipt.proxy;
       if (peerRef.owner !== partner.incarnation || peerRef.epoch !== partner.epoch) return null;
-      const counterpart = peer ? peer.d.records[peerRef.sequence - peer.d.fromSequence] :
+      const counterpart = peer ? (peerRef.sequence >= peer.d.fromSequence && peerRef.sequence <= peer.d.throughSequence ?
+        rawRecord(peer.d.records[peerRef.sequence - peer.d.fromSequence]) : undefined) :
         (index.streams.get(peerRef.owner) ?? []).find(visit(charge, row => row.sequence === peerRef.sequence));
       if (!counterpart || !(boundary.producer === "proxy" ? matchesCaptureCheckpointReceipt(receipt, boundary, counterpart) :
         matchesCaptureCheckpointReceipt(receipt, counterpart, boundary))) return null;
@@ -794,16 +818,36 @@ function prefixAuthority(descriptors, index, browser, slots, cut, charge) {
   };
 }
 
-function projectPlaylistRetentions(browser, cut, index, slots, precedents, gaps, note, origin, { verifiedPrefixes, charge } = {}) {
-  const current = browser.filter(visit(charge, row => playlistRecord(row) && sameDeliveryScope(row.scope, cut.scope)));
-  const proofs = new Map(), currentPlaylists = new Set();
-  if (!current.length) return { proofs, currentPlaylists };
+const nativeCutKey = row => tuple(row.scope.page, row.scope.action, row.scope.revision, row.scope.generation, row.cut);
+
+// Collect these indexes only from the actual admitted browser order. Direct
+// resolution can populate them while admitting that same order, rather than
+// repeatedly traversing the complete browser aperture.
+function playlistBrowserFacts(cut, { direct = false, verifiedPrefixes } = {}) {
+  const current = [], life = [], slots = new Map(), precedents = new Map();
   const scopes = new Map(), items = new Map(), itemHistory = new Map(), counters = new Map(), oldCuts = new Map(), namedCuts = new Map();
   const historyByAction = new Map(), inputs = new Map(), actions = new Map(), operations = new Map(), selections = new Map();
-  const activeInventory = [], inventories = [];
-  const nativeCutKey = row => tuple(row.scope.page, row.scope.action, row.scope.revision, row.scope.generation, row.cut);
-  for (const row of browser) {
-    charge?.(1);
+  const inventories = [], receipts = new Map(), publications = new Set(), interrupted = new Set();
+  let hasAction = false;
+  const collectAuthority = Array.isArray(verifiedPrefixes) && verifiedPrefixes.length > 0;
+  const add = row => {
+    if (playlistRecord(row) && sameDeliveryScope(row.scope, cut.scope)) current.push(row);
+    if (direct) {
+      slots.set(tuple(row.incarnation, row.sequence), row);
+      if (row.event === "input" || ["action", "identity"].includes(row.event) && row.action === cut.scope.action) {
+        life.push(row);
+        if (row.event === "action") hasAction = true;
+      }
+      if (edgeOf(row, "transfer-accepted", "end") && row.predecessor) {
+        const prior = priorRecord(row, slots);
+        if (prior && currentOwner(row, prior) && witnessRef(row, prior)) precedents.set(row, prior);
+      }
+    }
+    if (collectAuthority) {
+      publications.add(publication(row));
+      if (row.event === "capture-checkpoint") appendGroup(receipts, row.checkpoint, row);
+    }
+    if (["loss", "discontinuity"].includes(row.event)) interrupted.add(row.owner);
     if (row.scope) appendGroup(scopes, scopeKey(row.scope), row);
     if (row.event === "delivery-counter") appendGroup(counters, playlistCounterKey(row), row);
     if (row.event === "delivery-cut") {
@@ -813,7 +857,7 @@ function projectPlaylistRetentions(browser, cut, index, slots, precedents, gaps,
     if (row.event === "action" || row.event === "identity") appendGroup(historyByAction, row.action, row);
     if (row.event === "action") appendGroup(actions, row.action, row);
     if (row.event === "input") appendGroup(inputs, row.input, row);
-    if (!edge(row)) continue;
+    if (!edge(row)) return;
     appendGroup(operations, row.op, row);
     if (row.item !== undefined) {
       appendGroup(items, itemKey(row), row);
@@ -823,7 +867,26 @@ function projectPlaylistRetentions(browser, cut, index, slots, precedents, gaps,
       appendGroup(selections, playlistKey(row), row);
     }
     if (audioInventory(row) && row.scope?.consumer === cut.scope.consumer) inventories.push(row);
+  };
+  return { add, current, life, slots, precedents, scopes, items, itemHistory, counters, oldCuts, namedCuts,
+    historyByAction, inputs, actions, operations, selections, inventories, receipts, publications, interrupted,
+    get hasAction() { return hasAction; } };
+}
+
+function projectPlaylistRetentions(browser, cut, index, slots, precedents, gaps, note, origin, { verifiedPrefixes, charge, facts, entryView = false } = {}) {
+  const proofs = new Map(), currentPlaylists = new Set();
+  if (!facts) {
+    if (!browser.some(visit(charge, row => playlistRecord(row) && sameDeliveryScope(row.scope, cut.scope)))) return { proofs, currentPlaylists };
+    facts = playlistBrowserFacts(cut, { verifiedPrefixes });
+    for (const row of browser) {
+      charge?.(1);
+      facts.add(row);
+    }
   }
+  const { current, scopes, items, itemHistory, counters, oldCuts, namedCuts, historyByAction, inputs, actions,
+    operations, selections, inventories, interrupted } = facts;
+  if (!current.length) return { proofs, currentPlaylists };
+  const activeInventory = [];
   const sourceOrigins = new Map();
   const validSourceOrigin = old => {
     if (!sourceOrigins.has(old)) {
@@ -907,11 +970,12 @@ function projectPlaylistRetentions(browser, cut, index, slots, precedents, gaps,
     candidates.push({ row, parse, body, admission, old, sourceRows });
   }
   // Historical receipts use the same native peer authority as an ordinary
-  // delivery cut. Index only the requested historical scopes once. Never
-  // admit those remote prefixes into the selected current cut's physical work.
+  // delivery cut. Direct resolution already indexed canonical cohorts during
+  // partition; the ordinary cut path groups only these requested scopes.
+  // Neither admits historical prefixes into the selected cut's physical work.
   const cohorts = group(candidates, value => scopeKey(value.old.scope), charge);
-  const remote = new Map();
-  for (const [owner, stream] of index.streams) if (owner !== cut.incarnation) {
+  const remote = index.cohorts ?? new Map();
+  if (!index.cohorts && cohorts.size) for (const [owner, stream] of index.streams) if (owner !== cut.incarnation) {
     for (const value of stream) {
       charge?.(1);
       if (!value.scope || !cohorts.has(scopeKey(value.scope))) continue;
@@ -923,8 +987,7 @@ function projectPlaylistRetentions(browser, cut, index, slots, precedents, gaps,
     }
   }
   const trusted = new Map();
-  const authority = prefixAuthority(verifiedPrefixes, index, browser, slots, cut, charge);
-  const interrupted = new Set(browser.filter(visit(charge, value => ["loss", "discontinuity"].includes(value.event))).map(visit(charge, value => value.owner)));
+  const authority = cohorts.size ? prefixAuthority(verifiedPrefixes, index, browser, slots, cut, charge, facts, entryView) : null;
   for (const [key, cohort] of cohorts) {
     charge?.(1);
     const high = cohort.reduce(visit(charge, (last, value) => value.old.sequence > last.sequence ? value.old : last), cohort[0].old);
@@ -1698,33 +1761,48 @@ function certifiedCut(bound, cut, items, edges, precedents) {
 }
 
 /** Resolve only current native playlist lineage at an actual visible browser slot. */
-export function resolvePlaylistRetentions(records, { scope, throughSequence, originAt, verifiedPrefixes, charge } = {}) {
-  if (!Array.isArray(records) || !hasDeliveryScope(scope) || !ordinal(throughSequence) || throughSequence === 0 ||
+export function resolvePlaylistRetentions(records, options = {}) {
+  return resolvePlaylistRetentionView(records, options);
+}
+
+// Internal checker adapter. Source locators are returned separately from
+// the shared native proof; entries and raw prefix descriptors are already
+// available, so neither needs a second conversion to a record array.
+export function resolvePlaylistRetentionEntries(entries, options = {}) {
+  const sources = new Map();
+  const proof = resolvePlaylistRetentionView(entries, options, sources);
+  return { proof, sources };
+}
+
+function resolvePlaylistRetentionView(records, { scope, throughSequence, originAt, verifiedPrefixes, charge }, sources) {
+  const entryView = sources !== undefined;
+  if (!Array.isArray(records) || !hasDeliveryScope(scope) || !entryView && (!ordinal(throughSequence) || throughSequence === 0) ||
       !Number.isFinite(originAt) || originAt < 0 || charge !== undefined && typeof charge !== "function") return [];
   const candidates = new Map();
-  const index = partition(records, charge, row => {
-    if (row.producer !== "browser") return true;
-    if (row.incarnation !== scope.page || row.sequence > throughSequence) return false;
-    if (playlistRecord(row) && sameDeliveryScope(row.scope, scope) && !candidates.has(row.sequence)) candidates.set(row.sequence, row);
+  let last;
+  const index = partition(records, charge, (row, input) => {
+    if (row.producer === "browser") {
+      if (row.incarnation !== scope.page || !entryView && row.sequence > throughSequence) return false;
+      if (!last || row.sequence > last.sequence) last = row;
+      if (playlistRecord(row) && sameDeliveryScope(row.scope, scope) && !candidates.has(row.sequence)) candidates.set(row.sequence, row);
+    }
+    if (entryView) sources.set(tuple(row.incarnation, row.sequence), input);
     return true;
-  });
+  }, { entryView, cohortPage: scope.page });
   if (!candidates.size) return [];
+  if (entryView) {
+    // Derive the aperture's browser horizon from an actual admitted native
+    // publication, not a remote clock or an asserted marker coordinate.
+    throughSequence = last.sequence;
+    verifiedPrefixes = verifiedPrefixes?.(last);
+  }
   const gaps = [];
   const note = (reason, context, _evidence, kind = "gap") => gaps.push({ kind, reason, owner: context?.incarnation ?? context?.owner });
-  const browser = admitStream(index.streams.get(scope.page) ?? [], throughSequence, index.conflicts.get(scope.page), note, scope.page, charge);
   const context = { incarnation: scope.page, scope, originAt };
-  const slots = new Map(), life = [], precedents = new Map();
-  for (const row of browser) {
-    charge?.(1);
-    slots.set(tuple(row.incarnation, row.sequence), row);
-    if (row.event === "input" || ["action", "identity"].includes(row.event) && row.action === scope.action) life.push(row);
-    if (edgeOf(row, "transfer-accepted", "end") && row.predecessor) {
-      const prior = priorRecord(row, slots);
-      if (prior && currentOwner(row, prior) && witnessRef(row, prior)) precedents.set(row, prior);
-    }
-  }
-  const origin = browser.at(-1)?.sequence === throughSequence && life.some(visit(charge, row => row.event === "action")) && originalAction(life, context, charge);
-  const { proofs } = projectPlaylistRetentions(browser, context, index, slots, precedents, gaps, note, origin, { verifiedPrefixes, charge });
+  const facts = playlistBrowserFacts(context, { direct: true, verifiedPrefixes });
+  const browser = admitStream(index.streams.get(scope.page) ?? [], throughSequence, index.conflicts.get(scope.page), note, scope.page, charge, facts.add);
+  const origin = browser.at(-1)?.sequence === throughSequence && facts.hasAction && originalAction(facts.life, context, charge);
+  const { proofs } = projectPlaylistRetentions(browser, context, index, facts.slots, facts.precedents, gaps, note, origin, { verifiedPrefixes, charge, facts, entryView });
   return [...candidates.values()].sort(visit(charge, by("sequence"))).map(visit(charge, row => {
     const proof = proofs.get(row);
     return { ...ref(row), scope: row.scope, state: proof ? "held" : "unknown",

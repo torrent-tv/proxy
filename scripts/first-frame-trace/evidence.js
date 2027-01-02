@@ -1,6 +1,6 @@
 import * as actualTrace from "../../contract/actual-trace.js";
-import { reconstructDeliveryCut, resolvePlaylistRetentions } from "../../contract/delivery-trace-replay.js";
-import { DELIVERY_SCOPE_FIELDS, hasDeliveryScope } from "../../contract/delivery-trace.js";
+import { reconstructDeliveryCut, resolvePlaylistRetentionEntries } from "../../contract/delivery-trace-replay.js";
+import { DELIVERY_SCOPE_FIELDS, hasDeliveryScope, sameDeliveryScope } from "../../contract/delivery-trace.js";
 import { reconstructOpeningCut } from "../../contract/opening-trace-replay.js";
 import { actionLifecycle, publication, scoped, slot } from "./action.js";
 import { canonicalRecords, InputError, windowWitness, checkpointWindowPair, checkpointReceiptPair } from "./intake.js";
@@ -352,20 +352,38 @@ function witnessedPrefixIndex(index, charge) {
     let plan = plans.get(identity);
     if (!plan) {
       charge(1);
-      plans.set(identity, plan = { from, rows: [], nonces: new Set(), blocked: false, results: new Map() });
+      plans.set(identity, plan = { from, rows: [], nonces: new Set(), blocked: false, views: new Map(), results: new Map() });
     }
     extend(plan, owner, length, start, markerKey);
     const end = plan.rows[length - 1];
     if (!end || end.at > at || end.conflictAt <= at || end.key !== actualTraceRecordKey(boundary)) return [];
-    // A successful endpoint at this ordinal must have the same exact
-    // canonical key (which includes publication). Only materialize it once.
-    if (!plan.results.has(length)) {
-      charge(length);
-      plan.results.set(length, Object.freeze(Array.from({ length }, (_, i) => plan.rows[i].entry)));
+    // A validated endpoint is immutable even as the indexed plan extends.
+    // Same-segment joins need one slot, not a copy of every preceding row.
+    if (!plan.views.has(length)) {
+      charge(1);
+      plan.views.set(length, Object.freeze({ owner, from, through, length,
+        first: plan.rows[0].entry, last: end.entry,
+        entryAt(sequence) {
+          charge(1);
+          return Number.isSafeInteger(sequence) && sequence >= from && sequence <= through ? plan.rows[sequence - from].entry : undefined;
+        },
+        materialize() {
+          if (!plan.results.has(length)) {
+            charge(length);
+            plan.results.set(length, Object.freeze(Array.from({ length }, (_, i) => plan.rows[i].entry)));
+          }
+          return plan.results.get(length);
+        }
+      }));
     }
-    return plan.results.get(length);
+    return plan.views.get(length);
   };
 }
+
+const firstPrefix = prefix => prefix.first ?? prefix[0];
+const lastPrefix = prefix => prefix.last ?? prefix.at(-1);
+const prefixEntryAt = (prefix, sequence) => prefix.entryAt ? prefix.entryAt(sequence) : prefix[sequence - firstPrefix(prefix).record.sequence];
+const materializePrefix = prefix => prefix.materialize ? prefix.materialize() : prefix;
 
 function auditJoins(index) {
   let comparisons = 0;
@@ -435,7 +453,7 @@ function auditJoins(index) {
     return rows;
   };
   const witnessed = witnessedPrefixIndex(index, charge);
-  const prefix = (boundary, starts) => {
+  const prefixView = (boundary, starts) => {
     const owner = boundary.incarnation;
     if (starts.has(owner)) return witnessed(boundary, starts.get(owner));
     const rows = planFor(owner);
@@ -445,7 +463,8 @@ function auditJoins(index) {
     charge(boundary.sequence);
     return rows.slice(0, boundary.sequence).map(row => row.entry);
   };
-  return { get used() { return comparisons; }, charge, lookup, prefix };
+  const prefix = (boundary, starts) => materializePrefix(prefixView(boundary, starts));
+  return { get used() { return comparisons; }, charge, lookup, prefix, prefixView };
 }
 
 function visibleOwner(index, owner, through = Infinity, at = Infinity) {
@@ -631,9 +650,9 @@ function dedicatedClockBoundaries(browser, index, scope, audit, starts) {
     audit?.charge(barriers.length);
     const quartet = resolveClockQuartet(clock, lookup, { scope, interruptions: barriers, sameSegment(first, last) {
       if (first.record.producer === "browser") return local.get(first.record.sequence) === first && local.get(last.record.sequence) === last;
-      prefix = audit ? audit.prefix(last.record, starts) : provedPrefix(index, last.record, starts);
+      prefix = audit ? audit.prefixView(last.record, starts) : provedPrefix(index, last.record, starts);
       if (!prefix.length) return false;
-      const witness = prefix[first.record.sequence - prefix[0].record.sequence];
+      const witness = prefixEntryAt(prefix, first.record.sequence);
       return witness && actualTraceRecordKey(witness.record) === actualTraceRecordKey(first.record);
     } });
     if (!quartet || !prefix?.length) continue;
@@ -707,8 +726,8 @@ function witnesses(index, role, phase, screen) {
 
 function workerReceipts(proxy, index, scope, parentSend, audit = null) {
   if (!proxy.length) return [];
-  const first = proxy[0].record;
-  const last = proxy.at(-1).record;
+  const first = firstPrefix(proxy).record;
+  const last = lastPrefix(proxy).record;
   const records = audit ? audit.lookup("ipcSend", ipcSendKey({ ...parentSend, incarnation: first.incarnation }),
     last.sequence, publication(last), first.sequence).map(({ record }) => record) : proxy.map(({ record }) => record);
   const result = [];
@@ -791,12 +810,20 @@ export function clockWindowStarts(index, captures, entries) {
   return visibleWindowStarts(captures, index, entries.filter(({ record }) => record.producer === "browser"));
 }
 
+const browserVisible = (entry, marker) => entry.record.producer === "browser" && entry.record.sequence <= marker.sequence && publication(entry.record) <= marker.at;
+function browserEvidence(index, selected, marker, diagnostics, charge = () => {}) {
+  const visible = (index.owners.get(selected.page) ?? []).filter(entry => {
+    charge(1);
+    return browserVisible(entry, marker);
+  });
+  charge(visible.length);
+  return canonical(visible, diagnostics);
+}
+
 export function admittedEvidence(index, selected, marker, captures, options = {}) {
   const audit = options.audit ? index.audit ?? auditJoins(index) : null;
   const diagnostics = [];
-  const visible = (index.owners.get(selected.page) ?? []).filter(({ record }) =>
-    record.producer === "browser" && record.sequence <= marker.sequence && publication(record) <= marker.at);
-  const browser = canonical(visible, diagnostics);
+  const browser = browserEvidence(index, selected, marker, diagnostics);
   const observed = actionLifecycle(browser, selected, { prospective: true });
   const scope = { ...observed.scope, ...(marker.entry?.record.event === "capture-checkpoint" ? {} : marker.entry?.record.scope),
     ...(marker.entry?.record.attempt === undefined ? {} : { attempt: marker.entry.record.attempt }) };
@@ -807,7 +834,7 @@ export function admittedEvidence(index, selected, marker, captures, options = {}
   const addPrefix = (boundary, preproved = null, observational = false) => {
     if (!boundary || boundary.incarnation === selected.page) return [];
 
-    const prefix = preproved ?? (audit ? audit.prefix(boundary, starts) : provedPrefix(index, boundary, starts));
+    const prefix = preproved ?? (audit ? audit.prefixView(boundary, starts) : provedPrefix(index, boundary, starts));
     const old = admitted.get(boundary.incarnation) ?? [];
     if (prefix.length > old.length) admitted.set(boundary.incarnation, prefix);
     if (prefix.length && !observational && boundary.request !== undefined) {
@@ -850,8 +877,8 @@ export function admittedEvidence(index, selected, marker, captures, options = {}
         if (barriers.some(({ record }) => record.sequence >= start.startReceipt.record.sequence && record.sequence <= r.sequence)) continue;
         const proof = checkpointReceiptPair(entry, pair, "sample", (owner, seq) => checkpointMarker(index, owner, seq, audit));
         if (!proof) continue;
-        const proxy = audit ? audit.prefix(proof.proxy.record, starts) : provedPrefix(index, proof.proxy.record, starts);
-        const worker = audit ? audit.prefix(proof.worker.record, starts) : provedPrefix(index, proof.worker.record, starts);
+        const proxy = audit ? audit.prefixView(proof.proxy.record, starts) : provedPrefix(index, proof.proxy.record, starts);
+        const worker = audit ? audit.prefixView(proof.worker.record, starts) : provedPrefix(index, proof.worker.record, starts);
         if (proxy.length && worker.length) {
           addPrefix(proof.proxy.record, proxy, true);
           addPrefix(proof.worker.record, worker, true);
@@ -859,23 +886,34 @@ export function admittedEvidence(index, selected, marker, captures, options = {}
       }
     }
   }
-  const remote = [...admitted.values()].flat().filter(({ record }) => {
-    if (!proxyObservation(record)) return true;
-    // A prefix admitted by a different concurrent request is not a receipt
-    // for the new observation's request. Keep its remote facts out until
-    // the exact request's own response/clock watermark is witnessed.
-    const boundary = observationWatermarks.get(tuple(record.incarnation, observationRequestKey(record)));
-    if (!boundary || record.sequence > boundary.sequence || !sameObservationScope(record, boundary)) return false;
-    // hasObservationRequest performs a scope pass and consumer census.
-    audit?.charge((identities.get(observationRequestKey(record))?.length ?? 0) * 2);
-    return hasObservationRequest(identities, record);
-  });
+  const remote = [];
+  for (const [owner, winner] of admitted) {
+    const prefix = materializePrefix(winner);
+    // The winning raw prefix also owns continuity for playlist proof. Do
+    // not create a second array for a request-filtered logical view.
+    admitted.set(owner, prefix);
+    audit?.charge(prefix.length);
+    for (const entry of prefix) {
+      const { record } = entry;
+      if (!proxyObservation(record)) { remote.push(entry); continue; }
+      // A prefix admitted by a different concurrent request is not a receipt
+      // for the new observation's request. Keep its remote facts out until
+      // the exact request's own response/clock watermark is witnessed.
+      const boundary = observationWatermarks.get(tuple(record.incarnation, observationRequestKey(record)));
+      if (!boundary || record.sequence > boundary.sequence || !sameObservationScope(record, boundary)) continue;
+      // hasObservationRequest performs a scope pass and consumer census.
+      audit?.charge((identities.get(observationRequestKey(record))?.length ?? 0) * 2);
+      if (hasObservationRequest(identities, record)) remote.push(entry);
+    }
+  }
   // No global capture or suffix conflict diagnostic is admitted into this view.
   return { entries: browser.concat(remote), diagnostics: diagnostics.filter(finding => finding.code !== "duplicate-record"),
     ...(index.playlistRetention ? { playlistApertures: { starts, prefixes: admitted } } : {}) };
 }
 
 const playlistRecord = record => record.event === "delivery-edge" && record.row === "B6.a.p" && record.kind === "playlist-retained";
+const playlistScope = lifecycle => Object.fromEntries(DELIVERY_SCOPE_FIELDS.filter(field => Object.hasOwn(lifecycle.scope, field)).map(field => [field, lifecycle.scope[field]]));
+const playlistCharge = budget => count => budget.charge(count, null, "playlist-retention-proof-expansion");
 
 // The current logical records are the only transfer evidence. Raw native
 // owner prefixes are supplied independently by the same admission verifier,
@@ -883,46 +921,47 @@ const playlistRecord = record => record.event === "delivery-edge" && record.row 
 export function playlistRetentionProofs(index, admitted, lifecycle, apertures, budget, through = Infinity) {
   if (!index.playlistRetention) return null;
   const results = new Map();
-  const charge = count => budget.charge(count, null, "playlist-retention-proof-expansion");
-  let hasClaim = false;
-  const scope = Object.fromEntries(DELIVERY_SCOPE_FIELDS.filter(field => Object.hasOwn(lifecycle.scope, field)).map(field => [field, lifecycle.scope[field]]));
+  const charge = playlistCharge(budget);
+  const scope = playlistScope(lifecycle);
   if (!hasDeliveryScope(scope) || !Number.isFinite(lifecycle.originAt)) return results;
   const possible = index.playlistClaims.get(tuple(scope.page, scope.action)) ?? [];
   charge(possible.length);
   if (!possible.some(({ record }) => record.scope.revision === scope.revision && record.sequence <= through)) return results;
-  const logical = new Map(), logicalRecords = [];
-  let last = null;
-  for (const entry of admitted) {
-    charge(1);
-    const { record } = entry;
-    logical.set(slot(record.incarnation, record.sequence), entry);
-    logicalRecords.push(record);
-    if (record.incarnation !== scope.page || record.producer !== "browser") continue;
-    if (!last || last.record.sequence < record.sequence) last = entry;
-    if (playlistRecord(record) && record.scope.action === scope.action && record.scope.revision === scope.revision) hasClaim = true;
-  }
-  if (!hasClaim || !last) return results;
-  const { starts = new Map(), prefixes = new Map() } = (typeof apertures === "function" ? apertures(charge) : apertures) ?? {};
-  const proxy = [...starts.values()].find(start => start.checkpoint && start.producer === "proxy" && start.startMarker && start.startReceipt);
-  const worker = [...starts.values()].find(start => start.checkpoint && start.producer === "worker" && start.startMarker && start.startReceipt);
-  const verifiedPrefixes = [];
-  const support = new Map();
-  if (proxy && worker) for (const start of [proxy, worker]) {
-    const owner = start.startMarker.record.incarnation;
-    const raw = prefixes.get(owner);
-    if (!raw?.length || raw[0] !== start.startMarker) continue;
-    const records = [];
-    for (const entry of raw) {
+  const rawOwners = new Map(), support = new Map();
+  const verifiedPrefixes = last => {
+    const { starts = new Map(), prefixes = new Map() } = (typeof apertures === "function" ? apertures(charge) : apertures) ?? {};
+    let proxy, worker;
+    for (const start of starts.values()) {
       charge(1);
-      records.push(entry.record);
-      if (entry.record.event === "capture-checkpoint") support.set(slot(owner, entry.record.sequence), entry);
+      if (!start.checkpoint || !start.startMarker || !start.startReceipt) continue;
+      if (start.producer === "proxy") proxy ??= start;
+      if (start.producer === "worker") worker ??= start;
+      if (proxy && worker) break;
     }
-    for (const entry of [proxy.startMarker, worker.startMarker, start.startReceipt]) support.set(slot(entry.record.incarnation, entry.record.sequence), entry);
-    verifiedPrefixes.push({ owner, fromSequence: raw[0].record.sequence, throughSequence: raw.at(-1).record.sequence,
-      at: publication(last.record), records, startReceipt: start.startReceipt.record, proxyStart: proxy.startMarker.record, workerStart: worker.startMarker.record });
-  }
-  const proof = resolvePlaylistRetentions(logicalRecords, { scope, throughSequence: last.record.sequence,
+    const descriptors = [];
+    if (proxy && worker) for (const start of [proxy, worker]) {
+      const owner = start.startMarker.record.incarnation;
+      const raw = prefixes.get(owner);
+      if (!raw?.length || raw[0] !== start.startMarker) continue;
+      for (const entry of [proxy.startMarker, worker.startMarker, start.startReceipt]) {
+        charge(1);
+        support.set(slot(entry.record.incarnation, entry.record.sequence), entry);
+      }
+      const fromSequence = raw[0].record.sequence, throughSequence = raw.at(-1).record.sequence;
+      rawOwners.set(owner, { fromSequence, throughSequence, raw });
+      descriptors.push({ owner, fromSequence, throughSequence, at: publication(last), records: raw,
+        startReceipt: start.startReceipt.record, proxyStart: proxy.startMarker.record, workerStart: worker.startMarker.record });
+    }
+    return descriptors;
+  };
+  const { proof, sources: logical } = resolvePlaylistRetentionEntries(admitted, { scope,
     originAt: lifecycle.originAt, verifiedPrefixes, charge });
+  const rawCheckpoint = ref => {
+    const owner = rawOwners.get(ref.owner);
+    if (!owner || ref.sequence < owner.fromSequence || ref.sequence > owner.throughSequence) return null;
+    const entry = owner.raw[ref.sequence - owner.fromSequence];
+    return entry?.record.event === "capture-checkpoint" && entry.record.incarnation === ref.owner && entry.record.sequence === ref.sequence ? entry : null;
+  };
   for (const value of proof) {
     const key = slot(value.owner, value.sequence);
     const original = logical.get(key);
@@ -932,7 +971,7 @@ export function playlistRetentionProofs(index, admitted, lifecycle, apertures, b
     for (const ref of value.evidence) {
       charge(1);
       const id = slot(ref.owner, ref.sequence);
-      const entry = logical.get(id) ?? support.get(id);
+      const entry = logical.get(id) ?? support.get(id) ?? rawCheckpoint(ref);
       if (!entry) { complete = false; break; }
       evidence.push(entry.source);
     }
@@ -942,17 +981,77 @@ export function playlistRetentionProofs(index, admitted, lifecycle, apertures, b
   return results;
 }
 
+// A native predecessor from another actual action cannot establish the
+// shared resolver's same-action lineage, whatever remote evidence arrives.
+// This is an exact negative, not a reconstruction of missing parser evidence.
+function crossActionParser(claim, parser) {
+  return parser?.event === "delivery-edge" && parser.producer === "browser" && parser.row === "B6.a.p" &&
+    parser.kind === "parse-playlist" && parser.phase === "end" && parser.outcome === "success" &&
+    parser.incarnation === claim.incarnation && parser.sequence < claim.sequence && sameReference(claim.predecessor, parser) &&
+    match(parser, claim, ["player", "selection", "item", "stream"]) &&
+    match(parser.scope, claim.scope, ["page", "consumer"]) && parser.scope.action !== claim.scope.action;
+}
+
+function impossiblePlaylistProofs(index, selected, lifecycle, marker, budget) {
+  const charge = playlistCharge(budget);
+  const scope = playlistScope(lifecycle);
+  if (!hasDeliveryScope(scope)) return null;
+  const visibleSlot = (owner, sequence) => {
+    const values = index.slots.get(slot(owner, sequence)) ?? [];
+    charge(values.length);
+    const visible = values.filter(entry => browserVisible(entry, marker));
+    charge(visible.length);
+    return canonical(visible)[0]?.record;
+  };
+  const candidates = index.playlistClaims.get(tuple(selected.page, selected.action)) ?? [];
+  let seen = false;
+  for (const candidate of candidates) {
+    charge(1);
+    if (!browserVisible(candidate, marker) || !sameDeliveryScope(candidate.record.scope, scope)) continue;
+    const row = visibleSlot(candidate.record.incarnation, candidate.record.sequence);
+    // Never use a disputed claim or an unverified/missing parser as a
+    // definitive negative. A possibly valid local claim needs normal proof.
+    if (!row || !playlistRecord(row) || !sameDeliveryScope(row.scope, scope)) return null;
+    seen = true;
+    if (row.phase !== "observe" && !crossActionParser(row, visibleSlot(row.incarnation, row.predecessor.sequence))) return null;
+  }
+  if (!seen) return null;
+  const browser = browserEvidence(index, selected, marker, [], charge);
+  charge(browser.length);
+  const actual = actionLifecycle(browser, selected, { prospective: true });
+  if (!sameDeliveryScope(playlistScope(actual), scope) || actual.originAt !== lifecycle.originAt) return null;
+  const slots = new Map(), current = [];
+  for (const entry of browser) {
+    charge(1);
+    const { record } = entry;
+    slots.set(record.sequence, record);
+    if (playlistRecord(record) && sameDeliveryScope(record.scope, scope)) current.push(entry);
+  }
+  const results = new Map();
+  for (const entry of current) {
+    charge(1);
+    const row = entry.record;
+    if (row.phase !== "observe" && !crossActionParser(row, slots.get(row.predecessor.sequence))) return null;
+    results.set(slot(row.incarnation, row.sequence), { state: "unknown", reason: row.phase === "observe" ? row.reason : "missing-predecessor", evidence: [entry.source] });
+  }
+  return results;
+}
+
 // Retrospective operations can describe all observed native work, but the
 // retained disposition still needs an independently admitted action horizon.
-export function retrospectivePlaylistProofs(index, selected, lifecycle, captures, budget, audit = false) {
+export function retrospectivePlaylistProofs(index, selected, lifecycle, captures, budget, audit = false, reuse = null) {
   if (!index.playlistRetention) return null;
   if (!index.playlistClaims.has(tuple(selected.page, selected.action))) return new Map();
   const source = lifecycle.end ?? markerEvidence(index, selected.page).at(-1);
   if (!source) return new Map();
   const marker = { kind: lifecycle.end ? "terminal" : "evidence-change", sequence: source.record.sequence, at: publication(source.record), entry: source };
+  const impossible = impossiblePlaylistProofs(index, selected, lifecycle, marker, budget);
+  if (impossible) return impossible;
   const view = admittedEvidence(index, selected, marker, captures, { audit });
   const prefix = actionLifecycle(view.entries, selected, { prospective: true });
-  return playlistRetentionProofs(index, view.entries, prefix, view.playlistApertures, budget, marker.sequence);
+  const proofs = playlistRetentionProofs(index, view.entries, prefix, view.playlistApertures, budget, marker.sequence);
+  if (reuse && audit && marker.kind === "terminal") Object.assign(reuse, { index, selected, captures, marker, view, prefix, proofs });
+  return proofs;
 }
 
 const proofKinds = new Set(["opening-cut", "delivery-cut"]);

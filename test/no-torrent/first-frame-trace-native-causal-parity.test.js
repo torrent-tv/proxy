@@ -178,11 +178,11 @@ test("an explicit selected-route no-work disposition is not an invalid lifecycle
   }
 });
 
-function retainTape({ retained = true, priorOutcome = "success", stale = false } = {}) {
-  const v = viewer("retain-page");
+function retainTape({ retained = true, priorOutcome = "success", stale = false, row = "A4", second = null } = {}) {
+  const v = viewer("retain-page", row === "A2" ? { setup: { route: "hls", connection: "reused", source: "retained" } } : {});
   const first = openingScope(v);
   const next = openingScope(v, 2, 2);
-  const op = { row: "A4", op: "connection", resource: "connection-life" };
+  const op = { row, op: "connection", resource: "connection-life" };
   const old = { ...op, scope: first, attempt: "old-attempt", edge: "old-demand" };
   const current = { ...op, scope: next, attempt: "new-attempt", edge: "new-demand" };
   v.write(110, "opening-op", { ...op, phase: "start" });
@@ -190,12 +190,18 @@ function retainTape({ retained = true, priorOutcome = "success", stale = false }
   v.write(120, "opening-op", { ...op, phase: "end", outcome: priorOutcome });
   v.write(120, "opening-link", { ...old, phase: priorOutcome === "success" ? "satisfy" : "detach" });
   v.write(130, "action", { ...v.intent, revision: 2, phase: "revise" });
-  const attach = v.write(131, "opening-link", { ...current, phase: "attach" });
+  const attach = second ? null : v.write(131, "opening-link", { ...current, phase: "attach" });
   const keep = retained ? v.write(132, "opening-link", { ...current, ...(stale ? { attempt: "wrong-attempt" } : {}), phase: "retain", reason: "already-held" }) : null;
   const cut = v.write(133, "opening-cut", { scope: next, attempt: current.attempt, kind: "early", originAt: v.origin });
-  v.end(150, "failed", { revision: 2 });
+  let otherKeep;
+  if (second) {
+    const other = { ...current, edge: "second-demand", ...(second === "attempt" ? { attempt: "different-attempt" } : {}),
+      ...(second === "invalid" ? { resource: "unacquired-connection-life" } : {}) };
+    otherKeep = v.write(135, "opening-link", { ...other, phase: "retain", reason: "already-held" });
+  }
+  v.end(150, row === "A2" ? "success" : "failed", { revision: 2 });
   v.close();
-  return { v, op, attach, keep, cut, rows: v.rows };
+  return { v, op, attach, keep, otherKeep, cut, rows: v.rows };
 }
 
 test("post-completion attach then exact retain establishes a distinct cached demand without new physical work", { timeout }, () => {
@@ -258,4 +264,45 @@ test("post-terminal owner-local work and late-only satisfaction never manufactur
   assert.ok(!edged(uncertain, contradicted.completed, contradicted.terminal));
   assert.ok(errorsAt(uncertain, contradicted.satisfied).some(row => ["missing-dependency", "invalid-order"].includes(row.code)),
     "independently witnessed impossible earlier satisfy remains a real diagnostic");
+});
+
+const R6_RETAIN = { timeout };
+test("R6 exact acquired retained A2 transport satisfies current required connection without duplicate acquisition", R6_RETAIN, () => {
+  const t = retainTape({ row: "A2" });
+  const run = (fixture, rows = fixture.rows, prospective = false) => {
+    const input = entries(rows), life = actionLifecycle(input, fixture.v.selected, { prospective });
+    const graph = buildPhysical(input, { scope: life.scope, prospective, audit: true });
+    const result = projectOperations(input, fixture.v.selected, life, graph, focusedEvidence(input, fixture.v.selected),
+      { producerVersions: { ...versions, contract: "0.23.0" }, audit: true });
+    return { ...result, graph };
+  };
+  const checked = run(t);
+  assert.equal(checked.graph.openingDemand([{ owner: t.keep.incarnation, sequence: t.keep.sequence }]), "retained");
+  assert.ok(!checked.diagnostics.some(row => row.code === "missing-operation" && row.row === "A2" && row.identity?.revision === 2));
+  const current = checked.operations.find(row => row.key === "A2" && row.identity.revision === 2 && seen(row.evidence, t.keep));
+  assert.equal(current?.state, "cached"); assert.equal(current.applicability, "required");
+  assert.deepEqual([current.work, current.service], [null, null]);
+  const original = t.rows.find(row => row.row === "A2" && row.event === "opening-op" && row.phase === "end");
+  assert.ok(seen(current.evidence, original));
+  const repeated = retainTape({ row: "A2", second: "equivalent" });
+  const firstOnly = run(repeated, repeated.rows.filter(row => row.sequence <= repeated.cut.sequence), true);
+  assert.ok(firstOnly.operations.some(row => row.key === "A2" && row.identity.revision === 2 && row.state === "cached" && seen(row.evidence, repeated.keep)));
+  const both = run(repeated);
+  for (const member of [repeated.keep, repeated.otherKeep]) assert.equal(both.graph.openingDemand([{ owner: member.incarnation, sequence: member.sequence }]), "retained");
+  assert.ok(!both.diagnostics.some(row => row.code === "missing-operation" && row.row === "A2" && row.identity?.revision === 2));
+  const equivalent = both.operations.filter(row => row.key === "A2" && row.identity.revision === 2 && row.state === "cached");
+  for (const member of [repeated.keep, repeated.otherKeep, ...repeated.rows.filter(row => row.event === "opening-op" && row.op === repeated.op.op)]) assert.ok(equivalent.some(row => seen(row.evidence, member)));
+  assert.ok(equivalent.length && equivalent.every(row => row.work === null && row.service === null));
+  for (const second of ["attempt", "invalid"]) {
+    const other = retainTape({ row: "A2", second }), negative = run(other);
+    if (second === "invalid") assert.notEqual(negative.graph.openingDemand([{ owner: other.otherKeep.incarnation, sequence: other.otherKeep.sequence }]), "retained");
+    assert.ok(negative.diagnostics.some(row => row.code === "missing-operation" && row.row === "A2" && row.identity?.revision === 2), second);
+  }
+  const before = run(t, t.rows.filter(row => row.sequence < t.keep.sequence), true);
+  assert.ok(!before.operations.some(row => row.key === "A2" && row.identity.revision === 2 && row.state === "cached"));
+  for (const options of [{ retained: false }, { priorOutcome: "failed" }, { stale: true }]) {
+    const other = retainTape({ row: "A2", ...options }), negative = run(other);
+    assert.ok(!negative.operations.some(row => row.key === "A2" && row.identity.revision === 2 && row.state === "cached"), JSON.stringify(options));
+    if (other.keep) assert.notEqual(negative.graph.openingDemand([{ owner: other.keep.incarnation, sequence: other.keep.sequence }]), "retained");
+  }
 });

@@ -43,6 +43,15 @@ constructor ports, which lets `test/no-torrent/encode-input-resolution.test.js`
 exercise it with fakes. It decides what an encoder reads, never whether one is
 placed: that stays with `EncodePlan`.
 
+**A run of copied sound starts at the packet that plays at its cut**
+(torrent-tv/meta#634). `PacketIndex` gives it the packets that start inside the
+interval, and one that starts earlier only when it ends past the interval's start
+and the next packet of the track has not started by then. The next start is read
+because a container that rounds starts (Matroska, to milliseconds) states a
+duration longer than the distance between them; a packet that had already ended
+would repeat sound of the piece before, which `judgeNeighbors` refuses from two
+frames on (`neighbor-discontinuity-soun`).
+
 **The rest of `services/encode/` names people, and holds none.** A step and a
 soundtrack are chosen, warmed and left per person, so `Renditions`,
 `QualityController` and `CushionReport` say WHOSE — by consumer id, which is a
@@ -1096,6 +1105,14 @@ segment format, from the digits in `encode/segment-formats/segment-names.js`).
 A film too long for that is cut into pieces a whole number of times the asked
 length, so an encoder whose group of pictures is that length still has a
 keyframe at every cut (`computeCutGrid`, torrent-tv/meta#588).
+
+The film's end makes no piece of its own: on either grid no cut stands nearer to
+the end than one piece, and the last piece holds the rest (on the even grid from
+one step, less 0.001 s, to less than two). The film's length is that of its
+longest track, and a piece that starts after the other track's end cannot be
+made. This covers a difference below one piece (torrent-tv/meta#634). An output
+kept from the earlier rule of the even grid is named `grid=even` and is removed
+at the start; the name is now `grid=steps`.
 
 Every output with a grid is cut this way, the even grid of a re-encode
 included (`cutsAtGivenTimes` in `encode/output/cut-grid.js`, read by the run

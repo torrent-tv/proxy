@@ -733,7 +733,7 @@ test("a sync within a later table is selected using its own global decode positi
 test("copied audio with sync packets retains its packet that crosses the opening cut", () => {
   const index = new PacketIndex();
   index.declareTrack(1, { type: "audio", codecRanges: [[0, 3]] });
-  const packets = [0.75, 1, 2].map((pts, position) => ({ pts, duration: 0.5,
+  const packets = [0.75, 1.25, 2].map((pts, position) => ({ pts, duration: 0.5,
     keyframe: true, ranges: [[1_000 + position * 1_000, 1_004 + position * 1_000]] }));
   for (const packet of packets) index.append(1, packet);
   index.complete(1);

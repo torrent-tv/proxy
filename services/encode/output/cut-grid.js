@@ -46,7 +46,9 @@
  *
  * On a uniform grid the cuts are multiples of the segment length, and the two
  * clocks are the same clock: a re-encode places its own keyframes and owes the
- * container's start time nothing.
+ * container's start time nothing. No cut stands nearer to the end than one
+ * segment, so the last piece holds the rest: the film's length is that of its
+ * longest track, and a shorter one has nothing in a piece that starts at its end.
  *
  * A grid has no more pieces than there are segment names: a film too long for
  * them is cut into longer pieces.
@@ -84,7 +86,7 @@ export function computeCutGrid({ useKeyframeGrid, durationSeconds, segDur, keyfr
 function gridAt({ useKeyframeGrid, total, step, keyframeTimes, base }) {
   const uniform = () => {
     const boundaries = [];
-    for (let cutAt = 0; cutAt < total - 0.001; cutAt += step) {
+    for (let cutAt = 0; cutAt === 0 || cutAt <= total - step + 0.001; cutAt += step) {
       boundaries.push(Number(cutAt.toFixed(6)));
     }
     boundaries.push(total);

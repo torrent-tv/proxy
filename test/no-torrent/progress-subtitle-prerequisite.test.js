@@ -11,7 +11,7 @@ import test from "node:test";
 import { performance } from "node:perf_hooks";
 import { createActualTrace } from "../../contract/actual-trace.js";
 import { PreparationReads } from "../../services/server/PreparationReads.js";
-import { SourcePreparation } from "../../services/viewer/SourcePreparation.js";
+import { preparationInterval, SourcePreparation } from "../../services/viewer/SourcePreparation.js";
 import { Viewers } from "../../services/viewer/Viewers.js";
 import { waitingViewerScene } from "./support/forecast-state-scene.js";
 import { filmWithSubtitles } from "./support/subtitle-prerequisite.js";
@@ -717,7 +717,7 @@ async function tracedPreparation(t, { missingRanges, onIndex } = {}) {
     fileLengthOf: () => 100_000_000,
     viewersOf: sourceKey => viewers.forSource(sourceKey),
     segmentSeconds: 4,
-    preparationInterval: (_role, from, seconds) => ({ from, to: from + seconds }),
+    preparationInterval,
     segmentInputs: () => ({ forInterval: () => ({ kind: "result", ranges: [] }) }),
     nativeMaps: { original: async () => [], packets: async () => [] },
     maps: { metadata: async () => {}, native: async () => {} },
@@ -747,7 +747,7 @@ async function tracedPreparation(t, { missingRanges, onIndex } = {}) {
 test("preparation passes the accepted subtitle selection to the scheduled cue read", { timeout: 5000 }, async t => {
   const { handed, preparation, trace, viewer } = await tracedPreparation(t);
   assert.ok(preparation.subtitleReadyFor(viewer));
-  assert.ok(handed.some(({ trackIndex, lines }) => trackIndex === 1 && lines.length === 2));
+  assert.ok(handed.some(({ trackIndex, lines }) => trackIndex === 1 && lines.length === 4));
   assert.deepEqual(trace.rows.map(({ phase, request, seekId, track }) => [phase, request, seekId, track]),
     [["list", "captions", SEEK_A, 1], ["read", "captions", SEEK_A, 1], ["published", "captions", SEEK_A, 1]]);
 });

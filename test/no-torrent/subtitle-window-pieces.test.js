@@ -19,6 +19,7 @@ import { MAX_SEGMENTS } from "../../services/encode/segment-formats/segment-name
 import { PacketIndex } from "../../services/media/container/PacketIndex.js";
 import { PreparationReads } from "../../services/server/PreparationReads.js";
 import { movedForThePlan } from "../../services/server/viewer-intents.js";
+import { PLAYER_SEEK_TOLERANCE_SECONDS } from "../../services/viewer/playback-readiness.js";
 import * as positions from "../../services/viewer/positions.js";
 import { recordViewerReport } from "../../services/viewer/report-intake.js";
 import { SourcePreparation, preparationInterval } from "../../services/viewer/SourcePreparation.js";
@@ -26,6 +27,7 @@ import { Viewers } from "../../services/viewer/Viewers.js";
 import { recordingLogger } from "./helpers/logger.js";
 import { codeOf, sourceOf } from "./helpers/source-text.js";
 import { SEEK_A } from "./helpers/viewer-seeks.js";
+import { cueReaders } from "./support/cue-readers.js";
 
 const SEGMENT_SECONDS = 4;
 /** How often a page reports (`REPORT_INTERVAL_MS` of the server's `public/domain/net-report.js`). */
@@ -49,8 +51,13 @@ const keyframes = (apart) => computeCutGrid({ useKeyframeGrid: true, durationSec
  * @param {object} [film]
  * @param {number} [film.startSeconds] - The film's start on the file's own clock.
  * @param {PacketIndex | null} [film.index] - What the packet read finds.
+ * @param {(params: object) => object | Promise<object>} [film.cueRead] - What a read of the cues answers, and when.
+ * @param {() => void | Promise<void>} [film.packetRead] - When a packet read of the subtitle ends.
+ * @param {object} [film.trackRead] - What the read of the track table for a chosen subtitle answers.
+ * @param {object[]} [film.tracks] - The subtitle tracks of the film; a viewer who opens it chooses the first.
  */
-function openFilm({ startSeconds = 0, index = null } = {}) {
+function openFilm({ startSeconds = 0, index = null, cueRead = () => ({ kind: "result" }), packetRead = () => {},
+  trackRead = { kind: "result" }, tracks = [TRACK] } = {}) {
   const viewers = new Viewers();
   const outputs = new Map();
   const outputTimes = new OutputTimes({ segmentDurationSec: SEGMENT_SECONDS });
@@ -58,7 +65,7 @@ function openFilm({ startSeconds = 0, index = null } = {}) {
   const note = (reads, { work, packetInterval }) => {
     if (work.role === "subtitle-embedded") reads.push({ work, viewer: work.ownerId, from: packetInterval.from, to: packetInterval.to });
   };
-  const container = { readTracks: async () => [TRACK] };
+  const container = { readTracks: async () => tracks };
   const reads = new PreparationReads({
     paramsFor: async work => ({ work }),
     containers: {
@@ -68,12 +75,13 @@ function openFilm({ startSeconds = 0, index = null } = {}) {
         if (statement === "media-info") return { kind: "result", value: { startTimeSeconds: startSeconds, durationSeconds: 7200 } };
         if (statement === "packets") {
           note(packetReads, params);
+          if (params.work.role === "subtitle-embedded") await packetRead();
           if (index) await params.onReadResult("packets", { kind: "result", value: index }, {});
         }
-        return { kind: "result" };
+        return statement === "tracks" && params.work.role === "subtitle-embedded" ? trackRead : { kind: "result" };
       }
     },
-    subtitles: { inspectFile: async () => ({ kind: "result" }), inspectPackets: async params => { note(cueReads, params); return { kind: "result" }; } },
+    subtitles: { inspectFile: async () => ({ kind: "result" }), inspectPackets: async params => { note(cueReads, params); return cueRead(params); } },
     fileLengthOf: () => 0,
     viewersOf: sourceKey => viewers.forSource(sourceKey),
     segmentSeconds: SEGMENT_SECONDS,
@@ -111,11 +119,15 @@ function openFilm({ startSeconds = 0, index = null } = {}) {
       viewers.of(output, name);
       return output;
     },
+    /** The page's report, recorded and nothing else. */
+    records(viewer, output, seconds, bufferedAheadSec = 0) {
+      recordViewerReport({ outputs, viewers, sessionId: output.id, consumerId: viewer.id,
+        report: { seekId: SEEK_A, positionSeconds: seconds, playing: true, waiting: false, bufferedAheadSec } });
+    },
     /** What the page's report does: it is recorded, and the film is prepared again when it moved the viewer for the plan. */
     async reports(viewer, output, seconds, bufferedAheadSec = 0) {
       const was = { seconds: viewer.position?.seconds ?? null, playing: viewer.playing, waiting: viewer.waiting };
-      recordViewerReport({ outputs, viewers, sessionId: output.id, consumerId: viewer.id,
-        report: { seekId: SEEK_A, positionSeconds: seconds, playing: true, waiting: false, bufferedAheadSec } });
+      this.records(viewer, output, seconds, bufferedAheadSec);
       if (movedForThePlan(was, viewer, output, (one, at) => outputTimes.segmentIndexForTime(one, at))) await this.prepares();
     },
     async prepares() {
@@ -335,8 +347,8 @@ test("a window of two segments is not logged", async () => {
   assert.deepEqual(film.lines, []);
 });
 
-for (const [played, window] of [[1000, { from: 6, to: 14 }], [2000, { from: 7, to: 15 }]]) {
-  test(`a window is not logged when the picture has played ${played} ms on, to where two segments reach as far`, async t => {
+for (const played of [1000, 2000]) {
+  test(`the window of the last report is read and logged though the picture has played ${played} ms since`, async t => {
     t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
     const film = openFilm();
     const viewer = film.opens("viewer", 5);
@@ -344,10 +356,284 @@ for (const [played, window] of [[1000, { from: 6, to: 14 }], [2000, { from: 7, t
     t.mock.timers.tick(played);
     film.outputAppears("viewer", TENS);
     await film.prepares();
-    assert.deepEqual(boundsOf(film.packetReads).at(-1), window);
-    assert.deepEqual(film.lines, []);
+    assert.deepEqual(boundsOf(film.packetReads).at(-1), { from: 5, to: 14 });
+    assert.deepEqual(film.lines.map(windowLine), [[5, 14, 10]]);
   });
 }
+
+// torrent-tv/meta#634, OpenSpec change `subtitle-window-holds-viewer`: a read counts while its window holds the viewer.
+
+/** The number a seek on the bar asked for, and what the page reports once the picture is there. */
+const SOUGHT = 54.03999999999999, REPORTED = 54.039999;
+
+/** A viewer of a film cut at 4 s who has played from its start, then seeked to `seconds` and had it read. */
+async function seeksTo(film, seconds) {
+  const viewer = film.opens("viewer");
+  const output = film.outputAppears("viewer", even(7200));
+  await film.reports(viewer, output, 0);
+  viewer.moveTo(seconds);
+  await film.prepares();
+  return { viewer, output };
+}
+
+const latestWorks = film => [film.packetReads.at(-1).work, film.cueReads.at(-1).work];
+const readsMade = film => [film.packetReads.length, film.cueReads.length];
+
+test("the read made for the place of a seek counts after the page reports it in microseconds (AC-F2.1)",
+  async () => {
+    const film = openFilm();
+    const { viewer, output } = await seeksTo(film, SOUGHT);
+    const works = latestWorks(film);
+    assert.equal(film.preparation.subtitleReadyFor(viewer), true, "read for the seek");
+    await film.reports(viewer, output, REPORTED);
+    assert.equal(viewer.position.seconds, REPORTED, "the report is recorded");
+    assert.equal(film.preparation.subtitleReadyFor(viewer), true);
+    assert.deepEqual(works.map(work => film.preparation.accepts(work)), [true, true]);
+  });
+
+test("a pass after the place was reported in microseconds reads nothing (AC-F2.1)", async () => {
+  const film = openFilm();
+  const { viewer, output } = await seeksTo(film, SOUGHT);
+  await film.reports(viewer, output, REPORTED);
+  await film.prepares();
+  assert.deepEqual(readsMade(film), [2, 2], "the start and the seek");
+});
+
+test("a viewer a microsecond from another viewer's place gets a read of their own (AC-F2.1)", async () => {
+  const film = openFilm();
+  const one = film.opens("one", SOUGHT);
+  await film.prepares();
+  const other = film.opens("other", REPORTED);
+  await film.prepares();
+  assert.deepEqual(film.cueReads.map(({ viewer }) => viewer), ["one", "other"]);
+  assert.deepEqual([one, other].map(viewer => film.preparation.subtitleReadyFor(viewer)), [true, true]);
+});
+
+test("a read that runs while the page reports the place in microseconds is taken when it ends (AC-F2.2)",
+  async () => {
+    const started = Promise.withResolvers(), ends = Promise.withResolvers();
+    let held = false;
+    const film = openFilm({ cueRead: () => {
+      if (!held) return { kind: "result" };
+      started.resolve();
+      return ends.promise;
+    } });
+    const viewer = film.opens("viewer");
+    const output = film.outputAppears("viewer", even(7200));
+    await film.reports(viewer, output, 0);
+    held = true;
+    viewer.moveTo(SOUGHT);
+    const pass = film.prepares();
+    await started.promise;
+    film.records(viewer, output, REPORTED);
+    ends.resolve({ kind: "result" });
+    await pass;
+    assert.equal(film.preparation.subtitleReadyFor(viewer), true);
+    assert.deepEqual(readsMade(film), [2, 2], "the start and the seek");
+  });
+
+for (const [what, startSeconds, from] of [
+  ["a window that reaches past the next piece", 0, 56.5],
+  ["a window that ends a segment past the piece", 0, 56],
+  ["a film whose clock starts at 5 s", 5, 56.5]
+]) {
+  test(`further on in the same piece the subtitle counts as read: ${what} (AC-F2.3)`, async () => {
+    const film = openFilm({ startSeconds });
+    const { viewer, output } = await seeksTo(film, from);
+    assert.deepEqual(boundsOf(film.cueReads).at(-1), { from: from + startSeconds, to: from + startSeconds + 8 });
+    await film.reports(viewer, output, 59.2);
+    assert.equal(film.preparation.subtitleReadyFor(viewer), true);
+    await film.prepares();
+    assert.deepEqual(readsMade(film), [2, 2], "the start and the seek");
+  });
+}
+
+test("with no piece known, a window that reaches a segment past the viewer counts (AC-F2.3)", async () => {
+  const film = openFilm();
+  const viewer = film.opens("viewer");
+  await film.prepares();
+  viewer.moveTo(4);
+  assert.equal(film.preparation.subtitleReadyFor(viewer), true);
+  await film.prepares();
+  assert.deepEqual(boundsOf(film.cueReads), [{ from: 0, to: 8 }]);
+});
+
+test("with no piece known, a window that reaches less than a segment past the viewer is read anew (AC-F2.4)", async () => {
+  const film = openFilm();
+  const viewer = film.opens("viewer");
+  await film.prepares();
+  viewer.moveTo(4.1);
+  assert.equal(film.preparation.subtitleReadyFor(viewer), false);
+  await film.prepares();
+  assert.deepEqual(boundsOf(film.cueReads).at(-1), { from: 4.1, to: 12.1 });
+});
+
+for (const seconds of [60, 60.1]) {
+  test(`in the next piece, at ${seconds} s, a window of its own is read before the subtitle counts (AC-F2.4)`, async () => {
+    const film = openFilm();
+    const { viewer, output } = await seeksTo(film, 56.5);
+    const works = latestWorks(film);
+    film.records(viewer, output, seconds);
+    assert.equal(film.preparation.subtitleReadyFor(viewer), false);
+    assert.deepEqual(works.map(work => film.preparation.accepts(work)), [false, false]);
+    await film.prepares();
+    assert.deepEqual(boundsOf(film.cueReads).at(-1), { from: seconds, to: seconds + 8 });
+    assert.equal(film.preparation.subtitleReadyFor(viewer), true);
+  });
+}
+
+test("a seek back before the window reads one of its own before the subtitle counts (AC-F2.5)", async () => {
+  const film = openFilm();
+  const { viewer } = await seeksTo(film, 58);
+  const works = latestWorks(film);
+  viewer.moveTo(57);
+  assert.equal(film.preparation.subtitleReadyFor(viewer), false);
+  assert.deepEqual(works.map(work => film.preparation.accepts(work)), [false, false]);
+  await film.prepares();
+  assert.deepEqual(boundsOf(film.cueReads).at(-1), { from: 57, to: 65 });
+  assert.equal(film.preparation.subtitleReadyFor(viewer), true);
+});
+
+test("a report the seek tolerance before the window's start counts (AC-F2.5)", async () => {
+  const film = openFilm();
+  const { viewer, output } = await seeksTo(film, 58);
+  await film.reports(viewer, output, 58 - PLAYER_SEEK_TOLERANCE_SECONDS);
+  assert.equal(film.preparation.subtitleReadyFor(viewer), true);
+  await film.prepares();
+  assert.deepEqual(readsMade(film), [2, 2], "the start and the seek");
+});
+
+test("a report further before the window's start than the seek tolerance does not count (AC-F2.5)", async () => {
+  const film = openFilm();
+  const { viewer, output } = await seeksTo(film, 58);
+  film.records(viewer, output, 57.74);
+  assert.equal(film.preparation.subtitleReadyFor(viewer), false);
+});
+
+test("a chosen subtitle whose track table cannot be read counts as read (torrent-tv/meta#634)", async () => {
+  const film = openFilm({ trackRead: { kind: "terminal", reason: "not-a-container" } });
+  const viewer = film.opens("viewer");
+  await film.prepares();
+  assert.deepEqual(readsMade(film), [0, 0], "nothing further is read");
+  assert.equal(film.preparation.subtitleReadyFor(viewer), true);
+});
+
+test("a read of the file the viewer left does not count for its subtitle chosen again (torrent-tv/meta#634)", async () => {
+  const film = openFilm();
+  const viewer = film.opens("viewer");
+  await film.prepares();
+  assert.equal(film.preparation.subtitleReadyFor(viewer), true, "read while the file was played");
+  film.viewers.selectsFile("viewer", "source", 1, Date.now(), { positionSeconds: 0 });
+  film.viewers.selectsSubtitle("viewer", "source", 0, TRACK.declaredIndex);
+  assert.equal(film.preparation.subtitleReadyFor(viewer), false);
+});
+
+test("another track chosen while a pass runs is read by that pass (torrent-tv/meta#634)", async () => {
+  const other = { ...TRACK, trackNumber: 6, declaredIndex: 2 };
+  const film = openFilm({ tracks: [TRACK, other] });
+  const viewer = film.opens("viewer");
+  await film.prepares();
+  const pass = film.prepares();
+  film.viewers.selectsSubtitle("viewer", "source", 0, other.declaredIndex);
+  await pass;
+  assert.equal(film.cueReads.at(-1).work.trackIndex, other.declaredIndex);
+  assert.equal(film.preparation.subtitleReadyFor(viewer), true);
+});
+
+test("a seek made while a pass runs is read by that pass (torrent-tv/meta#634)", async () => {
+  const film = openFilm();
+  const viewer = film.opens("viewer");
+  await film.prepares();
+  const pass = film.prepares();
+  viewer.moveTo(100);
+  await pass;
+  assert.deepEqual(readsMade(film), [2, 2], "the start and the seek");
+  assert.equal(film.preparation.subtitleReadyFor(viewer), true);
+});
+
+// The packets and the lines of a chosen subtitle are read in one window, calculated for the last reported place.
+
+/** A viewer reported at 56.1 s whose picture has then played 1.4 s on, and who chooses the subtitle only now. */
+async function choosesAfterPlaying(t, film) {
+  const viewer = film.viewers.selectsFile("viewer", "source", 0, Date.now(), { positionSeconds: 0 });
+  const output = film.outputAppears("viewer", even(7200));
+  film.records(viewer, output, 56.1, 10);
+  t.mock.timers.tick(1400);
+  film.viewers.selectsSubtitle("viewer", "source", 0, TRACK.declaredIndex);
+  assert.equal(viewer.positionSeconds(), 57.5, "the picture has played on");
+  await film.prepares();
+  return viewer;
+}
+
+for (const startSeconds of [0, 5]) {
+  test(`the packets and the lines are read from the reported place, on a film whose clock starts at ${startSeconds} s (AC-F2.9)`,
+    async t => {
+      t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+      const film = openFilm({ startSeconds });
+      await choosesAfterPlaying(t, film);
+      const window = { from: 56.1 + startSeconds, to: 56.1 + 8 + startSeconds };
+      assert.deepEqual(boundsOf(film.packetReads), [window]);
+      assert.deepEqual(boundsOf(film.cueReads), [window]);
+    });
+}
+
+test("after a seek back to just past the reported place the subtitle counts as read and its lines are there (AC-F2.9)",
+  async t => {
+    t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+    const index = new PacketIndex();
+    index.declareTrack(TRACK.trackNumber, { type: "subtitle" });
+    for (const [at, pts] of [56.3, 57, 60].entries()) {
+      index.append(TRACK.trackNumber, { pts, duration: 0.5, ranges: [[at * 10, at * 10 + 3]] });
+    }
+    index.complete(TRACK.trackNumber);
+    // The lines are read by the real cue read and kept by the real owner of the lines.
+    const readers = await cueReaders({ containerFor: async () => ({ readTracks: async () => [TRACK],
+      readPacketIndex: async () => index, cueTextOf: bytes => bytes.toString("utf8") }), forget() {} });
+    const film = openFilm({ index, cueRead: params => readers.subtitles.inspectPackets({ ...params, sourceKey: "source",
+      fileIndex: 0, fileSize: 100, onReadStart: () => ({}),
+      readRange: async (first, last) => Buffer.alloc(last - first + 1, "a") }) });
+    const viewer = await choosesAfterPlaying(t, film);
+    viewer.moveTo(56.2);
+    assert.equal(film.preparation.subtitleReadyFor(viewer), true);
+    assert.deepEqual(readers.handed.flatMap(({ lines }) => lines.map(([, start]) => start)), [56.3, 57, 60]);
+    await film.prepares();
+    assert.deepEqual(readsMade(film), [1, 1], "nothing is read again");
+  });
+
+test("a report made while the packets are read does not move the window its lines are read in (AC-F2.10)",
+  async () => {
+    const started = Promise.withResolvers(), ends = Promise.withResolvers();
+    let held = false;
+    const film = openFilm({ packetRead: () => {
+      if (!held) return;
+      started.resolve();
+      return ends.promise;
+    } });
+    const viewer = film.opens("viewer");
+    const output = film.outputAppears("viewer", even(7200));
+    await film.reports(viewer, output, 0);
+    held = true;
+    viewer.moveTo(56.1);
+    const pass = film.prepares();
+    await started.promise;
+    film.records(viewer, output, 57.6);
+    ends.resolve();
+    await pass;
+    const window = { from: 56.1, to: 56.1 + 8 };
+    assert.deepEqual(boundsOf(film.packetReads).at(-1), window);
+    assert.deepEqual(boundsOf(film.cueReads).at(-1), window);
+    await film.prepares();
+    assert.deepEqual(readsMade(film), [2, 2], "the start and the seek");
+  });
+
+// The proxy cannot be started here without a torrent client, so its wiring is read from the source text.
+test("the proxy's plan for a viewer's report starts the source preparation too (AC-F2.6)", () => {
+  const server = codeOf(sourceOf("server.js")).replace(/\s+/g, " ");
+  const ports = server.split("createViewerIntents({")[1].split(" });")[0];
+  const planSoon = /planSoon: (.*?), (?:segmentAt|invalidateWaits|readsChapters|fileSelected):/.exec(ports)?.[1] ?? ports;
+  assert.match(planSoon, /encodeRuns\.planEncodersSoon\(\)/, "the encoders are not planned");
+  assert.match(planSoon, /sourcePreparation\.refresh\(\)/, "the preparation is not started");
+});
 
 // The proxy cannot be started here without a torrent client, so its wiring is read from the source text.
 test("the proxy hands the preparation the end of the viewer's piece, and its reads the log", () => {

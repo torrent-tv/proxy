@@ -1,7 +1,8 @@
 /**
  * @file A film has no more pieces than there are segment names, and a film the
  * names are enough for is cut as before (torrent-tv/meta#588, OpenSpec change
- * `stated-duration`, section 3).
+ * `stated-duration`, section 3). The last piece of an even grid holds the rest
+ * of the film (torrent-tv/meta#634, OpenSpec change `last-piece-holds-the-tail`).
  *
  * The grids are arithmetic on plain numbers. The longest film is cut in a
  * process of its own with a small heap, so that a list that follows the stated
@@ -17,7 +18,8 @@ import { computeCutGrid } from "../../services/encode/output/cut-grid.js";
 import { SEGMENT_FORMAT_IDS, resolveSegmentFormat } from "../../services/encode/segment-formats/index.js";
 import { demandOfPath } from "../../services/viewer/request-demand.js";
 import { logger } from "../../utils/logger.js";
-import { managerWithOwnStore } from "./helpers/manager.js";
+import { decodeModelOf, softwareModes } from "./helpers/host-calibration.js";
+import { managerWithOwnStore, WHOLE_MACHINE } from "./helpers/manager.js";
 
 /** A segment name holds five digits. */
 const NAMES = 100_000;
@@ -25,13 +27,14 @@ const SEGMENT_SECONDS = 4;
 const piecesOf = (grid) => grid.boundaries.length - 1;
 
 /**
- * The grid by the previous rule, with no limit on the number of pieces: the cuts are multiples of the step, or the
- * keyframes at least a step, less 0.05 s, after the cut before them and more than a step before the end.
+ * The grid by the rule, with no limit on the number of pieces: the cuts are 0 and the multiples of the step at least a
+ * step, less 0.001 s, before the end, or the keyframes at least a step, less 0.05 s, after the cut before them and more
+ * than a step before the end.
  */
 function previousGrid({ useKeyframeGrid, durationSeconds, segDur, keyframeTimes = [], startTime = 0 }) {
   if (!useKeyframeGrid || keyframeTimes.length === 0) {
-    const boundaries = [];
-    for (let at = 0; at < durationSeconds - 0.001; at += segDur) boundaries.push(Number(at.toFixed(6)));
+    const pieces = Math.max(1, Math.floor((durationSeconds - segDur + 0.001) / segDur) + 1);
+    const boundaries = Array.from({ length: pieces }, (_, at) => Number((at * segDur).toFixed(6)));
     boundaries.push(durationSeconds);
     return { boundaries, sourceTimes: [...boundaries] };
   }
@@ -64,7 +67,7 @@ test("a film of 400 000 s has 100 000 pieces of 4 s", () => {
 });
 
 test("a grid asked for with no number of names has no limit", () => {
-  assert.equal(piecesOf(computeCutGrid({ useKeyframeGrid: false, durationSeconds: 400_001, segDur: SEGMENT_SECONDS })), NAMES + 1);
+  assert.equal(piecesOf(computeCutGrid({ useKeyframeGrid: false, durationSeconds: 400_004, segDur: SEGMENT_SECONDS })), NAMES + 1);
 });
 
 test("a segment length that is not above 0 is read as 4 s", () => {
@@ -73,9 +76,9 @@ test("a segment length that is not above 0 is read as 4 s", () => {
 });
 
 for (const { name, durationSeconds, pieces, step } of [
-  { name: "one second longer than 400 000 s", durationSeconds: 400_001, pieces: 50_001, step: 8 },
+  { name: "one second longer than 400 000 s", durationSeconds: 400_001, pieces: 50_000, step: 8 },
   { name: "of seven days", durationSeconds: 604_800, pieces: 75_600, step: 8 },
-  { name: "of the largest 32-bit number of milliseconds", durationSeconds: 4_294_967.295, pieces: 97_613, step: 44 }
+  { name: "of the largest 32-bit number of milliseconds", durationSeconds: 4_294_967.295, pieces: 97_612, step: 44 }
 ]) {
   test(`a film ${name} has ${pieces} pieces of ${step} s`, () => {
     const grid = uniform(durationSeconds);
@@ -84,7 +87,7 @@ for (const { name, durationSeconds, pieces, step } of [
   });
 }
 
-test("a film of 2^53 microseconds has 100 000 pieces", () => {
+test("a film of 2^53 microseconds has 99 999 pieces", () => {
   const module = new URL("../../services/encode/output/cut-grid.js", import.meta.url).href;
   const script = `import { computeCutGrid } from ${JSON.stringify(module)};
     const { boundaries } = computeCutGrid({ useKeyframeGrid: false, durationSeconds: 2 ** 53 / 1e6, segDur: 4, maxSegments: ${NAMES} });
@@ -92,7 +95,7 @@ test("a film of 2^53 microseconds has 100 000 pieces", () => {
   const run = spawnSync(process.execPath, ["--max-old-space-size=64", "--input-type=module", "--eval", script],
     { encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL" });
   assert.equal(run.status, 0, `the grid did not fit in 64 MB: ${run.signal ?? run.status}`);
-  assert.deepEqual(JSON.parse(run.stdout), [NAMES, 90_072, 2 ** 53 / 1e6]);
+  assert.deepEqual(JSON.parse(run.stdout), [NAMES - 1, 90_072, 2 ** 53 / 1e6]);
 });
 
 /** Keyframes `apart` seconds from each other, from 0 to the end of the film. */
@@ -153,7 +156,7 @@ function filmOfCloseKeyframes(random, maxSegments) {
   return { useKeyframeGrid: true, durationSeconds, segDur, keyframeTimes: keyframesEvery(step - 0.04, durationSeconds), startTime: 0 };
 }
 
-test("generated films of up to 390 000 s are cut as by the previous rule", () => {
+test("generated films of up to 390 000 s are cut as by the rule with no limit on the pieces", () => {
   const random = numbers(588);
   const reached = { keyframe: 0, uniform: 0, started: 0, long: 0 };
   for (let at = 0; at < 2000; at += 1) {
@@ -184,6 +187,50 @@ test("generated films are cut at the whole number of steps their length needs fo
   }
   for (const [shape, count] of Object.entries(reached)) assert.ok(count > 0, `no generated film took ${shape}`);
 });
+
+/** The cuts of an even grid of a film of `durationSeconds` with pieces of `segDur` seconds. */
+const evenCuts = (durationSeconds, segDur = SEGMENT_SECONDS) =>
+  computeCutGrid({ useKeyframeGrid: false, durationSeconds, segDur, maxSegments: NAMES }).boundaries;
+
+for (const { durationSeconds, segDur, pieces, lastFrom } of [
+  { durationSeconds: 120.029, segDur: 4, pieces: 30, lastFrom: 116 },
+  { durationSeconds: 60.029, segDur: 2, pieces: 30, lastFrom: 58 },
+  { durationSeconds: 180.029, segDur: 6, pieces: 30, lastFrom: 174 },
+  { durationSeconds: 400_008.029, segDur: 4, pieces: 50_000 + 1, lastFrom: 400_000 },
+  { durationSeconds: 120, segDur: 4, pieces: 30, lastFrom: 116 },
+  { durationSeconds: 120.001, segDur: 4, pieces: 30, lastFrom: 116 },
+  { durationSeconds: 119.9995, segDur: 4, pieces: 30, lastFrom: 116 },
+  { durationSeconds: 119.998, segDur: 4, pieces: 29, lastFrom: 112 },
+  { durationSeconds: 0.5, segDur: 4, pieces: 1, lastFrom: 0 },
+  { durationSeconds: 4, segDur: 4, pieces: 1, lastFrom: 0 },
+  { durationSeconds: 7.9, segDur: 4, pieces: 1, lastFrom: 0 }
+]) {
+  test(`a film of ${durationSeconds} s cut at ${segDur} s has ${pieces} pieces, the last from ${lastFrom} s to its end`, () => {
+    const cuts = evenCuts(durationSeconds, segDur);
+    assert.equal(cuts.length - 1, pieces);
+    assert.deepEqual(cuts.slice(-2), [lastFrom, durationSeconds]);
+  });
+}
+
+test("the last piece of a generated film is from one step, less 0.001 s, to less than two, and every other one step", () => {
+    const random = numbers(634);
+    for (let at = 0; at < 3000; at += 1) {
+      const segDur = [2, 4, 6][Math.floor(random() * 3)];
+      // Every second film ends just after a multiple of the step, where a short rest would be.
+      const durationSeconds = Number((at % 2 === 0
+        ? segDur + random() * 20_000
+        : segDur * (2 + Math.floor(random() * 3000)) + random() * 0.05).toFixed(3));
+      const cuts = evenCuts(durationSeconds, segDur);
+      const pieces = cuts.slice(1).map((cut, index) => cut - cuts[index]);
+      const film = `film ${at}, ${durationSeconds} s at ${segDur} s`;
+      assert.equal(cuts[0], 0, film);
+      assert.equal(cuts.at(-1), durationSeconds, film);
+      const last = pieces.pop();
+      assert.ok(last >= segDur - 0.001 - 1e-9 && last < 2 * segDur, `${film}: the last piece is ${last} s`);
+      const other = pieces.findIndex((length) => Math.abs(length - segDur) > 1e-6);
+      assert.equal(other, -1, `${film}: piece ${other} is ${pieces[other]} s`);
+    }
+  });
 
 for (const id of SEGMENT_FORMAT_IDS) {
   const format = resolveSegmentFormat(id);
@@ -218,10 +265,10 @@ for (const id of SEGMENT_FORMAT_IDS) {
 const SOURCE = "torrent:11f0929918e2b5aa2e5b71ecdbe5c0f1a4bbf7d1";
 
 /** A manager over a film of `durationSeconds` with two soundtracks, `open` for an output of it, and the lines the logger was given. */
-function filmScene(t, durationSeconds) {
-  const media = { durationSeconds, width: 1920, height: 1080, fps: 24 };
+function filmScene(t, durationSeconds, { stated = {}, ...host } = {}) {
+  const media = { durationSeconds, width: 1920, height: 1080, fps: 24, ...stated };
   const tracks = [0, 1].map((index) => ({ index, fileIndex: 0, sourceTrackIndex: index, bitrateKbps: 128 }));
-  const { manager, cleanup } = managerWithOwnStore({ planless: true, getCachedMediaInfo: () => media,
+  const { manager, cleanup } = managerWithOwnStore({ ...host, planless: true, getCachedMediaInfo: () => media,
     getCachedAudioTracks: () => tracks, readSourceMedia: async () => media });
   t.after(async () => {
     await manager.lifecycle.disposeAll();
@@ -288,3 +335,23 @@ test("the log says nothing of longer pieces for a film the names are enough for"
   assert.equal(outputs[0].timeline.segmentCount, 1800);
   assert.deepEqual(linesNaming(lines, 7200, 1800), []);
 });
+
+/** The piece lengths a media playlist states. */
+const listedLengths = (playlist) => [...playlist.matchAll(/#EXTINF:([0-9.]+),/g)].map((match) => Number(match[1]));
+
+for (const { longer, durationSeconds } of [{ longer: "sound", durationSeconds: 120.029 }, { longer: "picture", durationSeconds: 120.036 }]) {
+  test(`the playlists of the picture and of its soundtrack list the same 30 pieces, which add up to the film when the ${longer} is longer`, async (t) => {
+      // A host that has measured itself and is fast enough to encode this picture.
+      const { open } = filmScene(t, durationSeconds, { stated: { videoCodec: "hevc", videoBitrateKbps: 4000 }, availability: WHOLE_MACHINE,
+        softwarePresetBenchmark: softwareModes({ fast: 8.0e8 }), decodeCostModel: decodeModelOf() });
+      const picture = await open({ transcodeVideo: true, audioRenditions: true });
+      const sound = await open({ audioOnly: true, audioTrackIndex: 0 });
+      assert.equal(picture.spec.transcodesVideo, true, "the picture is re-encoded");
+      assert.equal(sound.spec.transcodesAudio, false, "the sound is copied");
+      const lengths = listedLengths(picture.playlistText);
+      assert.equal(lengths.length, 30);
+      assert.deepEqual(listedLengths(sound.playlistText), lengths);
+      const total = lengths.reduce((sum, length) => sum + length, 0);
+      assert.ok(Math.abs(total - durationSeconds) < 1e-5, `the pieces add up to ${total} s`);
+    });
+}

@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Mp4Container } from "../../services/media/container/Mp4Container.js";
 import { PreparationReads } from "../../services/server/PreparationReads.js";
-import { logger } from "../../utils/logger.js";
+import { preparationInterval } from "../../services/viewer/SourcePreparation.js";
 import { movieHead, numbersFrom, sparseFile, upTo } from "./helpers/mp4-samples.js";
 import { walkOver } from "./support/cue-readers.js";
 import { joinedByCost } from "./helpers/joined-ranges.js";
@@ -40,9 +40,10 @@ function filmOf(track, end) {
       const preparation = { accepts: () => true, demandFor: () => ({}), result() {}, bytesChanged() {}, urgentReadyFor: () => true };
       const reads = new PreparationReads({ paramsFor: async () => (params = {}),
         containers: { containerFor: async () => container, inspect: async () => ({ kind: "result", value: { startTimeSeconds: 0 } }) },
-        subtitles: {}, fileLengthOf: () => end, viewersOf: () => [], segmentSeconds: 1, preparationInterval: () => ({ from, to }),
+        subtitles: {}, fileLengthOf: () => end, viewersOf: () => [], segmentSeconds: 1, preparationInterval,
         segmentInputs: () => ({}), nativeMaps: {}, maps: { metadata: async () => {} }, record() {}, planEncodersSoon() {} });
-      const work = { ...FILM, requestId: "asked", statement: "packets", role: "subtitle-embedded", ownerFileIndex: 0, trackIndex: 0 };
+      const work = { ...FILM, requestId: "asked", statement: "packets", role: "subtitle-embedded", ownerFileIndex: 0, trackIndex: 0,
+        window: { from, to } };
       await reads.inspect(work, preparation);
       await params.onReadResult("packets", { kind: "result", value: await container.readPacketIndex() }, {});
       return work.cuePackets;
@@ -89,8 +90,7 @@ function expectedLeft(samples, stretch, read) {
   return { amount: left.length, ranges: union(missing.map(byte => [byte, byte + 1])) };
 }
 
-test("the samples left of generated cue reads and their bytes equal a count sample by sample", async t => {
-  t.mock.method(logger, "info", () => {});
+test("the samples left of generated cue reads and their bytes equal a count sample by sample", async () => {
   let partly = 0;
   for (let seed = 1; seed <= 200; seed++) {
     const within = numbersFrom(seed);
@@ -141,8 +141,7 @@ test("the samples left of generated cue reads and their bytes equal a count samp
   assert.ok(partly > 50, `${partly} stretches were read in part`);
 });
 
-test("a text read at one time and due again at another is one sample left with no byte to arrive", async t => {
-  t.mock.method(logger, "info", () => {});
+test("a text read at one time and due again at another is one sample left with no byte to arrive", async () => {
   const film = filmOf({ times: [[4, 1000]], size: 5, perChunk: [[1, 1]], chunks: [MEDIA, MEDIA + 5, MEDIA, MEDIA + 10] }, MEDIA + 15);
   await film.read(0, 2);
   assert.deepEqual(film.leftOf(await film.packetsOf(0, 3)), { amount: 1, ranges: [] });
@@ -150,8 +149,7 @@ test("a text read at one time and due again at another is one sample left with n
 });
 
 for (const [where, second, start] of [["at the same bytes", 0, MEDIA + 6 * 4], ["from the middle of its texts", 2, MEDIA + 6 * 4 + 2]]) {
-  test(`one text read of each of two chunks, the second ${where}, is two samples read`, async t => {
-    t.mock.method(logger, "info", () => {});
+  test(`one text read of each of two chunks, the second ${where}, is two samples read`, async () => {
     // Ten texts of 4 bytes a chunk, one a second; the seventh of each is read.
     const film = filmOf({ times: [[20, 1000]], size: 4, perChunk: [[1, 10]], chunks: [MEDIA, MEDIA + second] }, MEDIA + 40 + second);
     await film.read(6, 7);
@@ -175,8 +173,7 @@ async function lookedAt(count) {
   return { samples, runs };
 }
 
-test("finding what is left of a cue read looks at the samples read, whatever number the stretch states", async t => {
-  t.mock.method(logger, "info", () => {});
+test("finding what is left of a cue read looks at the samples read, whatever number the stretch states", async () => {
   const few = await lookedAt(1000);
   assert.equal(few.runs, 1);
   assert.ok(few.samples <= 10, `${few.samples} samples looked at for ten read`);

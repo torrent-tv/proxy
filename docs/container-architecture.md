@@ -381,12 +381,18 @@ WebVTT and MP4 text framing retain their declared times and text.
 A chosen embedded subtitle is read in windows that start where its viewer
 stands. A window reaches two segments of the asked length, or one such segment
 past the end of the piece the viewer is in when that is later
-(`preparationInterval`). The next window is read when a report puts the viewer
-in another piece, so a window that ended inside a long piece would leave lines
-unread. Where the piece ends is asked at every pass of the published table of the
-outputs the viewer takes (`OutputTimes.pieceEndAt`, `pieceEndFor`). When it makes
-the window longer it is part of the identity of the read
-(`SourcePreparation.#subtitlePlaceOf`): an output with long pieces that appears
+(`preparationInterval`). The window is calculated once, for the place last
+reported when the packet read is made, and the packets and the lines are both read
+in exactly that window (`PreparationReads.inspect`). A read counts while its window holds its viewer
+(`SourcePreparation.#windowHoldsViewer`): they stand no more than
+`PLAYER_SEEK_TOLERANCE_SECONDS` before its start, and it reaches one segment past
+the end of the piece they are in, or past them where no piece is known. The
+position is not compared exactly, because the page reports the place of a seek
+again in microseconds. While the window holds, nothing is read again; the next
+one is read when it no longer does, and a report that puts the viewer in another
+piece starts the preparation, also where the priority map is the same. Where the
+piece ends is asked of the published table of the outputs the viewer takes
+(`OutputTimes.pieceEndAt`, `pieceEndFor`): an output with long pieces that appears
 after the first window has a longer one read though the viewer has not moved.
 
 The packets of an embedded Matroska subtitle are read from the clusters of the

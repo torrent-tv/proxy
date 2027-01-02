@@ -373,9 +373,15 @@ export class PacketIndex {
     const scanTo = ordered ? packets.firstAtOrAfter(to) : packets.length;
     const endsAfter = (index, seconds) => packets.ptsAt(index) + packets.durationAt(index) > seconds;
     const mayReachIn = mode === "transcode" || track.type === "audio";
+    // A copied sound packet ends where the next one starts: its own duration is
+    // longer than that where the container rounds the starts (torrent-tv/meta#634).
+    const copiedSound = track.type === "audio" && mode === "copy";
+    const startsNextBy = (index, seconds) => index + 1 < packets.length &&
+      packets.ptsAt(index + 1) >= packets.ptsAt(index) && packets.ptsAt(index + 1) <= seconds;
+    const reachesIn = index => mayReachIn && endsAfter(index, startAt) && !(copiedSound && startsNextBy(index, startAt));
     // Within a run times never go back, so its packets inside the interval adjoin and are found by search.
     const consider = (runFirst, runEnd) => {
-      const low = firstWhere(runFirst, runEnd, index => packets.ptsAt(index) >= startAt || (mayReachIn && endsAfter(index, startAt)));
+      const low = firstWhere(runFirst, runEnd, index => packets.ptsAt(index) >= startAt || reachesIn(index));
       const high = firstWhere(low, runEnd, index => packets.ptsAt(index) >= to);
       if (low === high) return;
       if (first < 0) first = low;

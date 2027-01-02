@@ -12,10 +12,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EncodeOrchestrator, compareUrgency } from "../../services/encode/EncodeOrchestrator.js";
+import { logger } from "../../utils/logger.js";
 
-const PICTURE = "torrent:abc:fmt=mpegts:grid=even@0:video-only:v=0/enc/libx264/720x400@24/superfast";
-const SOUND = "torrent:abc:fmt=mpegts:grid=even@0:audio-only:a=0/0/copy";
-const OTHER = "torrent:def:fmt=mpegts:grid=even@0:video-only:v=0/enc/libx264/1280x720@24/superfast";
+const PICTURE = "torrent:abc:fmt=mpegts:grid=steps@0:video-only:v=0/enc/libx264/720x400@24/superfast";
+const SOUND = "torrent:abc:fmt=mpegts:grid=steps@0:audio-only:a=0/0/copy";
+const OTHER = "torrent:def:fmt=mpegts:grid=steps@0:video-only:v=0/enc/libx264/1280x720@24/superfast";
 
 function orchestrator() {
   const lines = [];
@@ -171,7 +172,7 @@ test("a start held back is placed when the encoder ahead of it closes a piece, w
     firstByteWaitSec: 0.12,
     startingSpeedFor: () => 1,
     now: () => 1000,
-    logger: { info: () => {}, warn: () => {} },
+    logger,
     makeRun: ({ address, from, to }) => {
       const one = { ...run(from), to };
       started.push({ address, from, run: one });

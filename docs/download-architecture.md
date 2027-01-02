@@ -156,15 +156,30 @@ disk is read without `cache:`: the cache would be a second copy of the film, and
 a repeated request is answered from the file itself (torrent-tv/meta#574). The
 first piece of an AVI of 1.19 GB with 195 indexes came so after 75-120 ms and
 391-392 requests, against 46-75 ms and 197-198 through the cache (developer's
-Mac, 2026-12-31). Each response
+Mac, 2026-12-31). A file not whole on disk that is read without `cache:` is read
+with `-short_seek_size 1`: FFmpeg otherwise reads on to a place ahead that is
+nearer than the connection's receive buffer, past the end of the range it was
+answered with, and ends with exit 0 after one picture. Each response
 runs to the end of the retained range the read starts in: FFmpeg 6.1 takes a
-shorter answer for the end of the input. Missing positions return
+shorter answer for the end of the input. From a file whole on disk it runs to
+the end of the file. Missing positions return
 503 immediately; reading never waits for the torrent. FFmpeg demuxes the original
 container and selects its tracks. Matroska Cues supply coarse media ranges without
 parsing media block headers. An AVI `idx1` or OpenDML index states every
 packet's offset, length and keyframe flag, and its decoding position is its time;
 the ranges are the header, the index FFmpeg reads at open, the first packet of
 each stream and the packets of the interval, from the keyframe two before it.
+Of an OpenDML index only the first parts that cover the interval are among them
+(torrent-tv/meta#503). FFmpeg reads every part the super index counts, so the
+answer names `edits`: the count in each stream's super index becomes the number
+of parts the input holds, and 0 for a stream that is neither picture nor sound.
+`OriginalInput` writes them into the bytes it answers, from memory or from a file
+whole on disk; the stored bytes, which inputs with other counts share, stay as
+they are. The rest of the index is asked for by the download map: the first
+segment that is not urgent and not covered names all missing parts at its own
+priority, behind the film nearer to the viewer and before the film after it. An
+output whose reading lacks bytes is not asked again in the same pass, and the
+map of a native viewer leaves out what the index does not cover yet.
 AVI states no presentation time, so a picture whose codec may reorder is
 re-encoded rather than copied (`KeyframeTable.copyable`). Original-source input
 is enabled when every selected file can name its ranges this way, for fMP4 and

@@ -11,6 +11,7 @@ export const uncountedReserve = () => Object.assign(() => {}, { keep: () => () =
 export function fakeEncodeInputs() {
   return {
     held: () => 0, wanted: () => 0, required: () => 0, allow() {}, bytesChanged() {}, retain() {}, forget() {}, failureOf: () => null,
+    waitOf: () => null,
     // What the forecast reads of this output's input: the packets of the file, nothing to copy.
     admissionOf: () => ({ ...packetRunFacts().input, claimOf: fixtureClaimOf(packetRunFacts().input) }),
     // The ledger and its rule, for the forecast: room without bound, nothing held.

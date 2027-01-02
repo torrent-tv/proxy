@@ -93,6 +93,7 @@ export class MediaReadParams {
         if (demand && !maps.wantsInterval(sourceKey, fileIndex, demand)) return;
         if (statement === "keyframes" && result.kind === "result") {
           this.#learnKeyframes(params, { times: result.value?.times ?? null, tolerance: result.value?.tolerance ?? 0,
+            ...(result.value?.copyable === undefined ? {} : { copyable: result.value.copyable }),
             format: this.#formatOf(sourceKey, fileIndex) });
         }
         const finished = this.#reads.record(params, statement, result, revision.storage, revision.memory);

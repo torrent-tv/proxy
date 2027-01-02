@@ -17,7 +17,7 @@
 
 import { ContainerFactory } from "./container/ContainerFactory.js";
 import { assertCountableTimes } from "./countable-times.js";
-import { BytesUnavailable, isUnavailable, strictReader } from "./container/unavailable.js";
+import { BytesUnavailable, isUnavailable, missingRangesOf, strictReader } from "./container/unavailable.js";
 import { OSHASH_EDGE_BYTES, hasOshash, oshash } from "./oshash.js";
 import { IndexMemoryUnavailable } from "./container/memory-unavailable.js";
 import { OutsideReadableEdges } from "./container/work-tags.js";
@@ -235,7 +235,7 @@ export class ContainerOrchestrator {
     // nothing, so it is answered beside the queue and holds nobody up: the
     // picture's first input of an AVI waited about 4 s behind the sound's
     // table of the whole film it does not use (r38, torrent-tv/meta#178).
-    const aside = this.#answersWithoutReading(key, statement);
+    const aside = this.#answersWithoutReading(key, statement, params.packetInterval);
     // Chapter discovery can walk a whole file when the format has no chapter
     // index. Keep it serial with other chapter reads, but out of the queue used
     // to prepare playback inputs for this file.
@@ -399,9 +399,9 @@ export class ContainerOrchestrator {
   }
 
   /** Whether a statement of this file is answered from what was already read: its track table kept here, or the container's word. */
-  #answersWithoutReading(key, statement) {
+  #answersWithoutReading(key, statement, interval) {
     if (statement === "tracks" && this.tracks.has(key)) return true;
-    return this.cache.get(key)?.answersWithoutReading?.(statement) === true;
+    return this.cache.get(key)?.answersWithoutReading?.(statement, interval ?? null) === true;
   }
 
   /**
@@ -453,6 +453,20 @@ export class ContainerOrchestrator {
   }
 
   /**
+   * Say how much of its index an OpenDML AVI holds, when that first covers an interval and when it is whole
+   * (torrent-tv/meta#503): whether the film started from the first parts, and when a seek stopped waiting for the others.
+   */
+  #logIndexNotes(container) {
+    for (const { parts, total, bytes, seconds, durationSeconds, askedMs } of container.takeIndexNotes?.() ?? []) {
+      // The label is a torrent's file name: untrusted, escaped for a log line.
+      const label = JSON.stringify(String(container.label)).slice(1, -1);
+      const said = number => number === null ? "an unknown number of" : String(Number(number.toFixed(3)));
+      logger.info(`AVI "${label}": index holds ${parts} of ${total} parts, ${bytes} bytes, covers ${said(seconds)} s of ${said(durationSeconds)} s, ` +
+        `${Math.round(askedMs)}ms after it was first asked for`);
+    }
+  }
+
+  /**
    * Say, once per track, that a track of the file is refused by itself and what was found (torrent-tv/meta#588): the film
    * plays and the track stays in the list and gives no cues, and the line tells that from cues still being read.
    */
@@ -470,6 +484,7 @@ export class ContainerOrchestrator {
     const requestId = params.requestId ?? `${params.sourceKey}:${params.fileIndex}:${statement}`;
     this.#activityEpoch++;
     this.#activeReads++;
+    let container = null;
     try {
       if (statement === "fingerprint") {
         operation?.mark("start");
@@ -486,7 +501,7 @@ export class ContainerOrchestrator {
       const key = `${params.sourceKey}:${params.fileIndex}`;
       const heldTracks = statement === "tracks" ? this.tracks.get(key) : null;
       if (!heldTracks) operation?.mark("start");
-      const container = await this.containerFor(params);
+      container = await this.containerFor(params);
       if (!container) {
         const result = { kind: "terminal", reason: "format-not-supported", requestId };
         logger.info(`media request=${requestId} terminal=${result.reason}`);
@@ -574,9 +589,11 @@ export class ContainerOrchestrator {
         return { kind: "terminal", reason: "outside-edges", requestId };
       }
       if (isUnavailable(error)) {
-        const result = { kind: "needs-ranges", ranges: [[error.start, error.end]], requestId,
-          ...(error.passive ? { passive: true } : {}) };
-        logger.info(`media request=${requestId} needs bytes=${error.start}-${error.end}`);
+        const ranges = missingRangesOf(error);
+        const result = { kind: "needs-ranges", ranges, requestId, ...(error.passive ? { passive: true } : {}),
+          ...(error.isIndex ? { isIndex: true } : {}) };
+        logger.info(`media request=${requestId} needs ` + (ranges.length === 1 ? `bytes=${error.start}-${error.end}`
+          : `${ranges.length} ranges of ${ranges.reduce((sum, [start, end]) => sum + end - start + 1, 0)} bytes, ${ranges[0][0]}-${ranges.at(-1)[1]}`));
         return result;
       }
       const message = error?.message ?? String(error);
@@ -585,6 +602,8 @@ export class ContainerOrchestrator {
       return { kind: "terminal", reason: "media-read-failed", requestId,
         ...(isStated(error) ? { message } : { isUnexpected: true }) };
     } finally {
+      // Said also of a read that still waits for bytes: it may have read the last part of an index for a later interval.
+      if (container) this.#logIndexNotes(container);
       this.#activeReads--;
       this.#activityEpoch++;
     }
@@ -720,8 +739,8 @@ export class ContainerOrchestrator {
     const result = await this.inspect(params, "keyframes");
     if (result.kind === "needs-memory") throw new IndexMemoryUnavailable(result.bytes);
     if (result.kind === "needs-ranges") {
-      const [start, end] = result.ranges[0];
-      throw new BytesUnavailable(start, end, 0);
+      const [[start, end]] = result.ranges;
+      throw new BytesUnavailable(start, end, 0, result.ranges);
     }
     return result.kind === "result" ? result.value : null;
   }

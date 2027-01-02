@@ -500,6 +500,15 @@ Written by the proxy while a viewer's session opens and its files are served
   `copiedVideo` lists its track number (`trackId`), admitted packet `count`, and `firstPts` and `lastPts` in source
   presentation seconds, in decode order (not the minimum and maximum timestamps). This is written on the ready
   transition after the ranges are admitted, without another read of the source (torrent-tv/meta#604).
+  The line of an input from an AVI with an OpenDML index, a packet input or an original one, ends with
+  `, index parts <n> of <m>`: the input states `n` of the `m` parts of the picture and sound indexes (torrent-tv/meta#503).
+- `transcode <session> holding <file>: <reason> (runs from #<n>, ..., produced <p> at <speed> — <why>)`: a request for a
+  segment is held. `<why>` is `the encoder has not moved, so it is waiting on its input` where an encoder runs and its
+  position is 0. Where none runs it is `no encoder runs: ` and what the input of that segment waits for
+  (`EncodeInputs.waitOf`, torrent-tv/meta#503): `its input waits for the file's index, <n> range(s) of <bytes> bytes, first <start>-<end>`,
+  `its input waits for bytes of the film, ...` with the same figures, `its input waits for memory, <bytes> bytes`,
+  `its input waits for the source file`, `its input is being prepared`, `its input is ready`,
+  `its input has no answer: <reason>`, or `no input is asked for`. A file that is no numbered segment has `no encoder runs` alone.
 - `[hold] <file> of <session> for <consumer> waits: <reason>`: a request for a file that is not answered at
   once. Written when its wait begins and each time the reason or the file changes (a `/warm` moves to the segment
   at the viewer's place), never on a wake-up with the same state. A consumer id is written with control characters as JSON escapes (here and in `not opened`, `opened with the session`, `is counted from` and `placed on`), one line per event. Reasons: `the segment is not made yet and no encoder is running for this output`,
@@ -862,6 +871,17 @@ for its bytes: reading from the first cluster may take minutes, and the `needs b
 
 A track with several reasons has the first one met. No line is written for a file without Cues,
 one in which neither the elements before the first cluster nor the SeekHead name any.
+
+## Where the index of an OpenDML AVI is read in parts
+
+Written by the container orchestrator (torrent-tv/meta#503) when the parts read first cover an interval, and when the
+index is whole; once each for a file's container, and one line alone when the first interval needs every part:
+`AVI "<file>": index holds <n> of <m> parts, <bytes> bytes, covers <s> s of <d> s, <ms>ms after it was first asked for`.
+`<file>` is escaped as in the lines above. `<m>` counts the parts of the picture and sound streams and `<n>` those read.
+`<s>` is the time up to which each of these streams is read, and `<d>` the film's length.
+
+A reading that lacks several ranges of the file writes one line for them,
+`media request=<id> needs <n> ranges of <sum> bytes, <first start>-<last end>`; one range is `needs bytes=<start>-<end>`.
 
 ## Where a subtitle track's `TrackTimestampScale` is taken as 1
 

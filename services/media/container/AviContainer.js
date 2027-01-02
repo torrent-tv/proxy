@@ -29,6 +29,8 @@ import { Statement } from "../../../utils/own-words.js";
 
 /** FFmpeg's input buffer, filled ahead of what its demuxer parses (`IO_BUFFER_SIZE`, libavformat/aviobuf.c n8.1). */
 const FFMPEG_INPUT_BUFFER_BYTES = 32768;
+/** Of a file with a super index: the number of a stream in the name of its chunks has two digits. */
+const MAX_STREAMS = 100;
 /** Picture codecs whose every picture stands alone, so decoding order is showing order. */
 const INTRA_PICTURE_CODECS = new Set(["MJPG", "JPEG", "DIB ", "\0\0\0\0", "I420", "YV12", "YUY2", "UYVY"]);
 const MPEG_AUDIO_CODECS = new Set(["mp1", "mp2", "mp3"]);
@@ -38,10 +40,17 @@ export class AviContainer extends Container {
   #headers = null;
   #tracks = null;
   #packets = null;
-  /** The sound packets of an indexed file while they are being stated, so two asks build them once. */
-  #soundPacketsReading = null;
-  /** The bytes the sound packet table was refused, while memory still could not hold them. */
-  #soundPacketsRefused = null;
+  /**
+   * The sound packets an index states: their table and, by track, how far it has been written. It grows with the parts of the
+   * index that intervals need; `#packets` is the same table once it is complete.
+   *
+   * @type {{ packets: PacketIndex, tracks: Map<number, { parts: number, at: number, last: number, counted: number }> } | null}
+   */
+  #sound = null;
+  /** The growing of that table in progress, so two asks write a packet once. */
+  #soundGrowing = null;
+  /** The bytes that table was refused, for which track and up to which part, while memory still could not hold them. */
+  #soundRefused = null;
   #scan = null;
   #declarations = null;
   #workTags = null;
@@ -49,6 +58,13 @@ export class AviContainer extends Container {
   #index = undefined;
   /** The index while it is being read, so two asks read it once. */
   #indexReading = null;
+  /** When the index was first asked for, and what has been said of how much of it is held (`takeIndexNotes`). */
+  #indexAskedAt = null;
+  #hasSaidCovered = false;
+  #hasSaidWhole = false;
+  #indexNotes = [];
+  /** The packets FFmpeg's stream search reads, once the index covers them. */
+  #searchRanges = null;
   #layout = null;
   /** The first RIFF's `idx1`: undefined until looked for, null when there is none. */
   #idx1Chunk = undefined;
@@ -68,11 +84,15 @@ export class AviContainer extends Container {
     const avih = main ? await this.#declarations.read(main.start, main.end - 1, this.readRange) : null;
     if (avih && avih.length < 20) throw new Statement("AVI main header is truncated.");
     const streams = [];
-    for (const list of chunks.filter(chunk => chunk.id === "LIST" && chunk.type === "strl")) {
+    const declarations = chunks.filter(chunk => chunk.id === "LIST" && chunk.type === "strl");
+    for (const list of declarations) {
       const children = await riffChunks(this.readRange, list.start + 4, list.end);
       const fields = {};
       fields.codecRanges = [];
       fields.indexChunks = children.filter(chunk => chunk.id === "indx");
+      if (fields.indexChunks.length && declarations.length > MAX_STREAMS) {
+        throw new Statement(`AVI states ${declarations.length} streams; the numbers of its chunks name ${MAX_STREAMS} at most.`);
+      }
       for (const chunk of children) {
         if (!["strh", "strf", "strn", "strd"].includes(chunk.id)) continue;
         fields[chunk.id] = chunk.end > chunk.start
@@ -171,8 +191,11 @@ export class AviContainer extends Container {
    * What the index states, read once; null when the file states no index.
    * A shortage of bytes or memory is thrown and nothing is kept, so the next
    * read starts again from the index (the index is small and read in requests).
+   * Of an OpenDML index only the super indexes are read here: its parts are
+   * read by `#cover` as intervals need them (torrent-tv/meta#503).
    */
   async #readIndex() {
+    this.#indexAskedAt ??= performance.now();
     if (this.#index !== undefined) return this.#index;
     // One reading for every asker: a read of the picture's ranges may now be
     // answered beside the sound's table (`answersWithoutReading`), and two
@@ -193,16 +216,90 @@ export class AviContainer extends Container {
    * (torrent-tv/meta#178).
    *
    * Once the index has been read, so have the tracks and the place of `movi`
-   * it was read with, and the picture's statements read nothing else.
+   * it was read with, and the picture's statements read nothing else. Of an
+   * OpenDML index the parts that the interval needs must have been read too.
    *
    * @param {string} statement
+   * @param {{ from?: number, to?: number, trackIds?: number[] } | null} [interval]
    * @returns {boolean}
    */
-  answersWithoutReading(statement) {
+  answersWithoutReading(statement, interval = null) {
     if (statement === "media-info") return Boolean(this.mediaInfo);
-    if (statement === "source-navigation" || statement === "source-ranges") return this.#index !== undefined;
-    return false;
+    if (statement !== "source-navigation" && statement !== "source-ranges") return false;
+    if (this.#isSoundOfParts(interval) && statement === "source-navigation") return true;
+    if (this.#index === undefined) return false;
+    if (!this.#index?.hasParts) return true;
+    if (statement === "source-ranges") return isInterval(interval) && this.#index.partsHeldFor(this.#rangesAskOf(interval)) !== null;
+    const picture = ContainerTrack.firstUsable(this.#tracks, "video");
+    return !picture || this.#index.partsHeldFor({ keyframeOf: picture.trackNumber }) !== null;
   }
+
+  /** Whether an interval is one of sound alone in a file whose index is in parts, by what has been read of it. */
+  #isSoundOfParts(interval) {
+    if (!this.#tracks || !this.#headers?.streams.some(stream => stream.indexChunks.length)) return false;
+    const picture = ContainerTrack.firstUsable(this.#tracks, "video");
+    return Boolean(picture && interval?.trackIds?.length && !interval.trackIds.includes(picture.trackNumber));
+  }
+
+  /** What `readSourceRanges` asks of the index: every picture and sound stream, whichever the run outputs. */
+  #rangesAskOf({ from, to, readAhead }) {
+    return { from, to, readAhead, picture: ContainerTrack.firstUsable(this.#tracks, "video")?.trackNumber ?? null,
+      streams: this.#index.media, searchTo: FFMPEG_STREAM_SEARCH_SECONDS };
+  }
+
+  /** The tracks an interval asks for, when it is one AC-3 sound: its frames are assembled for each interval. */
+  #ac3Of(interval) {
+    if (!interval?.trackIds?.length) return null;
+    const selected = (this.#tracks ?? []).filter(track => interval.trackIds.includes(track.trackNumber));
+    return selected.length === 1 && selected[0].type === "audio" && selected[0].codecId === "ac3" ? selected[0] : null;
+  }
+
+  /** What an interval's sounds ask of the index; of every sound, and to its end, where the interval does not say. */
+  #soundsAskOf(interval) {
+    const sounds = (this.#tracks ?? []).filter(track => track.type === "audio" && (!interval?.trackIds?.length || interval.trackIds.includes(track.trackNumber)));
+    return { sounds: sounds.map(track => track.trackNumber), to: isInterval(interval) ? interval.to : undefined, readAhead: interval?.readAhead };
+  }
+
+  /**
+   * Of how many parts of the index the sounds of an interval were stated, and how many the pictures and sounds have; null for a
+   * file whose index is not in parts.
+   *
+   * @returns {{ stated: number, total: number } | null}
+   */
+  soundIndexPartsOf(interval) {
+    const parts = this.#index?.hasParts ? this.#index.partsHeldFor(this.#soundsAskOf(interval)) : null;
+    return parts && { stated: sumOf(parts), total: this.#index.partCount };
+  }
+
+  /** The parts of the index that answer an ask, read when they are not held; what the log is to say of them is kept. */
+  async #cover(index, ask) {
+    try {
+      const parts = await index.cover(ask);
+      if (ask.keyframeOf === undefined) await this.#noteIndex(index, true);
+      return parts;
+    } finally {
+      await this.#noteIndex(index, false);
+    }
+  }
+
+  /** Note how much of the index is held: when it first covers an interval and when it is whole, each once. */
+  async #noteIndex(index, coversInterval) {
+    if (!index.hasParts || this.#hasSaidWhole) return;
+    const { isWhole } = index;
+    if (!isWhole && (!coversInterval || this.#hasSaidCovered)) return;
+    this.#hasSaidCovered = true;
+    this.#hasSaidWhole = isWhole;
+    const note = { ...index.holdings(), total: index.partCount, askedMs: performance.now() - this.#indexAskedAt };
+    const { durationSeconds } = await this.readMediaInfo();
+    this.#indexNotes.push({ ...note, seconds: note.seconds ?? durationSeconds, durationSeconds });
+  }
+
+  /**
+   * What the log has not said yet of how much of the index is held, and up to which second of the film.
+   *
+   * @returns {Array<{ parts: number, total: number, bytes: number, seconds: number | null, durationSeconds: number | null, askedMs: number }>}
+   */
+  takeIndexNotes() { return this.#indexNotes.splice(0); }
 
   /**
    * Whether reading the sound's packet table now would wait for it to be
@@ -211,17 +308,24 @@ export class AviContainer extends Container {
    * (Home Assistant, 2026-10-14): the download map waited 3.2 s for the
    * table, between the soundtrack's first segment and the picture's next
    * ones, and the swarm was asked for the picture's next piece only after it
-   * (torrent-tv/meta#178).
+   * (torrent-tv/meta#178). The table grows with the index (torrent-tv/meta#503),
+   * so this is said of the interval asked for: where parts of the index are
+   * missing for it, reading names them and builds nothing.
    */
   packetTableWouldWait(interval = null) {
-    if (!this.#index || this.#packets || this.#scan) return false;
-    if (interval?.trackIds?.length) {
-      const tracks = this.#tracks ?? [];
-      const selected = tracks.filter(track => interval.trackIds.includes(track.trackNumber));
-      if (selected.length === interval.trackIds.length && selected.length === 1 && selected[0].type === "audio" &&
-        selected[0].codecId === "ac3") return false;
-    }
-    return this.#soundPacketsRefused === null || this.packetMemory?.fits?.(this.#soundPacketsRefused) !== false;
+    if (!this.#index || this.#packets || this.#scan || this.#ac3Of(interval)) return false;
+    const ask = this.#soundsAskOf(interval), parts = this.#index.partsHeldFor(ask);
+    if (!parts || ask.sounds.every(id => this.#soundPartsOf(id) >= parts[id])) return false;
+    return !this.#refusedSound(parts);
+  }
+
+  /** How many parts of the index the sound table holds of a track; -1 before it is begun. */
+  #soundPartsOf(id) { return this.#sound?.tracks.get(id).parts ?? -1; }
+
+  /** The refusal of memory that stands for a table of these parts, if any. */
+  #refusedSound(parts) {
+    const refused = this.#soundRefused;
+    return refused && parts[refused.id] >= refused.parts && this.packetMemory?.fits?.(refused.bytes) === false ? refused : null;
   }
 
   /** The index, read from the file; see `#readIndex`. */
@@ -233,6 +337,7 @@ export class AviContainer extends Container {
     const record = { dispose: () => this.#index?.dispose?.() };
     const allocation = this.packetMemory?.forRecord?.(record, "index") ?? this.packetMemory;
     const index = await readAviIndex({ read: this.readRange, fileSize: this.fileSize, movi, idx1, allocation,
+      portionBytes: this.portionBytes, isWhole: false,
       streams: tracks.map(track => ({ type: track.type, codecId: track.codecId, timeBase: track.timeBase,
         sampleSize: track.sampleSize, blockAlign: track.blockAlign ?? 0, startUnits: track.startUnits ?? 0,
         indexChunks: streams[track.trackNumber].indexChunks })) });
@@ -245,14 +350,18 @@ export class AviContainer extends Container {
    * it: an AVI states no presentation time, so FFmpeg's own reading is what
    * keeps its frames in order. Sound alone is read from its own packets, whose
    * time the index states (torrent-tv/meta#166); asked of the file as a whole,
-   * the answer is the picture's.
+   * the answer is the picture's. An index in parts is read for it up to the
+   * picture's first keyframe, and not at all for sound alone.
    */
   async supportsOriginalSourceRanges(interval = null) {
+    const picture = ContainerTrack.firstUsable(await this.readTracks(), "video");
+    if (this.#isSoundOfParts(interval)) return false;
     const index = await this.#readIndex();
     if (!index) return false;
-    const picture = ContainerTrack.firstUsable(await this.readTracks(), "video");
     if (picture && interval?.trackIds?.length && !interval.trackIds.includes(picture.trackNumber)) return false;
-    return !picture || index.hasKeyframes(picture.trackNumber);
+    if (!picture) return true;
+    await this.#cover(index, { keyframeOf: picture.trackNumber });
+    return index.hasKeyframes(picture.trackNumber);
   }
 
   async readMappedSourceRanges(interval) { return this.readSourceRanges(interval); }
@@ -260,41 +369,49 @@ export class AviContainer extends Container {
   /**
    * The bytes FFmpeg reads to produce `[from, to)` from the original file:
    * the declarations and the start of `movi` it probes, the index it loads at
-   * open (`idx1` to the end of the file, or every OpenDML standard index), the
+   * open (`idx1` to the end of the file, or the parts of an OpenDML index that
+   * this interval needs: `edits` states their number in place of the file's own,
+   * so that FFmpeg loads no other), the
    * first packet of each stream it inspects, the stretch its stream search
    * reads from the start of `movi`, and the selected streams' packets
    * around the interval. Each range is held one input buffer of FFmpeg past its
    * last named byte, because that buffer is filled ahead of the packet parsed.
+   *
+   * @param {{ from: number, to: number, readAhead?: boolean }} interval - `readAhead`: when parts of the index are missing for it,
+   *   every part still missing is named.
    */
   async readSourceRanges(interval) {
-    if (!Number.isFinite(interval?.from) || !Number.isFinite(interval?.to) || interval.to <= interval.from) {
+    if (!isInterval(interval)) {
       throw new TypeError("Source ranges require a finite increasing interval.");
     }
     const index = await this.#readIndex();
     if (!index) return { kind: "needs-index", reason: "source-has-no-avi-index" };
-    const tracks = await this.readTracks();
+    await this.readTracks();
     const { movi } = await this.#topLevel();
     // Every audio and video stream, whichever the run outputs: FFmpeg's AVI
     // demuxer seeks to the earliest position any stream's index gives for the
     // keyframe time (`pos_min`, avi_read_seek) and reads every stream's packets
     // in file order. Naming only the run's own tracks left a picture-only run
     // asking for sound it was not given, and its seek failed (torrent-tv/meta#151).
-    const requested = tracks.filter(track => ["video", "audio"].includes(track.type));
-    const picture = ContainerTrack.firstUsable(tracks, "video");
+    const ask = this.#rangesAskOf(interval);
+    const parts = await this.#cover(index, ask);
+    const { picture, streams } = ask;
     const padded = ([start, end]) => [Math.max(0, start), Math.min(this.fileSize - 1, end + FFMPEG_INPUT_BUFFER_BYTES)];
     // FFmpeg's stream search reads `movi` on from its start for its stated
     // media time: every stream's packets in file order, from the first.
-    const search = index.mediaRanges({ from: 0, to: FFMPEG_STREAM_SEARCH_SECONDS, picture: null,
-      streams: requested.map(track => track.trackNumber) });
-    const commonRanges = [[0, movi.start + 3], ...index.indexRanges, ...index.firstPackets(), ...search].map(padded);
-    const intervalRanges = index.mediaRanges({ from: interval.from, to: interval.to, picture: picture?.trackNumber ?? null,
-      streams: requested.map(track => track.trackNumber) }).map(padded);
+    // The same for every interval, which the parts of the index cover that far.
+    this.#searchRanges ??= index.mediaRanges({ from: 0, to: FFMPEG_STREAM_SEARCH_SECONDS, picture: null, streams });
+    // Parts whose ranges meet once padded are named as one.
+    const indexRanges = index.hasParts ? index.joinedPartRanges(parts, FFMPEG_INPUT_BUFFER_BYTES + 1) : index.partRanges(parts);
+    const commonRanges = [[0, movi.start + 3], ...indexRanges, ...index.firstPackets(parts), ...this.#searchRanges].map(padded);
+    const intervalRanges = index.mediaRanges({ from: interval.from, to: interval.to, picture, streams }).map(padded);
     const ranges = [...commonRanges, ...intervalRanges];
     return { kind: "result", from: interval.from, to: interval.to, ranges: unionInclusive(ranges), commonRanges, intervalRanges, fileLength: this.fileSize,
-      streamSearchSeconds: FFMPEG_STREAM_SEARCH_SECONDS, demuxer: "avi" };
+      streamSearchSeconds: FFMPEG_STREAM_SEARCH_SECONDS, demuxer: "avi",
+      ...(index.hasParts ? { edits: index.editsOf(parts), indexParts: { stated: sumOf(parts), total: index.partCount } } : {}) };
   }
 
-  packetIndexBytes() { return (this.#packets ?? this.#scan?.index)?.allocatedBytes() ?? 0; }
+  packetIndexBytes() { return (this.#packets ?? this.#sound?.packets ?? this.#scan?.index)?.allocatedBytes() ?? 0; }
 
   static detect(head) {
     return isAvi(head);
@@ -424,6 +541,13 @@ export class AviContainer extends Container {
     // AVI with B-pictures, where a whole-file copy to MP4 decodes to other
     // pictures than the source. Reading the order from the bitstream is the
     // parsing the original-file path exists to avoid (torrent-tv/meta#151).
+    //
+    // The index of an OpenDML file is read in parts, as far as the film is
+    // prepared (torrent-tv/meta#503), so it gives no table: nothing waits for
+    // its last part. Such a picture is not copied, and a run without the table
+    // seeks by the exact time.
+    const { streams } = await this.#readHeaders();
+    if (streams.some(stream => stream.indexChunks.length)) return { times: null, tolerance: 0, copyable: false };
     const copyable = INTRA_PICTURE_CODECS.has(picture.codecId.toUpperCase());
     const index = await this.#readIndex();
     if (index) return { times: index.keyframeTimes(picture.trackNumber), tolerance: 0, copyable };
@@ -432,14 +556,8 @@ export class AviContainer extends Container {
 
   async readPacketIndex(interval) {
     if (this.#packets) {
-      if (this.#index && interval?.trackIds?.length) {
-        const tracks = await this.readTracks();
-        const selected = tracks.filter(track => interval.trackIds.includes(track.trackNumber));
-        if (selected.length === 1 && selected[0].type === "audio" && selected[0].codecId === "ac3") {
-          return this.#indexedAc3PacketsOf(this.#index, selected[0], interval);
-        }
-      }
-      return this.#packets;
+      const ac3 = this.#index ? this.#ac3Of(interval) : null;
+      return ac3 ? this.#indexedAc3PacketsOf(this.#index, ac3, interval) : this.#packets;
     }
     if (this.#scan) return this.#readUnindexed(interval);
     // A picture of a file with an index is read by FFmpeg from the original
@@ -450,32 +568,8 @@ export class AviContainer extends Container {
     // copied 2.3 GB for 0.19 GB of its own (torrent-tv/meta#166).
     const indexed = await this.#readIndex();
     if (indexed) {
-      const tracks = await this.readTracks();
-      const selected = interval?.trackIds?.length
-        ? tracks.filter(track => interval.trackIds.includes(track.trackNumber)) : [];
-      if (selected.length === 1 && selected[0].type === "audio" && selected[0].codecId === "ac3") {
-        return this.#indexedAc3PacketsOf(indexed, selected[0], interval);
-      }
-      // A refusal of memory for the table is kept for as long as the memory's
-      // owner says the same reservation still would not fit. Not kept, the
-      // next reader walked the index, counted the packets and was refused
-      // again — once per soundtrack segment, 1943 times in 8.3 s for one
-      // two-hour film (torrent-tv/meta#178). Asked at each use, the refusal
-      // cannot outlive the state of memory it was given in.
-      if (this.#soundPacketsRefused !== null) {
-        if (this.packetMemory?.fits?.(this.#soundPacketsRefused) === false) {
-          throw new IndexMemoryUnavailable(this.#soundPacketsRefused);
-        }
-        this.#soundPacketsRefused = null;
-      }
-      this.#soundPacketsReading ??= this.#soundPacketsOf(indexed).then(
-        packets => (this.#packets = packets),
-        error => {
-          this.#soundPacketsReading = null;
-          if (error instanceof IndexMemoryUnavailable) this.#soundPacketsRefused = error.bytes;
-          throw error;
-        });
-      return this.#soundPacketsReading;
+      const ac3 = this.#ac3Of(interval);
+      return ac3 ? this.#indexedAc3PacketsOf(indexed, ac3, interval) : this.#soundPacketsFor(indexed, interval);
     }
     const tracks = await this.readTracks();
     const { streams } = await this.#readHeaders();
@@ -498,6 +592,12 @@ export class AviContainer extends Container {
   /** Parse only the indexed AC-3 blocks needed for one audio interval. */
   async #indexedAc3PacketsOf(index, track, interval) {
     const stream = index.packets[track.trackNumber];
+    await this.#cover(index, this.#soundsAskOf(interval));
+    // The end of the parts held is not the end of the film: a block after it is asked of the index.
+    const has = async at => {
+      if (at >= stream.count) await this.#cover(index, { packet: { stream: track.trackNumber, at }, to: interval.to });
+      return at < stream.count;
+    };
     if (!stream?.count) throw new Statement("Indexed AVI AC-3 track has no packets.");
     const read = new Map();
     const bytesAt = async at => {
@@ -509,7 +609,7 @@ export class AviContainer extends Container {
     };
     const chainAt = async (start, firstOffset) => {
       let bytes = Buffer.alloc(0), cursor = 0, at = start, frames = 0;
-      while (frames < 3 && at < stream.count && bytes.length < 32 * 1024) {
+      while (frames < 3 && bytes.length < 32 * 1024 && await has(at)) {
         bytes = Buffer.concat([bytes, await bytesAt(at++)]);
         if (at === start + 1) cursor = firstOffset;
         while (bytes.length - cursor >= 7 && frames < 3) {
@@ -534,7 +634,7 @@ export class AviContainer extends Container {
         if (bytes[offset] !== 0x0b) continue;
         if (offset + 1 < bytes.length) {
           if (bytes[offset + 1] !== 0x77) continue;
-        } else if (at + 1 >= stream.count || (await bytesAt(at + 1))[0] !== 0x77) continue;
+        } else if (!await has(at + 1) || (await bytesAt(at + 1))[0] !== 0x77) continue;
         if (await chainAt(at, offset)) {
           first = at;
           firstOffset = offset;
@@ -547,7 +647,7 @@ export class AviContainer extends Container {
 
     const elementary = new MpegElementaryIndex([track], { packetMemory: this.packetMemory });
     try {
-      for (let at = first; at < stream.count; at++) {
+      for (let at = first; await has(at); at++) {
         const bytes = await bytesAt(at);
         const offset = at === first ? firstOffset : 0;
         if (bytes.length > offset) elementary.push(track.trackNumber, bytes.subarray(offset), stream.starts[at] + offset,
@@ -575,55 +675,101 @@ export class AviContainer extends Container {
    * after it. Only sound is declared; a picture of an indexed AVI states no
    * presentation time and is read from the original file.
    *
-   * @param {{ packets: Array<{ count: number, starts: Float64Array, lengths: Uint32Array, times: Float64Array, end: number | null }> }} index
-   * @returns {Promise<PacketIndex>}
+   * One table for the file, written as far as intervals ask (torrent-tv/meta#503): packets before an interval stay in it,
+   * which the MP3 bit reservoir needs.
+   *
+   * @returns {Promise<PacketIndex>} It answers the interval's sounds.
    */
-  async #soundPacketsOf(index) {
-    const tracks = await this.readTracks();
-    const { streams } = await this.#readHeaders();
-    const packets = new PacketIndex({ packetMemory: this.packetMemory });
-    try {
-      for (const track of tracks.filter(one => one.type === "audio")) {
-        const stream = index.packets[track.trackNumber];
-        packets.declareTrack(track.trackNumber, { type: "audio", codecId: track.codecId,
-          codecRanges: streams[track.trackNumber].codecRanges });
-        // The index says how many packets there are, so the memory they take is
-        // asked for at once. Asked for block by block, a refusal named one
-        // block, the table was discarded and built again for the next one:
-        // field 2026-10-10, 3485 refusals of 64 KB for a two-hour film's
-        // soundtrack, and no soundtrack encoder in three minutes.
-        let count = 0;
-        for (let at = 0; at < stream.count; at++) if (stream.lengths[at]) count++;
-        packets.reservePackets(track.trackNumber, count);
-        let previous = -1;
-        const append = (end) => {
-          packets.append(track.trackNumber, { pts: stream.times[previous], duration: Math.max(0, end - stream.times[previous]),
-            keyframe: true, ranges: [[stream.starts[previous], stream.starts[previous] + stream.lengths[previous] - 1]] });
-        };
-        // THE THREAD IS GIVEN BACK at each portion of the file the table
-        // reaches: a two-hour soundtrack is some 300 000 packets, and built in
-        // one stretch it held the main thread with the map's first pass for
-        // 5-7 s while FFmpeg's first open waited for its answers
-        // (torrent-tv/meta#178).
-        let portion = -1;
-        for (let at = 0; at < stream.count; at++) {
-          if (!stream.lengths[at]) continue;
-          const reached = Math.floor(stream.starts[at] / this.portionBytes);
-          if (Number.isFinite(reached) && reached !== portion) {
-            if (portion >= 0) await new Promise(resolve => setImmediate(resolve));
-            portion = reached;
-          }
-          if (previous >= 0) append(stream.times[at]);
-          previous = at;
-        }
-        if (previous >= 0) append(stream.end ?? stream.times[previous]);
-        packets.complete(track.trackNumber);
+  async #soundPacketsFor(index, interval) {
+    const ask = this.#soundsAskOf(interval);
+    const parts = await this.#cover(index, ask);
+    while (!this.#sound || ask.sounds.some(id => this.#soundPartsOf(id) < parts[id])) {
+      if (this.#soundGrowing) {
+        // What it was refused or failed of is the other ask's; this one looks again at what it needs itself.
+        await this.#soundGrowing.catch(() => {});
+        continue;
       }
-    } catch (error) {
-      packets.dispose();
+      // A refusal of memory for the table is kept for as long as the memory's
+      // owner says the same reservation still would not fit. Not kept, the
+      // next reader walked the index, counted the packets and was refused
+      // again — once per soundtrack segment, 1943 times in 8.3 s for one
+      // two-hour film (torrent-tv/meta#178). Asked at each use, the refusal
+      // cannot outlive the state of memory it was given in.
+      const refused = this.#refusedSound(parts);
+      if (refused) throw new IndexMemoryUnavailable(refused.bytes);
+      this.#soundGrowing = this.#growSound(index, ask.sounds, parts);
+      try { await this.#soundGrowing; }
+      finally { this.#soundGrowing = null; }
+    }
+    return this.#sound.packets;
+  }
+
+  /** Write the packets of the first `parts` parts of some sounds that the table does not hold yet. */
+  async #growSound(index, sounds, parts) {
+    if (!this.#sound) {
+      const { streams } = await this.#readHeaders();
+      const packets = new PacketIndex({ packetMemory: this.packetMemory });
+      const tracks = new Map();
+      for (const track of this.#tracks.filter(one => one.type === "audio")) {
+        packets.declareTrack(track.trackNumber, { type: "audio", codecId: track.codecId, codecRanges: streams[track.trackNumber].codecRanges });
+        // `at`: the next packet of the stream to look at; `last`: the one seen last, written once the next gives its duration.
+        tracks.set(track.trackNumber, { parts: -1, at: 0, last: -1, counted: 0 });
+      }
+      this.#sound = { packets, tracks };
+    }
+    for (const id of sounds) if (this.#soundPartsOf(id) < parts[id]) await this.#growSoundOf(id, index, parts[id]);
+    if (this.#sound.packets.isComplete()) this.#packets = this.#sound.packets;
+  }
+
+  async #growSoundOf(id, index, parts) {
+    const { packets, tracks } = this.#sound;
+    const stream = index.packets[id], written = tracks.get(id), end = stream.countIn(parts);
+    // The index says how many packets there are, so the memory they take is
+    // asked for at once. Asked for block by block, a refusal named one
+    // block, the table was discarded and built again for the next one:
+    // field 2026-10-10, 3485 refusals of 64 KB for a two-hour film's
+    // soundtrack, and no soundtrack encoder in three minutes.
+    let count = written.counted;
+    for (let at = written.at; at < end; at++) if (stream.lengths[at]) count++;
+    try { packets.reservePackets(id, count); }
+    catch (error) {
+      if (error instanceof IndexMemoryUnavailable) this.#soundRefused = { id, parts, bytes: error.bytes };
       throw error;
     }
-    return packets;
+    if (this.#soundRefused?.id === id) this.#soundRefused = null;
+    let covered = null;
+    const append = until => {
+      const pts = stream.times[written.last], start = stream.starts[written.last];
+      packets.append(id, { pts, duration: Math.max(0, until - pts), keyframe: true, ranges: [[start, start + stream.lengths[written.last] - 1]] });
+      covered = pts;
+    };
+    // THE THREAD IS GIVEN BACK at each portion of the file the table
+    // reaches: a two-hour soundtrack is some 300 000 packets, and built in
+    // one stretch it held the main thread with the map's first pass for
+    // 5-7 s while FFmpeg's first open waited for its answers
+    // (torrent-tv/meta#178).
+    let portion = -1;
+    for (; written.at < end; written.at++) {
+      const { at } = written;
+      if (!stream.lengths[at]) continue;
+      const reached = Math.floor(stream.starts[at] / this.portionBytes);
+      if (Number.isFinite(reached) && reached !== portion) {
+        if (portion >= 0) await new Promise(resolve => setImmediate(resolve));
+        portion = reached;
+      }
+      if (written.last >= 0) append(stream.times[at]);
+      written.last = at;
+      written.counted++;
+    }
+    if (stream.isWhole && parts === stream.partEnds.length) {
+      if (written.last >= 0) append(stream.end);
+      packets.complete(id);
+    } else if (covered !== null) {
+      // Up to the last packet written: the one after it has no duration yet, and a decoder is given the packet that follows an
+      // interval too.
+      packets.coverThrough(id, Math.max(0, covered));
+    }
+    written.parts = parts;
   }
 
   async #readUnindexed(interval) {
@@ -737,6 +883,10 @@ async function riffChunks(read, start, end, stopAfterListType = null) {
   }
   return chunks;
 }
+
+const isInterval = interval => Number.isFinite(interval?.from) && Number.isFinite(interval?.to) && interval.to > interval.from;
+
+const sumOf = numbers => numbers.reduce((sum, number) => sum + number, 0);
 
 function waveCodec(tag) {
   return new Map([[1, "pcm"], [3, "pcm_float"], [0x50, "mp2"], [0x55, "mp3"],

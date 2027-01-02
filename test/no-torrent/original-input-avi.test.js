@@ -15,6 +15,7 @@ import { playbackDeclarations } from "../../services/media/playback-declarations
 import { computeCutGrid } from "../../services/encode/output/cut-grid.js";
 import { mediaPlaylistText } from "../../services/encode/output/playlists.js";
 import { admitOriginalInput } from "../../services/encode/OriginalInput.js";
+import { openCompletedInputFile } from "../../services/torrent/worker/completed-input-file.js";
 import { buildOriginalCommand } from "../../services/encode/source-command.js";
 import { handleEncodeInputGet } from "../../routes/encode-input/get.js";
 import { fmp4Format } from "./helpers/closed-piece.js";
@@ -223,10 +224,10 @@ function containerOf(bytes) {
 }
 
 /** Run one output over only the named ranges; the route refuses every other byte. */
-async function runOver(directory, { bytes, ranges, from, command, format = fmp4Format }) {
+async function runOver(directory, { bytes, ranges, edits, from, command, format = fmp4Format }) {
   const input = await admitOriginalInput({
     sources: [{ sourceKey: "generated", fileIndex: 0, timeShiftSeconds: 0,
-      input: { original: true, demuxer: "avi", from, fileLength: bytes.length, ranges, selections: command.selections } }],
+      input: { original: true, demuxer: "avi", from, fileLength: bytes.length, ranges, edits, selections: command.selections } }],
     reserve: async () => () => {}, readRanges: async (_source, list) => list.map(([start, end]) => bytes.subarray(start, end + 1)) });
   input.runTag = "avi";
   const refused = [];
@@ -260,16 +261,20 @@ async function runOver(directory, { bytes, ranges, from, command, format = fmp4F
   }
 }
 
-async function checkAvi(directory, file, { duration, audio, timeBase, copyable, loud = true }) {
+async function checkAvi(directory, file, { duration, audio, timeBase, copyable, loud = true, openDml = false }) {
   const bytes = await fs.readFile(file);
   const container = containerOf(bytes);
-  const table = await container.parseKeyframeIndex();
-  // AVI states decoding order only, so a picture that may reorder is not copied.
-  assert.equal(table.copyable, copyable);
-  const keyframes = table.times;
   const expectedKeys = ffmpegKeyframes(file);
-  assert.equal(keyframes.length, expectedKeys.length);
-  keyframes.forEach((time, at) => assert.ok(Math.abs(time - expectedKeys[at]) < 1e-6, `keyframe ${at}: ${time} against ${expectedKeys[at]}`));
+  // The index of an OpenDML file is read in parts, and no keyframe table is taken from it.
+  let keyframes = expectedKeys;
+  if (!openDml) {
+    const table = await container.parseKeyframeIndex();
+    // AVI states decoding order only, so a picture that may reorder is not copied.
+    assert.equal(table.copyable, copyable);
+    keyframes = table.times;
+    assert.equal(keyframes.length, expectedKeys.length);
+    keyframes.forEach((time, at) => assert.ok(Math.abs(time - expectedKeys[at]) < 1e-6, `keyframe ${at}: ${time} against ${expectedKeys[at]}`));
+  }
   assert.equal(await container.supportsOriginalSourceRanges(), true);
   // Cut on keyframes at least about two seconds apart, as a keyframe grid is.
   const grid = [];
@@ -291,7 +296,8 @@ async function checkAvi(directory, file, { duration, audio, timeBase, copyable, 
   const source = await rangesOf("video");
   assert.equal(source.kind, "result");
   const early = await container.readSourceRanges({ from: 0, to: 2, trackIds: idsOf("video") });
-  assert.deepEqual(source.commonRanges, early.commonRanges, "AVI names common parts before merging with interval bytes");
+  // An OpenDML file names the index parts an interval needs, so its common parts differ between intervals.
+  if (!openDml) assert.deepEqual(source.commonRanges, early.commonRanges, "AVI names common parts before merging with interval bytes");
   assert.notDeepEqual(source.intervalRanges, early.intervalRanges);
   // The run holds the interval, not the film: no packet ten to twenty seconds on is named.
   const far = lines(spawnSync(ffprobe.path, ["-v", "error", "-show_entries", "packet=dts_time,pos", "-of", "csv=p=0", file],
@@ -302,7 +308,7 @@ async function checkAvi(directory, file, { duration, audio, timeBase, copyable, 
     assert.ok(!source.ranges.some(([start, end]) => position >= start && position <= end), `the packet at ${time}s is not named`);
   }
 
-  const picture = await runOver(directory, { bytes, ranges: source.ranges, from, command: {
+  const picture = await runOver(directory, { bytes, ranges: source.ranges, edits: source.edits, from, command: {
     startIndex: at, timeline: { published: grid, cutGrid: "keyframe" }, keyframes: { times: keyframes },
     transcodeVideo: true, selections: [{ track: { type: "video", reorderDepth: 0 }, index: 0 }] } });
   const expected = pictures(file, timeBase).filter(([pts]) => pts >= from - 1e-6 && pts < to - 1e-6).map(([, hash]) => hash);
@@ -314,7 +320,8 @@ async function checkAvi(directory, file, { duration, audio, timeBase, copyable, 
   await fs.rm(picture.piece);
 
   if (!audio) return;
-  const sound = await runOver(directory, { bytes, ranges: (await rangesOf("audio")).ranges, from, command: {
+  const heard = await rangesOf("audio");
+  const sound = await runOver(directory, { bytes, ranges: heard.ranges, edits: heard.edits, from, command: {
     startIndex: at, timeline: { published: grid, cutGrid: "keyframe" }, keyframes: { times: keyframes },
     audioOnly: true, transcodeAudio: true, audioSourceTrackIndex: 0,
     selections: [{ track: { type: "audio" }, index: 0 }] } });
@@ -418,10 +425,10 @@ test("an OpenDML AVI past one gibibyte plays its interval from the named bytes o
     reads.push([start, end]);
     return bytes.subarray(start, end + 1);
   } });
-  assert.ok((await recording.parseKeyframeIndex()).times.length > 0);
+  await recording.parseKeyframeIndex();
   assert.equal((await recording.readSourceRanges({ from: 30, to: 32 })).kind, "result");
   assert.ok(!reads.some(([start, end]) => start <= afterMovi + 7 && afterMovi <= end), "the chunk after the first movi is not read");
-  await checkAvi(directory, file, { duration: 100, audio: true, timeBase: 1 / FPS, copyable: true });
+  await checkAvi(directory, file, { duration: 100, audio: true, timeBase: 1 / FPS, openDml: true });
 
   // The plan lasts as long as the film, not as its first RIFF: OpenDML has the
   // main header count the first RIFF's frames only, and a two-hour film lost
@@ -437,7 +444,7 @@ test("an OpenDML AVI past one gibibyte plays its interval from the named bytes o
   const firstRiff = bytes.readUInt32LE(32) * bytes.readUInt32LE(48) / 1e6;
   assert.ok(firstRiff < stated - 1, `the main header counts the first RIFF only: ${firstRiff}s of ${stated}s`);
   assert.ok(Math.abs(length - stated) < 1 / FPS, `the plan lasts ${length}s, FFmpeg reads ${stated}s`);
-  const keyframes = (await containerOf(bytes).parseKeyframeIndex()).times;
+  const keyframes = ffmpegKeyframes(file);
   const { boundaries } = computeCutGrid({ useKeyframeGrid: true, durationSeconds: length, segDur: 4, keyframeTimes: keyframes, startTime: 0 });
   const listed = mediaPlaylistText({ boundaries, segmentFormat: fmp4Format }).split("\n")
     .filter(line => line.startsWith("#EXTINF:")).reduce((sum, line) => sum + Number(line.slice(8, -1)), 0);
@@ -451,7 +458,7 @@ test("an OpenDML AVI past one gibibyte plays its interval from the named bytes o
   const video = (await container.readTracks()).filter(track => track.type === "video").map(track => track.trackNumber);
   const source = await container.readSourceRanges({ from, to, trackIds: video });
   assert.equal(source.kind, "result");
-  const end = await runOver(directory, { bytes, ranges: source.ranges, from, command: {
+  const end = await runOver(directory, { bytes, ranges: source.ranges, edits: source.edits, from, command: {
     startIndex: last, timeline: { published: boundaries, cutGrid: "keyframe" }, keyframes: { times: keyframes },
     transcodeVideo: true, selections: [{ track: { type: "video", reorderDepth: 0 }, index: 0 }] } });
   const expected = pictures(file, 1 / FPS).filter(([pts]) => pts >= from - 1e-6 && pts < to - 1e-6).map(([, hash]) => hash);
@@ -565,3 +572,69 @@ test("a copied AVI soundtrack on an even grid starts at its interval, not at the
   assert.ok(loudness(stream, 3.1, 3.9) > 0.2, "the loud second 31-32 s is the piece's last second");
   assert.ok(loudness(stream, 0.05, 2.9) < 0.02, "and nothing loud before it");
 }));
+
+/**
+ * The milliseconds an answer of a whole file takes past its first `head` bytes, in which `count` edits of 4 bytes lie, one each 8; what is
+ * answered is the stored bytes with the edits in their place.
+ */
+async function answerPastEdits(directory, count) {
+  const head = 400_000 * 8, length = head + 64 * 1024 * 1024;
+  const file = path.join(directory, `edited-${count}.bin`);
+  await fs.writeFile(file, "");
+  await fs.truncate(file, length);
+  const edits = Array.from({ length: count }, (_, at) => ({ start: at * 8, bytes: Buffer.alloc(4, 0xee) }));
+  const input = await admitOriginalInput({ reserve: async () => () => {},
+    files: new Map([[0, await openCompletedInputFile({ path: file, length }, () => {})]]),
+    sources: [{ sourceKey: "film", fileIndex: 0, timeShiftSeconds: 0,
+      input: { original: true, fileLength: length, ranges: [[0, length - 1]], edits, selections: [] } }] });
+  const held = await input.read(0, 0, length - 1, true);
+  const chunks = [];
+  let reached = 0, began = null;
+  for await (const chunk of held.stream) {
+    chunks.push(chunk);
+    reached += chunk.length;
+    if (began === null && reached >= head) began = performance.now();
+  }
+  const took = performance.now() - began;
+  await input.release();
+  const answered = Buffer.concat(chunks);
+  const expected = Buffer.alloc(length);
+  for (const { start, bytes } of edits) bytes.copy(expected, start);
+  assert.ok(answered.equals(expected), "the edits and nothing else are answered otherwise than stored");
+  return took;
+}
+
+test("a block of a long answer does not pay for the edits that lie outside it", { timeout: 60_000 }, () => inDirectory(async directory => {
+  const few = await answerPastEdits(directory, 1);
+  const many = await answerPastEdits(directory, 400_000);
+  // CHOSEN margin: 100 ms above three times the answer with one edit.
+  assert.ok(many < 3 * few + 100, `the answer past the edits took ${Math.round(many)} ms with 400 000 of them, ${Math.round(few)} ms with one`);
+}));
+
+/** An input of one file held in memory, with edits. */
+async function editedInput(stored, edits) {
+  return admitOriginalInput({ reserve: async () => () => {}, readRanges: async () => [Buffer.from(stored)],
+    sources: [{ sourceKey: "film", fileIndex: 0, timeShiftSeconds: 0,
+      input: { original: true, fileLength: stored.length, ranges: [[0, stored.length - 1]], edits, selections: [] } }] });
+}
+
+test("edits are answered over a block's edge and from inside one, and are part of the input's name", { timeout: 10_000 }, async () => {
+  const stored = Buffer.alloc(200_000, 1);
+  // The second edit crosses the end of the first block of 64 KiB copied, which begins at the first edit.
+  const edits = [10, 10 + 64 * 1024 - 2, 150_000].map(start => ({ start, bytes: Buffer.from([2, 3, 4, 5]) }));
+  const expected = Buffer.from(stored);
+  for (const { start, bytes } of edits) bytes.copy(expected, start);
+  const input = await editedInput(stored, edits);
+  assert.ok((await input.read(0, 0, stored.length - 1)).bytes.equals(expected), "the whole file");
+  assert.deepEqual([...(await input.read(0, 12, 20)).bytes], [...expected.subarray(12, 21)], "from inside an edit");
+  const others = [
+    edits.map(({ start, bytes }) => ({ start, bytes: Buffer.from(bytes).fill(9) })),
+    edits.map(({ start, bytes }) => ({ start: start + 1, bytes }))
+  ];
+  for (const other of others) {
+    const named = await editedInput(stored, other);
+    assert.notEqual(named.fingerprint, input.fingerprint);
+    await named.release();
+  }
+  await input.release();
+});

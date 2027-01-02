@@ -290,7 +290,8 @@ export function buildOriginalCommand(params) {
   // Other files hardly need the cache: a Matroska file of 122 MB started at 80 s of 120
   // made 4 requests without it and 3 with it, an AVI with one index 7 and 4
   // (FFmpeg 6.0, developer's Mac, 2026-12-31).
-  const readThroughCache = source => params.readThroughCache !== false && admittedInput.wholeOnDisk?.(source.fileIndex) !== true;
+  const isWholeOnDisk = source => admittedInput.wholeOnDisk?.(source.fileIndex) === true;
+  const readThroughCache = source => params.readThroughCache !== false && !isWholeOnDisk(source);
   const url = source => `${readThroughCache(source) ? "cache:" : ""}${new URL(`/encode-input/${inputToken}/${source.fileIndex}`, baseUrl).href}`;
   // The container named the bytes FFmpeg's stream search reads for this much
   // media time; the search is told the same, whatever its own default.
@@ -299,7 +300,16 @@ export function buildOriginalCommand(params) {
     const { demuxer, streamSearchSeconds } = source.input;
     if (!demuxer) throw new Error("Original input names no container.");
     return ["-f", demuxer, ...(Number.isFinite(streamSearchSeconds)
-      ? ["-analyzeduration", String(Math.round(streamSearchSeconds * 1_000_000))] : [])];
+      ? ["-analyzeduration", String(Math.round(streamSearchSeconds * 1_000_000))] : []),
+    // A FILE NOT WHOLE ON THE DISK, READ DIRECTLY, STATES A SHORT SEEK OF 1.
+    // FFmpeg reads on to a place ahead, instead of asking for it, when it is nearer than a threshold; read directly over HTTP
+    // that is the size of the connection's receive buffer (libavformat/http.c, `http_get_short_seek`), which the system
+    // changes as it runs. It then read on past the end of one range the input holds, to a part of an OpenDML index in the
+    // next, and the run ended with one picture and exit 0 (torrent-tv/meta#503). Stated, only the fixed threshold of its own
+    // buffer is left, as through the cache. A file whole on the disk is answered to the file's end, not to
+    // its range's (`OriginalInput.js`), so there is no end of a range to read past, and it states none: a PCM AVI of 114 MB made 605
+    // requests with it instead of 6, and took about 290 ms instead of 70 ms (review of proxy#249).
+    ...(readThroughCache(source) || isWholeOnDisk(source) ? [] : ["-short_seek_size", "1"])];
   };
   const local = [...stretch, to + (to - last)];
   const localTimeline = { ...timeline, published: local,

@@ -148,6 +148,7 @@ export class PacketIndex {
     this.#pendingAt = 0;
   }
 
+  /** Memory for `count` packets of a track in all, those it holds included. */
   reservePackets(id, count) {
     const track = this.#track(id);
     track.packets.reserveCapacity(count, isMp3Codec(track.codecId) ? 76 : 72);

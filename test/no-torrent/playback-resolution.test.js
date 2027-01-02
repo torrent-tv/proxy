@@ -356,6 +356,17 @@ test("the answers of the navigation hold an output when they wait for ranges or 
   }
 });
 
+test("the packets of an output that needs ranges are asked for once, and its later zones wait", async () => {
+  const outputs = [{ source: "src", name: "out-a", choices: copyVideo }, { source: "src", name: "out-b", choices: [{ type: "audio", index: 0, mode: "copy" }] }];
+  const needs = { kind: "needs-ranges", ranges: [[0, 9], [40, 49]], isIndex: true, requestId: "r" };
+  const r = rig({ outputs, answers: { packets: params => params.packetInterval.trackIds.includes(1) ? needs : result(packetIndex()) } });
+  await r.resolution.resolve(r.map());
+  assert.deepEqual(r.outcomes().filter(outcome => outcome.startsWith("out-a")),
+    ["out-a#0 source-packets-needs-ranges container-index-fallback", "out-a#1 waiting-for-output-input null", "out-a#2 waiting-for-output-input null"]);
+  assert.deepEqual(r.outcomes().filter(outcome => outcome.startsWith("out-b")), [0, 1, 2].map(index => `out-b#${index} resolved packet-index`),
+    "another output is not held");
+});
+
 test("the answers of the packets and of the segment's input end the zone under their own names", async () => {
   const packets = rig({ answers: { packets: { kind: "needs-ranges", ranges: [[0, 9]], requestId: "r" } } });
   await packets.resolution.resolve(packets.map());

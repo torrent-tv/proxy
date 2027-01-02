@@ -91,17 +91,21 @@ export class PacketRecords extends SingleRecords {
     return table;
   }
 
-  /** Admit a declared table's complete allocation before reconstructing it. */
+  /**
+   * Admit the allocation of a table of `count` records in all before they are written: of a declared table once, and of one
+   * that grows each time it does, when only what it does not hold yet is asked for.
+   */
   reserveCapacity(count, recordBytes) {
-    if (this.#disposed || this.#length || this.#prepaid || !Number.isSafeInteger(count) || count < 0 ||
+    if (this.#disposed || !Number.isSafeInteger(count) || count < this.#length ||
         !Number.isSafeInteger(recordBytes) || recordBytes < HEADER_BYTES || recordBytes > BLOCK_BYTES) {
       throw new TypeError("Invalid declared packet capacity.");
     }
-    const bytes = Math.ceil(count / Math.floor(BLOCK_BYTES / recordBytes)) * BLOCK_BYTES +
+    const whole = Math.ceil(count / Math.floor(BLOCK_BYTES / recordBytes)) * BLOCK_BYTES +
       Math.ceil(count / (BLOCK_BYTES / ADDRESS_BYTES)) * BLOCK_BYTES;
-    if (!Number.isSafeInteger(bytes)) throw new TypeError("Declared packet capacity exceeds its integer range.");
+    if (!Number.isSafeInteger(whole)) throw new TypeError("Declared packet capacity exceeds its integer range.");
+    const bytes = Math.max(0, whole - this.#bytes - this.#prepaid);
     if (bytes && !this.#reserve(bytes)) throw new IndexMemoryUnavailable(bytes);
-    this.#prepaid = bytes;
+    this.#prepaid += bytes;
   }
 
   releaseUnusedCapacity() {

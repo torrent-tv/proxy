@@ -27,14 +27,28 @@ export class BytesUnavailable extends Error {
    * @param {number} start
    * @param {number} end - Inclusive.
    * @param {number} received - How many bytes the read did return.
+   * @param {Array<[number, number]>} [ranges] - Every missing range where a reading lacks several, inclusive, ascending and
+   *   apart; `start` and `end` are those of the first.
    */
-  constructor(start, end, received) {
-    super(`bytes ${start}-${end} of the file are not available yet (${received} of ${end - start + 1} received)`);
+  constructor(start, end, received, ranges) {
+    super(ranges?.length > 1 ? `${ranges.length} ranges of the file are not available yet, the first is bytes ${start}-${end}`
+      : `bytes ${start}-${end} of the file are not available yet (${received} of ${end - start + 1} received)`);
     this.name = "BytesUnavailable";
     this.start = start;
     this.end = end;
     this.received = received;
+    if (ranges) this.ranges = ranges;
   }
+}
+
+/**
+ * Every range an error of missing bytes names.
+ *
+ * @param {{ start: number, end: number, ranges?: Array<[number, number]> }} error
+ * @returns {Array<[number, number]>}
+ */
+export function missingRangesOf(error) {
+  return error.ranges ?? [[error.start, error.end]];
 }
 
 /**

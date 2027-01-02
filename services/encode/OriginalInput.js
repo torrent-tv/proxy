@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { pipeline, Transform } from "node:stream";
 
 /** Retain complete original byte ranges under the encoder's input allowance.
  * The available-only reader acquires complete pieces atomically before copying;
@@ -82,6 +83,8 @@ export async function admitOriginalInput({ sources, reserve, readRanges, work, o
       // of 180 s of the main thread on a Matroska film whose picture and sound
       // copy the same ~30 MB a piece (torrent-tv/meta#178).
       hash.update(JSON.stringify([source.sourceKey, source.fileIndex, ranges, source.input.selections]));
+      // What it answers otherwise than it is stored is a part of what it is.
+      if (source.input.edits?.length) hash.update(digestOf(source.input.edits));
       const entry = { source, buffers: ranges.map((_, index) => index === deferred ? null : buffers[index - (deferred >= 0 && index > deferred ? 1 : 0)]) };
       held.set(source.fileIndex, entry);
       retainCopy(copy);
@@ -144,23 +147,26 @@ export async function admitOriginalInput({ sources, reserve, readRanges, work, o
       reads.firstAt ||= now;
       reads.lastAt = now;
       const [from] = entry.source.input.ranges[position];
+      const edits = editsWithin(entry.source.input.edits, start, stop);
       const file = files.get(entry.source.fileIndex);
       if (file) {
         // Packet learning reads only an already-owned memory copy; disk has no
         // such copy. Its ordinary container reader already reads this file.
         if (!answeringHttp) return null;
         const stream = file.stream(start, stop, bytes => { diskBytes += bytes; });
-        return stream ? { length: file.length, end: stop, size: stop - start + 1, stream } : null;
+        return stream ? { length: file.length, end: stop, size: stop - start + 1, stream: edits ? editedStream(stream, edits) : stream } : null;
       }
       if (storage) {
         const held = storage.slices(entry.source, start, stop, answeringHttp);
         if (!held) return null;
+        // The shared bytes, in which other inputs state other edits, stay as they are. An HTTP answer takes them in parts, so
+        // none is copied for the few that differ.
+        const chunks = edits ? answeringHttp ? edits.ofAll(held.buffers) : [...edits.ofAll(held.buffers)] : held.buffers;
         return { length: entry.source.input.fileLength, end: stop, size: stop - start + 1,
-          ...(answeringHttp && held.buffers.length > 1 ? { chunks: held.buffers }
-            : { bytes: held.buffers.length === 1 ? held.buffers[0] : Buffer.concat(held.buffers) }),
-          release: held.release };
+          ...(answeringHttp && chunks.length !== 1 ? { chunks } : { bytes: joined(chunks) }), release: held.release };
       }
-      return { length: entry.source.input.fileLength, end: stop, bytes: entry.buffers[position].subarray(start - from, stop - from + 1) };
+      const stored = [entry.buffers[position].subarray(start - from, stop - from + 1)];
+      return { length: entry.source.input.fileLength, end: stop, bytes: joined(edits ? [...edits.ofAll(stored)] : stored) };
     };
     const drop = () => {
       owners--;
@@ -222,7 +228,10 @@ export async function admitOriginalInput({ sources, reserve, readRanges, work, o
         let stop = Math.min(end, fileLength - 1);
         const position = ranges.findIndex(([from, to]) => from <= start && (partial ? start : stop) <= to);
         if (position < 0) return null;
-        stop = Math.min(stop, ranges[position][1]);
+        // All bytes of a file whole on the disk are there, so an answer runs on to where it was asked to. Ended with its range, it
+        // ended the run where FFmpeg read on to the next range instead of asking for it: 13 of 100 runs of an AVI whose index is
+        // in parts made one picture and exit 0 (FFmpeg 6.0, developer's Mac, 2027-01-02).
+        if (!files.has(fileIndex)) stop = Math.min(stop, ranges[position][1]);
         if (entry.buffers[position] !== null) return answer(entry, position, start, stop, partial);
         const wait = { from: Date.now(), to: null };
         waits.push(wait);
@@ -274,6 +283,91 @@ export async function admitOriginalInput({ sources, reserve, readRanges, work, o
       releaseBudget();
     }
   }
+}
+
+/** Bytes copied at a time where edits lie: what a file's stream gives at once. */
+const EDITED_BLOCK_BYTES = 64 * 1024;
+
+/** The digest of a list of edits. Successive inputs of a file share one list, which may be of every stream's every super index. */
+const digests = new WeakMap();
+function digestOf(edits) {
+  let digest = digests.get(edits);
+  if (!digest) {
+    const hash = createHash("sha256");
+    for (const { start, bytes } of edits) hash.update(`${start}:${bytes.length}:`).update(bytes);
+    digests.set(edits, digest = hash.digest("hex"));
+  }
+  return digest;
+}
+
+/** The edits that lie in an answer, found by halving; null where none does. */
+function editsWithin(edits, start, stop) {
+  if (!edits?.length) return null;
+  let first = 0;
+  for (let end = edits.length; first < end;) {
+    const middle = Math.floor((first + end) / 2);
+    if (edits[middle].start + edits[middle].bytes.length > start) end = middle;
+    else first = middle + 1;
+  }
+  return first < edits.length && edits[first].start <= stop ? new EditedBytes(edits, first, start) : null;
+}
+
+/** An answer's bytes, given in order, with edits in place of what is stored there. The bytes given stay as they are. */
+class EditedBytes {
+  #edits;
+  /** The next edit that ends after what was given so far. */
+  #next;
+  #at;
+
+  /**
+   * @param {ReadonlyArray<{ start: number, bytes: Buffer }>} edits - Ascending and apart.
+   * @param {number} next
+   * @param {number} at - Where in the file the answer begins.
+   */
+  constructor(edits, next, at) {
+    this.#edits = edits;
+    this.#next = next;
+    this.#at = at;
+  }
+
+  *ofAll(buffers) { for (const buffer of buffers) yield* this.of(buffer); }
+
+  /** The next bytes: their own memory where no edit falls, and a copy of the stretch, a block at most, where some do. */
+  *of(buffer) {
+    const edits = this.#edits, begin = this.#at;
+    this.#at += buffer.length;
+    let reached = 0;
+    while (reached < buffer.length && this.#next < edits.length && edits[this.#next].start < this.#at) {
+      const from = Math.max(reached, edits[this.#next].start - begin);
+      if (from > reached) yield buffer.subarray(reached, from);
+      const block = Buffer.from(buffer.subarray(from, from + EDITED_BLOCK_BYTES));
+      let changed = 0;
+      for (; this.#next < edits.length; this.#next++) {
+        const { start, bytes } = edits[this.#next], place = start - begin - from;
+        if (place >= block.length) break;
+        bytes.copy(block, Math.max(0, place), Math.max(0, -place));
+        changed = Math.min(block.length, place + bytes.length);
+        // The rest of it lies in the next bytes.
+        if (place + bytes.length > block.length) break;
+      }
+      yield block.subarray(0, changed);
+      reached = from + changed;
+    }
+    if (reached < buffer.length) yield reached ? buffer.subarray(reached) : buffer;
+  }
+}
+
+const joined = chunks => chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
+
+/** A stream of a file with edits in place of what is stored there; destroyed, it ends the file's own. */
+function editedStream(stream, edits) {
+  const edited = new Transform({ transform(chunk, _encoding, done) {
+    for (const part of edits.of(chunk)) this.push(part);
+    done();
+  } });
+  // An error of either reaches the reader as the edited stream's own.
+  pipeline(stream, edited, () => {});
+  return edited;
 }
 
 /**

@@ -312,7 +312,8 @@ which path its runs take: `packets` (nothing is copied), `original-copy` or
   encoder inputs has room for its first piece (see "Shared resources" below).
   On `original-copy` the run's copy
   is split at its own start (`EncodeInputs.copySplitAt`): the container's
-  common ranges (header, index, tail) and the run's own ranges are united (every
+  common ranges (header, index, tail; for an AVI whose index is in parts, those
+  of the last input resolved) and the run's own ranges are united (every
   range its pieces register, and those of the pieces its stretch passes over,
   not their hull, which is the whole file: the registered ranges include the
   common ranges),

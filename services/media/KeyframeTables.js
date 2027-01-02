@@ -1,7 +1,7 @@
 /** One shared keyframe table per source file. Reads use available bytes only. */
 
 import { KeyframeTable } from "./container/KeyframeTable.js";
-import { isUnavailable } from "./container/unavailable.js";
+import { isUnavailable, missingRangesOf } from "./container/unavailable.js";
 import { IndexMemoryUnavailable } from "./container/memory-unavailable.js";
 import { escapeLogLine, logger as defaultLogger } from "../../utils/logger.js";
 import { openingPort, openingRead } from "../../utils/opening-owner.js";
@@ -165,7 +165,7 @@ export class KeyframeTables {
       })
       .catch((error) => {
         if (isUnavailable(error)) {
-          operation?.range("missing", [[error.start, error.end]]);
+          operation?.range("missing", missingRangesOf(error));
           operation?.finish("pending", "source-ranges-missing");
           this.#logger.info(
             `keyframe index "${name}": not downloaded yet after ${Date.now() - startedMs}ms — ` +

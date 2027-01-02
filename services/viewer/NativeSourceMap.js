@@ -1,6 +1,9 @@
 import { mapForViewer, mergeMaps, runsOf } from "./PriorityMap.js";
 
-/** Price original-file cluster ranges without requiring a packet index. */
+/**
+ * Price original-file cluster ranges without requiring a packet index. A zone whose part of the file's index is not here is left
+ * out and nothing is asked for it: the download map's own pass asks for the index (`PlaybackResolution`).
+ */
 export async function nativeOriginalSourceMap({ container, viewers, durationSeconds, startTimeSeconds = 0,
   allowanceSeconds, urgentReadyFor, now = Date.now() }) {
   if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return [];
@@ -12,8 +15,14 @@ export async function nativeOriginalSourceMap({ container, viewers, durationSeco
   }));
   const zones = [];
   for (const zone of runsOf(mergeMaps(maps))) {
-    const input = await container.readMappedSourceRanges({ from: zone.from + startTimeSeconds,
-      to: Math.min(durationSeconds, zone.to) + startTimeSeconds });
+    let input;
+    try {
+      input = await container.readMappedSourceRanges({ from: zone.from + startTimeSeconds,
+        to: Math.min(durationSeconds, zone.to) + startTimeSeconds });
+    } catch (error) {
+      if (error?.isIndex === true) continue;
+      throw error;
+    }
     if (input.kind !== "result") continue;
     const links = viewers.filter((_viewer, index) => maps[index].at(zone.from).priority === zone.priority)
       .map(viewer => viewer.linkReading()?.linkMbps).filter(rate => Number.isFinite(rate) && rate > 0);

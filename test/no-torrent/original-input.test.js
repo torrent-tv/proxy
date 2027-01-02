@@ -1,8 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { admitOriginalInput } from "../../services/encode/OriginalInput.js";
 import { handleEncodeInputGet } from "../../routes/encode-input/get.js";
 import { buildOriginalCommand } from "../../services/encode/source-command.js";
+import { openCompletedInputFile } from "../../services/torrent/worker/completed-input-file.js";
 import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
 import { checkedReply } from "./helpers/problem-answers.js";
 
@@ -36,6 +40,37 @@ test("missing input and an incomplete available-only answer return their reserva
   assert.equal((await admitOriginalInput({ sources, reserve, readRanges: async () => null })).kind, "needs-bytes");
   await assert.rejects(admitOriginalInput({ sources, reserve, readRanges: async () => [Buffer.from("a"), Buffer.from("b")] }), /incomplete/);
   assert.equal(released, 2);
+});
+
+/** The sources with "B" in place of the byte at 1, inside the first range, and "Z" at 15, outside both ranges. */
+const edited = [{ ...sources[0], input: { ...sources[0].input, edits: [{ start: 1, bytes: Buffer.from("B") }, { start: 15, bytes: Buffer.from("Z") }] } }];
+
+async function textOf(answer) {
+  if (!answer.stream) return answer.bytes.toString();
+  return Buffer.concat(await answer.stream.toArray()).toString();
+}
+
+test("an answer from a file whole on disk runs on past its range to where the read was asked to, up to the file's end", { timeout: 30_000 }, async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "ttv503-input-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const name = path.join(directory, "film");
+  await fs.writeFile(name, FILE);
+  const file = await openCompletedInputFile({ path: name, length: FILE.length }, () => {});
+  const input = await admitOriginalInput({ sources: edited, reserve: async () => () => {},
+    readRanges: () => assert.fail("a file whole on disk is not copied"), files: new Map([[3, file]]) });
+  for (const [asked, end, text] of [[11, 11, "aBcd??????kl"], [19, 19, "aBcd??????klmn?Z????"], [99, 19, "aBcd??????klmn?Z????"]]) {
+    const answer = input.read(3, 0, asked, true);
+    assert.deepEqual({ end: answer.end, text: await textOf(answer) }, { end, text }, `asked up to ${asked}`);
+  }
+  await input.release();
+});
+
+test("an answer for a file not whole on disk stops at the end of its range", async () => {
+  const input = await admitOriginalInput({ sources: edited, reserve: async () => () => {}, readRanges: readFile() });
+  await input.whole;
+  const answer = input.read(3, 0, 19, true);
+  assert.deepEqual({ end: answer.end, text: await textOf(answer) }, { end: 3, text: "aBcd" });
+  input.release();
 });
 
 function reply() {
@@ -104,4 +139,30 @@ test("an original input is named by its source and ranges, not by hashing its by
   assert.notEqual(first.fingerprint, ranged.fingerprint);
   assert.notEqual(first.fingerprint, filed.fingerprint);
   for (const input of [first, same, ranged, filed]) input.release();
+});
+
+/** The address an original run reads, and whether it states how far ahead it reads on instead of asking. */
+function shortSeekOf({ wholeOnDisk, readThroughCache }) {
+  const { args } = buildOriginalCommand({ admittedInput: { sources, runTag: "1r1", wholeOnDisk: () => wholeOnDisk },
+    timeline: { published: [0, 10, 20], cutGrid: "keyframe", sourceStartOf: () => 0 },
+    startIndex: 0, inputToken: 1, baseUrl: "http://127.0.0.1:9090", audioOnly: true, audioSeparate: false, transcodeAudio: true,
+    transcodeVideo: false, readThroughCache, output: {}, videoEncoder: {}, segmentFormat: fmp4Format, segmentDurationSec: 10 });
+  const at = args.indexOf("-short_seek_size");
+  return { input: args[args.indexOf("-i") + 1], shortSeek: at < 0 ? null : args[at + 1] };
+}
+
+const ADDRESS = "http://127.0.0.1:9090/encode-input/1/3";
+
+test("a run that reads directly a file not whole on disk states a short seek size of 1", () => {
+  assert.deepEqual(shortSeekOf({ wholeOnDisk: false, readThroughCache: false }), { input: ADDRESS, shortSeek: "1" });
+});
+
+test("a run that reads a file whole on disk states no short seek size", () => {
+  for (const readThroughCache of [true, false]) {
+    assert.deepEqual(shortSeekOf({ wholeOnDisk: true, readThroughCache }), { input: ADDRESS, shortSeek: null });
+  }
+});
+
+test("a run that reads through FFmpeg's cache states no short seek size", () => {
+  assert.deepEqual(shortSeekOf({ wholeOnDisk: false, readThroughCache: true }), { input: `cache:${ADDRESS}`, shortSeek: null });
 });

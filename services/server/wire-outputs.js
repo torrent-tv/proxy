@@ -546,6 +546,7 @@ export function wireOutputs({
     declaredTracks: (...args) => parts.renditions.declaredTracks(...args),
     publishedGridFor: (...args) => parts.outputTimes.publishedGridFor(...args),
     runStartTimeFor: (...args) => parts.outputTimes.runStartTimeFor(...args),
+    inputWaitOf: (output, index) => parts.encodeInputs?.waitOf?.(output, index) ?? null,
     get cushion() { return parts.cushion; },
     get encodeOrchestrator() { return parts.encodeOrchestrator; },
     get encodeRuns() { return parts.encodeRuns; },

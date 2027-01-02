@@ -26,6 +26,31 @@ const MASTER_PLAYLIST_FILE_NAME = "master.m3u8";
 // far less time lost between chunks while serving the first segments.
 const SEGMENT_READ_HIGH_WATER_MARK = 4 * 1024 * 1024;
 /**
+ * What the input of a held segment waits for, in the words of its line.
+ *
+ * @param {ReturnType<import("../encode/EncodeInputs.js").EncodeInputs["waitOf"]> | undefined} wait
+ * @returns {string}
+ */
+function describeInputWait(wait) {
+  if (!wait) return "no input is asked for";
+  const { kind, ranges = [], bytes, reason, isIndex } = wait;
+  switch (kind) {
+    case "needs-ranges":
+    case "needs-bytes": {
+      if (!ranges.length) break;
+      const total = ranges.reduce((sum, [start, end]) => sum + end - start + 1, 0);
+      return `its input waits for ${isIndex && kind === "needs-ranges" ? "the file's index" : "bytes of the film"}, ` +
+        `${ranges.length} range(s) of ${total} bytes, first ${ranges[0][0]}-${ranges[0][1]}`;
+    }
+    case "needs-memory": return `its input waits for memory, ${bytes} bytes`;
+    case "needs-source": return "its input waits for the source file";
+    case "preparing": return "its input is being prepared";
+    case "result": return "its input is ready";
+  }
+  return `its input has no answer: ${escapeLogLine(reason ?? kind)}`;
+}
+
+/**
  * Resolve after a given number of milliseconds.
  *
  * @param {number} ms
@@ -67,7 +92,7 @@ export class SegmentServing {
   #threadTime;
 
   /**
-   * @param {object} host - `buildMasterPlaylist`, `declaredTracks`, `publishedGridFor`, `runStartTimeFor`, `cushion`, `encodeOrchestrator`, `encodeRuns`, `coldStarts`, `outputTimes`, `outputs`, `segmentStore`, `startupWaitMs`, `viewers`; `threadTime` is optional
+   * @param {object} host - `buildMasterPlaylist`, `declaredTracks`, `publishedGridFor`, `runStartTimeFor`, `cushion`, `encodeOrchestrator`, `encodeRuns`, `coldStarts`, `outputTimes`, `outputs`, `segmentStore`, `startupWaitMs`, `viewers`; `threadTime` and `inputWaitOf` (what the input of a piece waits for, `EncodeInputs.waitOf`) are optional
    */
   constructor(host) {
     this.#host = host;
@@ -810,15 +835,18 @@ export class SegmentServing {
       : this.#host.runStartTimeFor(session, this.#host.encodeRuns.earliestStartOf(session) ?? 0);
     const position = Number(progress?.processedSeconds);
     const produced = Number.isFinite(position) ? position - runStartSeconds : null;
-    const measured = this.#host.encodeRuns.liveRunsOf(session)
+    const liveRuns = this.#host.encodeRuns.liveRunsOf(session);
+    const measured = liveRuns
       .reduce((best, run) => Math.max(best, run.speedX || 0), 0);
     const speed = measured > 0 ? `${measured.toFixed(2)}x` : "n/a";
+    const why = liveRuns.length === 0 ? ` — no encoder runs${index >= 0 ? `: ${describeInputWait(this.#host.inputWaitOf?.(session, index))}` : ""}`
+      : produced !== null && produced <= 0 ? " — the encoder has not moved, so it is waiting on its input" : "";
     logger.warn(
       `transcode ${session.id} holding ${fileName}: ${reason} ` +
       `(runs from #${this.#host.encodeRuns.earliestStartOf(session) ?? "?"}, viewer at #${this.#host.outputTimes.segmentIndexForTime(session, this.#host.viewerSecondsOn(session))}, ` +
-      `encoder ${this.#host.encodeRuns.liveRunsOf(session).length > 0 ? "alive" : "stopped"}, index #${index}, ` +
+      `encoder ${liveRuns.length > 0 ? "alive" : "stopped"}, index #${index}, ` +
       `produced ${produced === null ? "nothing yet — no position reported" : `${produced.toFixed(1)}s`} ` +
-      `at ${speed}${produced !== null && produced <= 0 ? " — the encoder has not moved, so it is waiting on its input" : ""})`
+      `at ${speed}${why})`
     );
   }
 

@@ -671,7 +671,10 @@ export class PlaybackResolution {
           whenBuilt: built => this.#refreshWhenBuilt(direct, built, map),
           intervalParams: () => {
             resolution.method = "container-index-fallback";
-            return this.#paramsFor({ ...address, ...intervalTrace, packetInterval: interval,
+            // The first segment that is not urgent and whose index is not here asks for all that is missing of the index, at its
+            // own priority (`AviIndex.cover`, torrent-tv/meta#503): behind the film near the viewer, before the film after it.
+            return this.#paramsFor({ ...address, ...intervalTrace,
+              packetInterval: zone.urgent === false ? { ...interval, readAhead: true } : interval,
               requestId: `download:${map.sourceKey}:${map.fileIndex}:${zone.outputKey}:${zone.index}`,
               demand: { ...zone.owner, leadSeconds: zone.leadSeconds } });
           } });
@@ -702,9 +705,12 @@ export class PlaybackResolution {
           if (found.kind === "needs-ranges" || found.kind === "needs-memory") waiting.add(zone.outputKey);
           continue;
         }
-        // Memory refused, or a packet read that ended in an error no reader stated of the file (`isUnexpected`): the
-        // output's other segments would be answered the same.
-        if (found.kind === "needs-memory" || (found.step === "packets" && found.answer?.isUnexpected)) waiting.add(zone.outputKey);
+        // Memory refused, a reading that lacks the file's index (`isIndex`), or a packet read that ended in an error no reader
+        // stated of the file (`isUnexpected`): the output's other segments would be answered the same. A reading that lacks other
+        // bytes, as of an ASF file, holds nothing: each segment lacks its own.
+        if (found.kind === "needs-memory" || (found.step === "packets" && (found.answer?.isIndex || found.answer?.isUnexpected))) {
+          waiting.add(zone.outputKey);
+        }
         resolution.outcome = found.step === "packets" ? `source-packets-${found.kind}` : `segment-input-${found.kind}`;
       } catch (error) {
         resolution.outcome = "error";

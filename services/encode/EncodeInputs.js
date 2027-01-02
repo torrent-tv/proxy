@@ -35,6 +35,8 @@ function keep(readings, value) {
 /** Event-driven preparation; a synchronous run request can take only ready input. */
 export class EncodeInputs {
   #requests = new Map();
+  /** The requests whose inputs were taken and are not released yet: what `waitOf` says of a piece no run is live for. */
+  #taken = new Set();
   /** Whether an output's last resolved input was its original file. @type {WeakMap<object, boolean>} */
   #original = new WeakMap();
   /**
@@ -370,7 +372,8 @@ export class EncodeInputs {
 
   /**
    * How the copy of a run over `stretch` divides at its answer: the container's
-   * common ranges (its header, index and tail, the same for every start) united
+   * common ranges (its header, index and tail, as the last input resolved for
+   * the output had them: `originalTermsOf`) united
    * with the run's own ranges in each source, as the input would hold them;
    * all but the largest range are copied before the answer, the largest while
    * the run opens (`copySplitOf`). Read-only, like `admissionOf`.
@@ -407,6 +410,29 @@ export class EncodeInputs {
       if (request.output === output && request.result?.kind === "terminal") return request.result;
     }
     return null;
+  }
+
+  /**
+   * What the input of a piece waits for, from the requests already there: of those of this output that hold the piece, the one
+   * that begins nearest to it; an input already taken and not released yet is ready. It asks for nothing and prepares nothing.
+   *
+   * @param {object} output
+   * @param {number} index
+   * @returns {{ kind: string, ranges?: Array<[number, number]>, bytes?: number, reason?: string, isIndex?: true } | null} The last
+   *   attempt's answer, `preparing` while none has ended, null where no request holds the piece. `isIndex`: the bytes it lacks
+   *   are those of the file's index.
+   */
+  waitOf(output, index) {
+    let nearest = null;
+    for (const request of [...this.#requests.values(), ...this.#taken]) {
+      if (request.output !== output || index < request.from || index > request.to) continue;
+      if (nearest === null || request.from > nearest.from) nearest = request;
+    }
+    if (!nearest) return null;
+    if (!nearest.result) return { kind: "preparing" };
+    const { kind, ranges, bytes, reason, isIndex } = nearest.result;
+    return { kind, ...(ranges ? { ranges } : {}), ...(bytes === undefined ? {} : { bytes }), ...(reason === undefined ? {} : { reason }),
+      ...(isIndex ? { isIndex: true } : {}) };
   }
 
   /**
@@ -516,6 +542,7 @@ export class EncodeInputs {
     }
     if (existing?.result?.kind === "result") {
       this.#requests.delete(key);
+      this.#noteTaken(existing);
       return existing.result;
     }
     if (existing?.pending || existing?.revision === this.#revision || existing?.result?.kind === "terminal") return null;
@@ -524,6 +551,18 @@ export class EncodeInputs {
     this.#requests.set(key, request);
     this.#prepare(request);
     return null;
+  }
+
+  /** Keep a taken request until its input is released. */
+  #noteTaken(request) {
+    const { result } = request;
+    if (typeof result.release !== "function") return;
+    this.#taken.add(request);
+    const { release } = result;
+    result.release = (...args) => {
+      this.#taken.delete(request);
+      return release.apply(result, args);
+    };
   }
 
   async acquire(output, from, to) {
@@ -729,7 +768,8 @@ export class EncodeInputs {
         : `${result.kind}${result.reason ? ` ${result.reason}` : ""}${Number.isFinite(result.bytes) ? ` ${result.bytes} bytes` : ""}`,
       describeTiming(request.timing, this.#now()) +
         (result.kind === "result" && !resolved.sources.every(source => source.input.original === true)
-          ? describePacketInput(request.output, resolved.sources) : ""));
+          ? describePacketInput(request.output, resolved.sources) : "") +
+        (result.kind === "result" ? describeIndexParts(result.original === true ? result.sources : resolved.sources) : ""));
       if (result.kind === "result" || result.kind === "terminal") {
         if (request.work && result.kind === "result") result.inputWork = { job: request.work.request.job };
         request.work?.request.end(result.kind === "result" ? "success" : "failed");
@@ -1178,9 +1218,11 @@ export class EncodeInputs {
 
 /**
  * What an original input is made of: the path its runs take and, per source,
- * the ranges its container states of its layout, which every start shares
- * (`commonRanges`, built by the container from its layout and not from the
- * interval). Null where any source states none.
+ * the ranges its container states of its layout and not of the film
+ * (`commonRanges`). Every start shares them, but for an AVI whose index is in
+ * parts: there they hold the parts the interval needs, more for a later one
+ * (torrent-tv/meta#503), and these are those of the last input resolved. Null
+ * where any source states none.
  *
  * @param {object[]} sources
  * @param {Map<number, object>} files - Sources opened whole from disk.
@@ -1275,6 +1317,14 @@ function describePacketInput(output, sources) {
       firstPts: each.packets.at(0)?.pts ?? null, lastPts: each.packets.at(each.packets.length - 1)?.pts ?? null
     })) } : {})
   })))}`;
+}
+
+/** Of how many parts of the files' indexes an input was stated; nothing where no file has its index in parts. */
+function describeIndexParts(sources) {
+  const counted = sources.flatMap(source => source.input.indexParts ?? []);
+  if (!counted.length) return "";
+  const sumOf = name => counted.reduce((sum, parts) => sum + parts[name], 0);
+  return `, index parts ${sumOf("stated")} of ${sumOf("total")}`;
 }
 
 function addressOf(output) { return output.outputKey ?? output.id; }

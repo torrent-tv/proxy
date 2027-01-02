@@ -216,7 +216,8 @@ the map once per container when its table is built.
 `source-file-unavailable`; step `navigation` SHALL end
 `source-navigation-${kind}` and hold the output for `needs-ranges` and
 `needs-memory`; step `packets` SHALL end `source-packets-${kind}` and hold it
-for `needs-memory` and for a `terminal` that is unexpected (`isUnexpected`); step
+for `needs-memory`, a `terminal` with `isUnexpected` and a
+`needs-ranges` with `isIndex`; step
 `input` SHALL end `segment-input-${kind}`.
 
 #### Scenario: Memory refused
@@ -225,6 +226,18 @@ for `needs-memory` and for a `terminal` that is unexpected (`isUnexpected`); ste
 - **THEN** the zone ends `source-packets-needs-memory`, the output's later
   zones end `waiting-for-output-input`, and another output's zones are still
   resolved
+
+#### Scenario: The index is missing
+
+- **WHEN** `packets` is answered `needs-ranges` with `isIndex`
+- **THEN** the zone ends `source-packets-needs-ranges`, the output's later zones
+  end `waiting-for-output-input`, and another output's zones are still resolved
+
+#### Scenario: Packets of a film whose segments lack different bytes
+
+- **WHEN** `packets` is answered `needs-ranges` without `isIndex`
+- **THEN** every zone of the output is asked for in the same pass, and the map
+  names the missing bytes of each
 
 #### Scenario: Packets that could not be read
 

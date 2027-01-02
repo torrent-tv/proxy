@@ -21,7 +21,8 @@ export async function handleEncodeInputGet(req, reply, { inputOf, refused = () =
   reply.header("Content-Type", "application/octet-stream");
   // No range (FFmpeg always sends one), several, or one that is not valid is
   // read as from byte 0. The answer is 206 whatever the request: it runs to the
-  // end of the admitted range (`held.end`), never to the end of the file.
+  // end of the admitted range (`held.end`), and to the end of the file only
+  // where the file is whole on the disk.
   const range = parsed.kind === "range" ? parsed : { start: 0, end: length - 1 };
   // The answer runs to the end of the admitted range the read starts in, which
   // is what keeps FFmpeg inside the bytes the run holds. A shorter answer is

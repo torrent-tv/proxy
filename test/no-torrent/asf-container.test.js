@@ -6,6 +6,18 @@ import { isUnavailable } from "../../services/media/container/unavailable.js";
 import { IndexMemory } from "../../services/storage/IndexMemory.js";
 import { IndexMemoryUnavailable } from "../../services/media/container/memory-unavailable.js";
 import { SegmentInputs } from "../../services/media/SegmentInputs.js";
+import { Timeline } from "../../services/encode/output/Timeline.js";
+import { ContainerOrchestrator } from "../../services/media/ContainerOrchestrator.js";
+import { MediaReadRequests } from "../../services/media/MediaReadRequests.js";
+import { SegmentSourceRanges } from "../../services/media/SegmentSourceRanges.js";
+import { segmentReading } from "../../services/media/segment-reading.js";
+import { MediaReadParams } from "../../services/server/MediaReadParams.js";
+import { PlaybackResolution } from "../../services/torrent/PlaybackResolution.js";
+import { rangesOfZone } from "../../services/torrent/map-zones.js";
+import { DownloadMaps } from "../../services/viewer/DownloadMaps.js";
+import { mapForViewer, runsOf } from "../../services/viewer/PriorityMap.js";
+import { recordingLogger } from "./helpers/logger.js";
+import { settle } from "./helpers/wait.js";
 
 test("ASF declaration allocation resumes without rereading retained objects", async () => {
   const bytes = fileOf();
@@ -451,3 +463,77 @@ for (const [what, interval, number, streaming, through] of [
     });
   }
 }
+
+// torrent-tv/meta#503: the segments of an ASF film lack different bytes, so one pass of the download map names those of each.
+
+const MAP_PIECE = 16 * 1024;
+
+test("one pass of the download map names the missing bytes of every segment of an ASF film none of whose later packets are held",
+  { timeout: 30_000 }, async () => {
+    const { bytes } = film();
+    const seconds = 30, each = 4;
+    let heldBelow = bytes.length, furthest = 0;
+    const readHeld = async (start, end) => {
+      furthest = Math.max(furthest, end);
+      return end < heldBelow ? bytes.subarray(start, end + 1) : null;
+    };
+    const containers = new ContainerOrchestrator();
+    // What opening the file reads: the header and the first picture. No packet after those is held.
+    const opening = { sourceKey: "asf", fileIndex: 0, fileSize: bytes.length, portionBytes: MAP_PIECE, readRange: readHeld };
+    assert.equal((await containers.inspect(opening, "tracks")).kind, "result");
+    assert.equal((await containers.inspect(opening, "media-info")).kind, "result");
+    heldBelow = furthest + 1;
+    assert.ok(heldBelow < bytes.length / 10, "only the start of the film is held");
+
+    const published = [], passes = [];
+    const reads = new MediaReadRequests({ read: (params, statement) => containers.inspect(params, statement),
+      failed: (_params, _statement, error) => { throw error; } });
+    const params = new MediaReadParams({
+      /* test-double: {"collaborator":"the torrent store: heldFile and the probes that read through it","reason":"unsafe-external","evidence":"the real store joins a swarm, which never runs on this machine (AGENTS.md, critical safety requirement)","preserves":"bytes that are not held are answered null and make the read need their range"} */
+      heldFile: () => ({ length: bytes.length, name: "film.wmv", offset: 0, portionBytes: MAP_PIECE, noteVideo() {}, readHeld }),
+      packetMemory: () => undefined, readProbe: async () => null, probePackets: async () => null, baseUrl: () => "http://127.0.0.1:9", observeWait() {},
+      reads, learnKeyframes() {}, formatOf: () => "asf", logger: recordingLogger(),
+      maps: { epoch: (...a) => maps.epoch(...a), wantsInterval: (...a) => maps.wantsInterval(...a), metadata: entry => maps.metadata(entry),
+        withdrawMetadata: (...a) => maps.withdrawMetadata(...a), refresh: (...a) => maps.refresh(...a) }
+    });
+    const timeline = new Timeline({ boundaries: Array.from({ length: Math.ceil(seconds / each) + 1 }, (_, at) => Math.min(seconds, at * each)),
+      cutGrid: "uniform" });
+    const played = [{ outputKey: "asf:picture", timeline, choices: [{ type: "video", index: 0, mode: "transcode" }], revision: 0,
+      sizes: () => new Map(), encodeSpeed: null, linkMbps: null, target: null }];
+    const resolution = new PlaybackResolution({
+      paramsFor: request => params.paramsFor(request), sourceRanges: new SegmentSourceRanges({ orchestrator: containers }), segmentReading,
+      playedOutputsOf: () => played, pieceLengthOf: () => MAP_PIECE, noteSegmentInput() {}, refresh: (...a) => maps.refresh(...a),
+      observeWait: (_source, _event, fields) => { if (fields.process === "P4.1" && fields.phase === "end") passes.at(-1)?.push(fields); },
+      logger: recordingLogger()
+    });
+    /* test-double: {"collaborator":"the torrent thread that is told the map","reason":"unsafe-external","evidence":"the real thread runs a torrent client, which never runs on this machine (AGENTS.md, critical safety requirement)","preserves":"a map is acknowledged as applied, as the thread answers"} */
+    const maps = new DownloadMaps({ publish: map => { published.push(map); return { appliedMs: 0 }; },
+      resolvePlayback: map => { passes.push([]); return resolution.resolve(map); }, logger: recordingLogger() });
+    await maps.playback({ sourceKey: "asf", fileIndex: 0, durationSeconds: seconds,
+      zones: runsOf(mapForViewer({ atSeconds: 0, durationSeconds: seconds, allowanceSeconds: 4, playing: true, viewerCount: 1, pauseSeconds: 0,
+        urgentReady: true })) });
+    await settle(20);
+
+    const segments = Array.from({ length: Math.ceil(seconds / each) }, (_, at) => at);
+    assert.deepEqual(passes[0].map(pass => [pass.segment, pass.outcome]).sort(([a], [b]) => a - b),
+      segments.map(segment => [segment, "source-packets-needs-ranges"]));
+    // What each segment lacks is said by a container of its own over the same held bytes.
+    const named = published.at(-1).zones.filter(zone => zone.requestId !== undefined).flatMap(zone => rangesOfZone(zone));
+    const distinct = new Set();
+    const alone = new ContainerOrchestrator();
+    const heldNow = heldBelow;
+    heldBelow = bytes.length;
+    await alone.inspect(opening, "tracks");
+    const { value: info } = await alone.inspect(opening, "media-info");
+    heldBelow = heldNow;
+    for (const segment of segments) {
+      const source = timeline.sourceInterval(segment, segment, info.startTimeSeconds);
+      const answer = await alone.inspect({ ...opening, packetInterval: { ...source, trackIds: [1] } }, "packets");
+      assert.equal(answer.kind, "needs-ranges");
+      distinct.add(JSON.stringify(answer.ranges));
+      for (const [start, end] of answer.ranges) {
+        assert.ok(named.some(([from, to]) => from <= start && to >= end), `segment ${segment}: bytes ${start}-${end} are in the map`);
+      }
+    }
+    assert.ok(distinct.size > 1, "the segments lack different bytes");
+  });

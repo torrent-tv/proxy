@@ -272,6 +272,23 @@ The child indexes of an OpenDML index are chunks of the file, so those of all
 streams share no byte; a super index that names the same bytes twice is a
 damaged index, refused before a child is read, and the packets listed are at
 most what the children's bytes carry.
+
+An OpenDML index is used from its first parts (a part is one child index;
+torrent-tv/meta#503). `AviIndex` holds, for each picture and sound stream, the
+parts read from the first one on, with no gap, and answers an interval once they
+cover it. Until then it names together, in one `BytesUnavailable` of several
+ranges, the parts missing up to that interval; ranges with less than a torrent
+piece between them are joined. A part is checked and its memory reserved before
+its table is kept, at most 1 MiB of parts and 256 reads are in flight at a time,
+with the event loop left between two such groups, and a damaged part
+refuses only the intervals that need it or a later one. The sound's packet table
+grows with the parts. All parts still missing are named only by the download
+map's reading of a segment that is not urgent
+(`docs/download-architecture.md`). Parts of a stream that is neither picture nor
+sound are not read. The keyframe table of such a file is answered without times
+and as not copyable, from the headers, so its picture is re-encoded. An AVI with
+such an index and more than 100 streams is refused: the number in a chunk's name
+has two digits.
 Packet indexes retain physical
 ranges separately from presentation order and decode order.
 

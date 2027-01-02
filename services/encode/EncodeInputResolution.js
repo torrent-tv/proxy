@@ -100,7 +100,8 @@ export class EncodeInputResolution {
       const sourceInterval = output.timeline.sourceInterval(fromIndex, toIndex, timeShiftSeconds);
       params.packetInterval = this.#readingInterval(selection, sourceInterval);
       const navigation = await this.#sourceRanges.navigable(params);
-      if (navigation.kind !== "result") return navigation;
+      // That statement reads the file's index and nothing else, which the line of a held segment says (`EncodeInputs.waitOf`).
+      if (navigation.kind !== "result") return { ...navigation, isIndex: true };
       files.push({ fileIndex, choices, params, wanted, modes, timeShiftSeconds, sourceInterval, navigable: navigation.value });
     }
     const original = output.segmentFormat.supportsOriginalInput === true && files.every(file => file.navigable);
@@ -114,7 +115,8 @@ export class EncodeInputResolution {
             index: track.declaredIndex ?? choices.find(choice => choice.type === track.type)?.index ?? 0 })) } });
         continue;
       }
-      sources.push({ sourceKey: params.sourceKey, fileIndex, input: read.input, timeShiftSeconds });
+      const indexParts = this.#known(params.sourceKey, fileIndex)?.soundIndexPartsOf?.(params.packetInterval);
+      sources.push({ sourceKey: params.sourceKey, fileIndex, input: indexParts ? { ...read.input, indexParts } : read.input, timeShiftSeconds });
     }
     return { kind: "result", sources };
   }

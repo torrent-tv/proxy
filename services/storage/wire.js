@@ -29,10 +29,11 @@
  */
 
 import { deviceOf } from "./free.js";
+import { MEDIA_METADATA_CLAIMANT } from "./IndexMemory.js";
 import { MachineBudget } from "./MachineBudget.js";
 import { availableMemoryBytes } from "./machine-memory.js";
 
-/** The name the encoder inputs claim memory under, and are asked about by. */
+/** The name the encoder inputs claim memory under, and are asked about by; `CLAIMANT` of `encode/EncodeInputs.js` is the same. */
 export const ENCODE_INPUTS_CLAIMANT = "admitted encode inputs";
 
 /**
@@ -102,7 +103,7 @@ export function wireMachineBudget({
   budget.defineResource({ name: "memory", readFree: () => availableMemoryBytes() });
   if (encodeInputs) budget.register({ name: ENCODE_INPUTS_CLAIMANT, resource: "memory",
     held: () => encodeInputs.held(), wanted: () => encodeInputs.wanted(), required: () => encodeInputs.required(), allow: bytes => encodeInputs.allow(bytes) });
-  if (indexMemory) budget.register({ name: "media metadata", resource: "memory",
+  if (indexMemory) budget.register({ name: MEDIA_METADATA_CLAIMANT, resource: "memory",
     held: () => indexMemory.held(), wanted: () => indexMemory.wanted(), required: () => indexMemory.required(), allow: bytes => indexMemory.allow(bytes) });
 
   const segmentsOn = deviceOf(segmentStore.root);

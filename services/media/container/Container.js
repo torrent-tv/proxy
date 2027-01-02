@@ -393,6 +393,12 @@ export class Container {
     return "unknown";
   }
 
+  /**
+   * Whether a read refused memory gives back what it had reserved before it left the event loop. Such reads of files short of
+   * memory take turns (`ContainerOrchestrator`); one that keeps what it has read for the next try wakes nobody and needs none.
+   */
+  get givesBackRefused() { return false; }
+
   /** Retained binary packet storage; this excludes declarations and JS heap. */
   packetIndexBytes() { return 0; }
 

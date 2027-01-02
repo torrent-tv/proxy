@@ -19,7 +19,7 @@ import { reserveOpening } from "./utils/opening-owner.js";
 import { handleHealthGet } from "./routes/health/get.js";
 import { handleMediaGet } from "./routes/media/get.js";
 import { ProbeRequests } from "./services/media/ProbeRequests.js";
-import { IndexMemory } from "./services/storage/IndexMemory.js";
+import { IndexMemory, MEDIA_METADATA_CLAIMANT } from "./services/storage/IndexMemory.js";
 import { LARGEST_GROWTH_BYTES } from "./services/media/container/PacketRecords.js";
 import { probePackets } from "./services/media/probe-packets.js";
 import { SegmentInputTable } from "./services/viewer/segment-input-table.js";
@@ -389,7 +389,7 @@ export async function startProxyServer({
   });
   const indexMemory = new IndexMemory({
     growthBytes: LARGEST_GROWTH_BYTES,
-    reviseBudget: () => { void machineBudget.revise("memory", "media metadata").catch(error => logger.warn(`packet index budget: ${error.message}`)); },
+    reviseBudget: () => { void machineBudget.revise("memory", MEDIA_METADATA_CLAIMANT).catch(error => logger.warn(`packet index budget: ${error.message}`)); },
     changed: () => { mediaReads.memoryChanged(); probeReads.memoryChanged(); encodeInputs?.memoryChanged(); }
   });
   const mediaParams = new MediaReadParams({

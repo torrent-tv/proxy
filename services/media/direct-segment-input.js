@@ -22,7 +22,13 @@ import { SegmentInputs } from "./SegmentInputs.js";
  * @returns {Promise<{ kind: string, ranges?: Array<[number, number]> }>} `pending` when the
  *   answer waits for a table still being built.
  */
-export async function directSegmentInput(container, { interval, tracks, mode }, whenBuilt) {
+export async function directSegmentInput(container, segment, whenBuilt) {
+  const read = () => readDirectly(container, segment, whenBuilt);
+  // A read of its own to the memory of indexes: made beside the file's queue, it may hold what a queued read is refused for.
+  return container.packetMemory?.reading ? container.packetMemory.reading(read) : read();
+}
+
+async function readDirectly(container, { interval, tracks, mode }, whenBuilt) {
   if (await container.supportsOriginalSourceRanges(interval) === true) return container.readSourceRanges(interval);
   // A soundtrack read from its own packets is prepared by walking the
   // clusters that hold them, so those are the bytes it waits for: the map and

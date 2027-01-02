@@ -108,6 +108,8 @@ export class AviContainer extends Container {
   get formatName() {
     return "avi";
   }
+  /** The parts of an index whose tables could not all be read are let go (`AviIndex`). */
+  get givesBackRefused() { return true; }
   /**
    * What the file states about the work, from the `LIST INFO` chunk of the
    * RIFF (Microsoft, "Multimedia Programming Interface and Data

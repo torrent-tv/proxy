@@ -132,6 +132,8 @@ export class ContainerOrchestrator {
   #activityEpoch = 0;
   #activeReads = 0;
   #readSequence = 0;
+  /** The turn of the files short of metadata memory: whether a read has it, and what takes it next, in the order they came. */
+  #shortTurn = { isTaken: false, waiting: new Set() };
   /** Containers (one per file) whose track starts were already logged. */
   #loggedStarts = new WeakSet();
   /** The `ctts` entries (one per track) already logged as negative. */
@@ -283,7 +285,8 @@ export class ContainerOrchestrator {
         readMs: endedAt - startedAt, cached: aside, result: result.kind, reason: result.reason, ranges: result.ranges });
       return { result, revision };
     };
-    const reading = aside ? Promise.resolve().then(perform) : this.#queueRead(queueKey, { params, isCurrent, perform, lock });
+    const reading = aside ? Promise.resolve().then(perform) : this.#queueRead(queueKey, { params, isCurrent, perform, lock,
+      takesTurn: () => this.#takesTurn(key, statement, params.packetMemory) });
     let observed;
     try {
       observed = await reading;
@@ -303,7 +306,7 @@ export class ContainerOrchestrator {
   }
 
   /** Run one media read at a time per file, in the map's order of urgency. */
-  #queueRead(key, { params, isCurrent, perform, lock }) {
+  #queueRead(key, { params, isCurrent, perform, lock, takesTurn }) {
     let queue = this.#reads.get(key);
     // `pending` holds what waits. `order` holds it from the last to be served to
     // the first once `sorted`; a read that joins is put at its end, and the next
@@ -312,7 +315,7 @@ export class ContainerOrchestrator {
     // removes it.
     if (!queue) this.#reads.set(key, queue = { active: false, pending: new Set(), order: [], sorted: true });
     return new Promise((resolve, reject) => {
-      const entry = { params, isCurrent, perform, resolve, reject, lock, readPriority: params.readPriority,
+      const entry = { params, isCurrent, perform, takesTurn, resolve, reject, lock, readPriority: params.readPriority,
         sequence: this.#readSequence++, started: false, abort: null };
       const cancel = () => {
         if (entry.started) return;
@@ -371,7 +374,7 @@ export class ContainerOrchestrator {
       queue.active = true;
       queue.activeLock = entry.lock;
       entry.lock?.mark("acquire");
-      Promise.resolve().then(entry.perform).then(entry.resolve, entry.reject).finally(() => {
+      Promise.resolve().then(() => this.#performInTurn(entry)).then(entry.resolve, entry.reject).finally(() => {
         entry.lock?.mark("release");
         entry.lock?.finish("no-change");
         queue.active = false;
@@ -382,6 +385,57 @@ export class ContainerOrchestrator {
       return;
     }
     if (this.#reads.get(key) === queue) this.#reads.delete(key);
+  }
+
+  /**
+   * Make one read, in its turn when it takes one. Two files that each reserve, leave the event loop, are refused the next
+   * bytes and give the first back would refuse each other, and each release would wake the other, without end; in its turn
+   * a read is refused only by what others keep (torrent-tv/meta#503).
+   *
+   * The turn ends with the read, however it ends. Bytes that have not arrived end it as well: a read answers
+   * `needs-ranges` and is made again when they come, so no turn lasts while the swarm is waited for.
+   */
+  async #performInTurn({ params, perform, takesTurn }) {
+    // Counted as one read by the memory of indexes, which then tells its releases from those of others.
+    const read = () => params.packetMemory?.reading ? params.packetMemory.reading(perform) : perform();
+    if (!takesTurn()) return read();
+    // Withdrawn while it waited: it has no turn to end, and `perform` answers that it is obsolete, without reading.
+    if (!await this.#takeTurn(params.signal)) return perform();
+    try {
+      return await read();
+    } finally {
+      const [next] = this.#shortTurn.waiting;
+      if (next) next();
+      else this.#shortTurn.isTaken = false;
+    }
+  }
+
+  /**
+   * Whether a read takes a turn: its file is short of memory and its container gives back what it had reserved when it is
+   * refused, which a file without a container yet is taken to do. A walk for chapters reserves once, at its end, and may
+   * cover the whole file, so nothing waits for it.
+   */
+  #takesTurn(key, statement, memory) {
+    if (statement === "chapters" || memory?.isShort?.() !== true) return false;
+    const container = this.cache.get(key);
+    return container === undefined || container?.givesBackRefused === true;
+  }
+
+  /** Resolves with true once the turn is this read's, which then has to end it, or with false when `signal` withdraws the read first. */
+  #takeTurn(signal) {
+    const turn = this.#shortTurn;
+    if (signal?.aborted) return false;
+    if (!turn.isTaken) return turn.isTaken = true;
+    return new Promise(resolve => {
+      const leave = isMine => {
+        turn.waiting.delete(take);
+        signal?.removeEventListener("abort", withdraw);
+        resolve(isMine);
+      };
+      const take = () => leave(true), withdraw = () => leave(false);
+      turn.waiting.add(take);
+      signal?.addEventListener("abort", withdraw, { once: true });
+    });
   }
 
   #cancelQueuedReads(key) {
@@ -579,7 +633,8 @@ export class ContainerOrchestrator {
       if (params.isCurrent?.() === false) return { kind: "terminal", reason: "request-obsolete", requestId };
       if (error instanceof ChapterUnsupported) return { kind: "terminal", reason: "chapter-not-supported", chapterReason: error.message, requestId };
       if (error instanceof IndexMemoryUnavailable) {
-        const result = { kind: "needs-memory", bytes: error.bytes, requestId };
+        const memory = params.packetMemory?.refusalOf?.(error.bytes);
+        const result = { kind: "needs-memory", bytes: error.bytes, requestId, ...(memory ? { memory } : {}) };
         logger.info(`media request=${requestId} needs memory=${error.bytes}`);
         return result;
       }

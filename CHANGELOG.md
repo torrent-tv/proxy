@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.125.6
+
+### Patch Changes
+
+- A version that npm holds back no longer stops the release of the versions after it.
+
 ## 2.125.5
 
 ### Patch Changes

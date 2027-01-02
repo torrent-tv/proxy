@@ -39,21 +39,21 @@ function containerOf(file, packetMemory = undefined) {
 
 /** A container over a movie with sample tables, its track table read and at most `room` more bytes of memory to give. */
 async function tablesRead(track, fileSize, room = MEBIBYTE) {
-  const memory = countedMemory();
-  const container = containerOf(sparseFile([[0, movieHead([track])]], fileSize), memory);
+  const memory = countedMemory(), { owner, port } = memory;
+  const container = containerOf(sparseFile([[0, movieHead([track])]], fileSize), port);
   await container.readTracks();
-  memory.limit = memory.held + room;
-  return { container, memory, before: memory.held };
+  owner.allow(memory.held + room);
+  return { container, memory, owner, before: memory.held };
 }
 
 /** The same over a fragmented movie of one track. */
 async function fragmentsRead(track, defaults, fragments, room = MEBIBYTE) {
   const { pieces, fileSize, moofBytes } = fragmentedFile(movieHead([track], [{ id: track.id, ...defaults }]), fragments);
-  const memory = countedMemory();
-  const container = containerOf(sparseFile(pieces, fileSize), memory);
+  const memory = countedMemory(), { owner, port } = memory;
+  const container = containerOf(sparseFile(pieces, fileSize), port);
   await container.readTracks();
-  memory.limit = memory.held + room;
-  return { container, memory, before: memory.held, moofBytes, fileSize };
+  owner.allow(memory.held + room);
+  return { container, memory, owner, before: memory.held, moofBytes, fileSize };
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -63,8 +63,9 @@ async function fragmentsRead(track, defaults, fragments, room = MEBIBYTE) {
 const MANY = 10_000_000;
 
 test("ten million samples of one size in one chunk are indexed in the memory of one entry", async () => {
-  const { container, memory, before } = await tablesRead({ ...SOUND, times: [[MANY, 1]], size: 4, perChunk: [[1, MANY]], chunks: [MEDIA] },
+  const { container, memory, owner, before } = await tablesRead({ ...SOUND, times: [[MANY, 1]], size: 4, perChunk: [[1, MANY]], chunks: [MEDIA] },
     MEDIA + 4 * MANY);
+  const packetsBefore = owner.packetBytes();
   const index = await container.readPacketIndex();
   assert.equal(memory.peak - before, blocksOf(1));
   assert.equal(memory.held - before, index.allocatedBytes());
@@ -73,6 +74,7 @@ test("ten million samples of one size in one chunk are indexed in the memory of 
   const { packets, ranges } = index.inputFor({ trackId: 1, from: 100, to: 100.001 });
   assert.deepEqual([...packets].map(packet => packet.pts), upTo(49).map(at => (4_800_000 + at) / 48000));
   assert.deepEqual(ranges.at(-1), [MEDIA + 19_200_000, MEDIA + 19_200_000 + 49 * 4 - 1]);
+  assert.equal(owner.packetBytes() - packetsBefore, 4096, "one block of packet bytes has an actual owner");
 });
 
 test("pictures with one composition offset are indexed in the memory of one entry, and their keyframes are the sync samples",
@@ -114,12 +116,14 @@ test("the memory of a table is asked for once, for its entries or for its sample
 });
 
 test("a fragment run of ten million samples with the defaults takes the memory of one entry", async () => {
-  const { container, memory, before, moofBytes } = await fragmentsRead(SOUND, { duration: 1, size: 4 },
+  const { container, memory, owner, before, moofBytes } = await fragmentsRead(SOUND, { duration: 1, size: 4 },
     [{ bytes: 4 * MANY, tracks: first => [{ id: 1, runs: [{ address: first, count: MANY }] }] }]);
+  const packetsBefore = owner.packetBytes();
   const index = await container.readPacketIndex();
   assert.equal(memory.peak - before, moofBytes + blocksOf(1));
   assert.equal(memory.held - before, blocksOf(1), "the fragment's own bytes are given back");
   assert.equal(index.frameCountOf(1), MANY);
+  assert.equal(owner.packetBytes() - packetsBefore, 4096, "only the retained packet block counts as packet memory");
 });
 
 test("a hundred fragment runs of a hundred thousand samples each take the memory of a hundred entries", async () => {
@@ -134,7 +138,7 @@ test("the rate of a picture whose first fragment run states ten million samples 
   async () => {
     const { pieces, fileSize } = fragmentedFile(movieHead([{ ...PICTURE, timescale: 24000 }], [{ id: 1, size: 3 }]),
       [{ bytes: 3 * MANY, tracks: first => [{ id: 1, duration: 1001, runs: [{ address: first, count: MANY }] }] }]);
-    const [picture] = await containerOf(sparseFile(pieces, fileSize), countedMemory(65536)).readTracks();
+    const [picture] = await containerOf(sparseFile(pieces, fileSize), countedMemory(65536).port).readTracks();
     // The sum of as many equal doubles differs from their product in the last bits.
     assert.ok(Math.abs(picture.fps - 24000 / 1001) < 1e-6, `rate ${picture.fps}`);
   });
@@ -399,7 +403,7 @@ async function turnsDuring(work) {
 test("the keyframe times of a long fragment run are admitted at once, and other work runs while they are built",
   async () => {
     const memory = countedMemory();
-    const container = containerOf(await keyframeRun(), memory);
+    const container = containerOf(await keyframeRun(), memory.port);
     await container.readPacketIndex();
     const asked = memory.asked.length;
     const { value, turns } = await turnsDuring(() => container.parseKeyframeIndex());
@@ -411,18 +415,23 @@ test("the keyframe times of a long fragment run are admitted at once, and other 
   });
 
 test("keyframe times without memory for all of them end before one is built, and are read once there is", async () => {
-  const memory = countedMemory();
-  const container = containerOf(await keyframeRun(), memory);
+  const memory = countedMemory(), { owner, port } = memory;
+  const container = containerOf(await keyframeRun(), port);
   await container.readPacketIndex();
   const before = memory.held;
-  memory.limit = before + TIMES_BYTES - 1;
+  const asked = memory.asked.length, ownerBefore = owner.held(), packetsBefore = owner.packetBytes();
+  owner.allow(before + TIMES_BYTES - 1);
   const { value, turns } = await turnsDuring(() => container.parseKeyframeIndex());
   assert.ok(value instanceof IndexMemoryUnavailable, `the read ended with ${value?.message ?? "the times"}`);
   assert.equal(value.bytes, TIMES_BYTES);
   assert.ok(turns <= 1, `${turns} turns of the event loop before the refusal`);
   assert.equal(memory.held, before);
-  memory.limit++;
+  assert.equal(owner.held(), ownerBefore);
+  owner.allow(before + TIMES_BYTES);
   assert.equal((await container.parseKeyframeIndex()).times.length, KEYFRAMES);
+  assert.deepEqual(memory.asked.slice(asked), [TIMES_BYTES, TIMES_BYTES], "the refused and admitted attempts are both observed");
+  assert.equal(owner.held() - ownerBefore, TIMES_BYTES, "the retained keyframe times have an actual owner");
+  assert.equal(owner.packetBytes(), packetsBefore, "keyframe times are declarations, not packets");
 });
 
 test("a source forgotten while its keyframe times are built ends the read and leaves nothing admitted", async () => {
@@ -536,7 +545,7 @@ async function sharedAcrossFragments(second) {
   const size = second(made(1).fileSize - media);
   const { pieces, fileSize } = made(size);
   const memory = countedMemory();
-  const container = containerOf(sparseFile(pieces, fileSize), memory);
+  const container = containerOf(sparseFile(pieces, fileSize), memory.port);
   await container.readTracks();
   return { container, memory, before: memory.held, fileSize, stated: media + size };
 }
@@ -599,7 +608,7 @@ async function secondTrackExceeds() {
   const around = made(2).fileSize - media;
   const { pieces, fileSize } = made((around + 2) / 2);
   const memory = countedMemory();
-  const container = containerOf(sparseFile(pieces, fileSize), memory);
+  const container = containerOf(sparseFile(pieces, fileSize), memory.port);
   await container.readTracks();
   return { container, memory, before: memory.held, fileSize, stated: media + around + 2 };
 }

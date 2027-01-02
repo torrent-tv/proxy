@@ -5,18 +5,16 @@ import { BytesUnavailable } from "../../services/media/container/unavailable.js"
 import { ElementReader } from "../../services/media/container/ebml-stream.js";
 import { PacketRecords } from "../../services/media/container/PacketRecords.js";
 import { IndexMemoryUnavailable } from "../../services/media/container/memory-unavailable.js";
+import { IndexMemory } from "../../services/storage/IndexMemory.js";
 import { element as matroskaElement } from "./helpers/matroska-file.js";
 import { simpleBlock } from "./helpers/matroska-blocks.js";
 import { assertLinear } from "./helpers/matroska-growth.js";
 import { RANGE_COST } from "./helpers/joined-ranges.js";
 
 test("a memory shortage inside a laced block rolls back every frame before retry", async () => {
-  let allowance = Infinity, held = 0;
-  const records = new PacketRecords({ reserve: bytes => {
-    if (held + bytes > allowance) return false;
-    held += bytes;
-    return true;
-  }, release: bytes => { held -= bytes; } });
+  const owner = new IndexMemory({});
+  owner.allow(Infinity);
+  const records = new PacketRecords(owner.forFile("source", 0));
   // Records up to one short of a full block: the lace's first frame fits, its
   // second needs a block the allowance refuses.
   const filler = { pts: -1, duration: 0.02, ranges: [[0, 0]] };
@@ -25,19 +23,36 @@ test("a memory shortage inside a laced block rolls back every frame before retry
   while (records.allocatedBytes === first) records.push(filler);
   const previousLength = records.length - 2;
   records.length = previousLength;
-  allowance = held;
-  const refusedAt = held;
+  const refusedAt = owner.held();
+  assert.equal(previousLength, 55);
+  assert.equal(records.allocatedBytes, 8192);
+  const before = [owner.held(), owner.packetBytes()];
+  owner.allow(refusedAt);
+  const prefix = new Array(55).fill([-1, [[0, 0]]]);
+  const timesAndRanges = ({ pts, ranges }) => [pts, ranges];
   const bytes = cluster([element(0xa3, Buffer.from([0x81, 0, 0, 0x84, 2, 1, 2, 3]))]);
   const over = { ...params(bytes, [{ trackNumber: 1, type: "audio", defaultDurationSeconds: 0.02 }]),
     state: { packets: new Map([[1, records]]), at: 0 } };
-  await assert.rejects(readMatroskaPackets(over), IndexMemoryUnavailable);
-  assert.equal(records.length, previousLength);
-  assert.equal(held, refusedAt);
-  allowance += 65536;
+  await assert.rejects(readMatroskaPackets(over), error => error instanceof IndexMemoryUnavailable && error.bytes === 8192);
+  assert.equal(records.length, previousLength, "no frames of the refused lace remain");
+  assert.equal(owner.held(), refusedAt);
+  assert.equal(records.allocatedBytes, 8192);
+  assert.deepEqual(records.slice(0, previousLength).map(timesAndRanges), prefix);
+  const refused = [owner.held(), owner.packetBytes()];
+  owner.allow(16384);
   await readMatroskaPackets(over);
   assert.equal(records.length, previousLength + 3);
+  assert.equal(records.length, 58);
   assert.deepEqual(records.slice(previousLength).map(packet => packet.pts), [0, 0.02, 0.04]);
-  assert.equal(held, records.allocatedBytes);
+  assert.deepEqual(records.slice(0, previousLength).map(timesAndRanges), prefix);
+  assert.deepEqual(records.slice(previousLength).map(packet => packet.ranges),
+    [bytes.length - 3, bytes.length - 2, bytes.length - 1].map(at => [[at, at]]));
+  assert.equal(owner.held(), records.allocatedBytes);
+  assert.deepEqual(before, [8192, 8192], "one payload and one address block are held before the read");
+  assert.deepEqual(refused, [8192, 8192], "no allocation from the refused lace is held");
+  assert.deepEqual([owner.held(), owner.packetBytes()], [16384, 16384], "all retried frames are held");
+  records.dispose();
+  assert.deepEqual([owner.held(), owner.packetBytes()], [0, 0]);
 });
 
 test("an EBML header needs only its own bytes, independently of its body", async () => {

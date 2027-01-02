@@ -11,10 +11,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ChapterUnsupported } from "../../services/media/container/chapters.js";
 import { Mp4Container } from "../../services/media/container/Mp4Container.js";
+import { IndexMemory } from "../../services/storage/IndexMemory.js";
 import { isStated } from "../../utils/own-words.js";
 import { configuration as avcConfiguration } from "./helpers/avc-configuration.js";
 import { box, fullBox, u32 } from "./helpers/mp4-file.js";
-import { countedMemory, sparseFile, upTo } from "./helpers/mp4-samples.js";
+import { sparseFile, upTo } from "./helpers/mp4-samples.js";
 
 const FTYP = box("ftyp", "isom", u32(0), "isom");
 /** Four samples of four bytes each; each begins as an MPEG-1 layer III frame of 128 kbit/s at 44.1 kHz. */
@@ -113,8 +114,11 @@ const READINGS = {
   chapters: container => container.readChapters({ read: container.readRange, isCurrent: () => true })
 };
 
-const containerOf = ({ bytes }, size) =>
-  new Mp4Container({ ...sparseFile([[0, bytes]], size), packetMemory: countedMemory() });
+const containerOf = ({ bytes }, size) => {
+  const owner = new IndexMemory({});
+  owner.allow(Infinity);
+  return new Mp4Container({ ...sparseFile([[0, bytes]], size), packetMemory: owner.forFile("source", 0) });
+};
 
 /** The first cut of each order at which a reading ends in anything but a result or the reader's own statement. */
 async function otherErrors(built, reading) {

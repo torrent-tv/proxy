@@ -8,6 +8,7 @@ import { RangeUnion } from "../../utils/byte-ranges.js";
 import { RANGE_COST } from "./helpers/joined-ranges.js";
 import { IndexMemoryUnavailable } from "../../services/media/container/memory-unavailable.js";
 import { ready } from "../../services/media/container/mpeg-ts-packets.js";
+import { IndexMemory } from "../../services/storage/IndexMemory.js";
 import { assertProportional } from "./helpers/packet-growth.js";
 
 test("a final copied interval retains all video packets when the movie ends after the proven video end", () => {
@@ -28,21 +29,27 @@ test("a final copied interval retains all video packets when the movie ends afte
 });
 
 test("a completed transport read retains its packet facts until memory admits them", () => {
-  let allowed = false;
-  const index = new PacketIndex({ deferMemory: true, packetMemory: { reserve: () => allowed } });
+  const owner = new IndexMemory({});
+  const index = new PacketIndex({ deferMemory: true, packetMemory: owner.forFile("source", 0) });
   index.declareTrack(1, { type: "audio" });
   index.append(1, { pts: 0, duration: 1, keyframe: true, ranges: [[10, 19]] });
   index.append(1, { pts: 1, duration: 1, keyframe: true, ranges: [[1_030, 1_039]] });
   index.coverThrough(1, 2);
   index.complete(1);
-  assert.throws(() => index.inputFor({ trackId: 1, from: 0, to: 2 }), IndexMemoryUnavailable);
+  assert.throws(() => index.inputFor({ trackId: 1, from: 0, to: 2 }), error =>
+    error instanceof IndexMemoryUnavailable && error.bytes === 8192);
   assert.equal(index.allocatedBytes(), 0);
-  allowed = true;
+  const refused = [owner.held(), owner.packetBytes(), owner.required()];
+  owner.allow(8192);
   index.flushPending();
   const input = index.inputFor({ trackId: 1, from: 0, to: 2 });
   assert.equal(input.kind, "result");
   assert.deepEqual([...input.packets].map(packet => packet.pts), [0, 1]);
   assert.deepEqual(input.ranges, [[10, 19], [1_030, 1_039]]);
+  assert.deepEqual(refused, [0, 0, 8192], "the refused transport read still requires its first packet blocks");
+  assert.deepEqual([owner.held(), owner.packetBytes()], [8192, 8192], "the recovered records are held by the owner");
+  index.dispose();
+  assert.deepEqual([owner.held(), owner.packetBytes()], [0, 0]);
 });
 
 test("progressive interval views borrow the source's single binary packet allocation", () => {
@@ -201,55 +208,62 @@ test("a last piece is not taken as reaching the end before the track is indexed 
 // torrent-tv/meta#582: the records held back for memory are counted without reading them all, and whether an interval
 // can be read is asked after every packet without building the answer.
 
-/** A memory owner that grants what is left of `allowance.bytes`. */
-const memoryOf = allowance => ({ reserve: bytes => {
-  if (bytes > allowance.bytes) return false;
-  allowance.bytes -= bytes;
-  return true;
-} });
 const addressed = (at, extra = {}) => ({ pts: at, duration: 1, keyframe: true, ranges: [[at * 10, at * 10 + 9]], ...extra });
 const DEPENDENCY = /must name an existing or current packet/;
 
 test("a decoder dependency counts its own track's records, written and held back, across a refused and a resumed drain", () => {
-  const allowance = { bytes: 0 };
-  const index = new PacketIndex({ deferMemory: true, packetMemory: memoryOf(allowance) });
+  const owner = new IndexMemory({});
+  const index = new PacketIndex({ deferMemory: true, packetMemory: owner.forFile("source", 0) });
   index.declareTrack(1, { type: "audio", codecId: "mp3" });
   index.declareTrack(2, { type: "audio", codecId: "mp3" });
   for (const [id, at] of [[1, 0], [2, 1], [1, 2], [2, 3], [1, 4]]) index.append(id, addressed(at));
   // The first record of a table takes 8 KiB: track 1's table is written and track 2's is refused.
-  allowance.bytes = 8192;
+  owner.allow(8192);
   assert.throws(() => index.flushPending(), IndexMemoryUnavailable);
+  const partial = [owner.held(), owner.packetBytes(), owner.required()];
   assert.throws(() => index.append(1, addressed(5, { decodeFromIndex: 4 })), DEPENDENCY);
   index.append(1, addressed(5, { decodeFromIndex: 3 }));
   assert.throws(() => index.append(2, addressed(6, { decodeFromIndex: 3 })), DEPENDENCY);
   index.append(2, addressed(6, { decodeFromIndex: 2 }));
   index.append(1, addressed(7));
-  allowance.bytes = Infinity;
+  owner.allow(16384);
   index.flushPending();
-  for (const [id, expected] of [[1, [0, 1, 2, 3, 4]], [2, [0, 1, 2]]]) {
+  for (const [id, expected, times] of [[1, [0, 1, 2, 3, 4], [0, 2, 4, 5, 7]], [2, [0, 1, 2], [1, 3, 6]]]) {
     index.complete(id);
     const input = index.inputFor({ trackId: id, from: 0, to: 8, mode: "copy" });
     assert.deepEqual([...input.packets].map(packet => packet.decodeFromIndex), expected, `track ${id}`);
+    assert.deepEqual([...input.packets].map(packet => packet.pts), times, `track ${id} order`);
   }
+  assert.deepEqual(partial, [8192, 8192, 16384], "only one track is held on the partial grant");
+  assert.deepEqual([owner.held(), owner.packetBytes()], [16384, 16384], "both tracks are held after the resumed drain");
 });
 
 test("a record refused and not held back is not counted as a packet a decoder may depend on", () => {
-  const allowance = { bytes: 0 };
-  const index = new PacketIndex({ packetMemory: memoryOf(allowance) });
+  const owner = new IndexMemory({});
+  const index = new PacketIndex({ packetMemory: owner.forFile("source", 0) });
   index.declareTrack(1, { type: "audio" });
   assert.throws(() => index.append(1, addressed(0)), IndexMemoryUnavailable);
-  allowance.bytes = Infinity;
+  const refused = [owner.held(), owner.packetBytes(), owner.required()];
+  owner.allow(8192);
   assert.throws(() => index.append(1, addressed(0, { decodeFromIndex: 1 })), DEPENDENCY);
+  assert.deepEqual(refused, [0, 0, 8192], "an immediate refusal records need, not ownership");
 });
 
 test("disposing an index forgets the records it held back", () => {
-  const index = new PacketIndex({ deferMemory: true, packetMemory: memoryOf({ bytes: 0 }) });
+  const owner = new IndexMemory({});
+  const index = new PacketIndex({ deferMemory: true, packetMemory: owner.forFile("source", 0) });
   index.declareTrack(1, { type: "audio" });
   index.append(1, addressed(0));
   index.append(1, addressed(1));
   index.dispose();
   index.declareTrack(1, { type: "audio" });
   assert.throws(() => index.append(1, addressed(0, { decodeFromIndex: 1 })), DEPENDENCY);
+  owner.allow(8192);
+  index.append(1, addressed(2));
+  index.complete(1);
+  const input = index.inputFor({ trackId: 1, from: 0, to: 3 });
+  assert.deepEqual([...input.packets].map(packet => packet.pts), [2], "only the new packet can be read");
+  assert.deepEqual([owner.held(), owner.packetBytes()], [8192, 8192], "only the redeclared track owns storage");
 });
 
 for (const [sound, declaration, packetAt] of [
@@ -260,10 +274,13 @@ for (const [sound, declaration, packetAt] of [
     await assertProportional(1500, {
       build: n => Array.from({ length: n }, (_, at) => packetAt(at)),
       work: packets => {
-        const index = new PacketIndex({ deferMemory: true, packetMemory: { reserve: () => false } });
+        const owner = new IndexMemory({});
+        const index = new PacketIndex({ deferMemory: true, packetMemory: owner.forFile("source", 0) });
         index.declareTrack(1, declaration);
         for (const packet of packets) index.append(1, packet);
         assert.equal(index.allocatedBytes(), 0);
+        assert.deepEqual([owner.held(), owner.packetBytes(), owner.required()], [0, 0, 8192],
+          "the pending packets record only one first-block requirement");
       }
     });
   });
@@ -417,15 +434,18 @@ test("kindFor waits for a video copy whose missing cuts are not yet proved", () 
 });
 
 test("kindFor refuses as inputFor does while records are held back for memory", () => {
-  const allowance = { bytes: 0 };
-  const index = new PacketIndex({ deferMemory: true, packetMemory: memoryOf(allowance) });
+  const owner = new IndexMemory({});
+  const index = new PacketIndex({ deferMemory: true, packetMemory: owner.forFile("source", 0) });
   index.declareTrack(1, { type: "audio" });
   index.append(1, addressed(0));
   index.coverThrough(1, 1);
   const request = { trackId: 1, from: 0, to: 1 };
   assert.throws(() => index.kindFor(request), IndexMemoryUnavailable);
-  allowance.bytes = Infinity;
+  assert.throws(() => index.inputFor(request), error => error instanceof IndexMemoryUnavailable && error.bytes === 8192);
+  owner.allow(8192);
   assert.equal(index.kindFor(request), "result");
+  assert.equal(index.inputFor(request).kind, "result");
+  assert.deepEqual([owner.held(), owner.packetBytes()], [8192, 8192], "both request APIs read the admitted record");
 });
 
 const pictureAndSound = [{ type: "video", trackNumber: 1 }, { type: "audio", trackNumber: 2 }];

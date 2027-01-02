@@ -2,9 +2,10 @@
  * @file MP4 files whose sample tables state what a check says, byte by byte (ISO/IEC 14496-12 §8.6 to §8.8): the `moov` of
  * a movie with sample tables or of a fragmented one, its fragments, and a reader over a file larger than the bytes built.
  *
- * It imports nothing of the proxy. Addresses are the file's own, so a table can name any byte, held or not.
+ * Addresses are the file's own, so a table can name any byte, held or not. The memory observer uses the proxy's real owner.
  */
 
+import { IndexMemory } from "../../../services/storage/IndexMemory.js";
 import { box, fullBox, u32 } from "./mp4-file.js";
 
 const HANDLERS = { video: "vide", audio: "soun", text: "sbtl" };
@@ -171,18 +172,28 @@ export function sparseFile(pieces, fileSize, { fill = 0 } = {}) {
   } };
 }
 
-/** Index memory that admits up to `limit` bytes and counts what it was asked for. */
-export function countedMemory(limit = Number.POSITIVE_INFINITY) {
-  const memory = { limit, held: 0, peak: 0, asked: [],
-    reserve(bytes) {
-      memory.asked.push(bytes);
-      if (memory.held + bytes > memory.limit) return false;
-      memory.held += bytes;
-      memory.peak = Math.max(memory.peak, memory.held);
-      return true;
-    },
-    release(bytes) { memory.held -= bytes; } };
-  return memory;
+/** Observe requests, including refusals, without taking over admission or release. */
+export function countedMemory(allowance = Number.POSITIVE_INFINITY) {
+  const owner = new IndexMemory({});
+  owner.allow(allowance);
+  const file = owner.forFile("source", 0), asked = [];
+  let peak = 0;
+  const port = {
+    ...file,
+    forRecord(record, kind) {
+      const allocation = file.forRecord(record, kind);
+      return {
+        ...allocation,
+        reserve(bytes) {
+          asked.push(bytes);
+          const admitted = allocation.reserve(bytes);
+          peak = Math.max(peak, owner.held());
+          return admitted;
+        }
+      };
+    }
+  };
+  return { owner, port, asked, get held() { return owner.held(); }, get peak() { return peak; } };
 }
 
 /** The numbers from 0 up to `count`. */

@@ -28,7 +28,7 @@ const text = changes => ({ ...picture(changes), kind: "text", offsets: null, syn
 
 /** Room for a table of a few entries, so that a stated count that is believed ends the read for want of memory. */
 const containerOf = (track, fileSize = FILE_SIZE, { head = movieHead([track]), memory = countedMemory(MEDIA) } = {}) =>
-  new Mp4Container({ ...sparseFile([[0, head]], fileSize), packetMemory: memory });
+  new Mp4Container({ ...sparseFile([[0, head]], fileSize), packetMemory: memory.port });
 
 /** @param {Array<number | string>} numbers - Each a number, or an alternative of several as a pattern. */
 function assertStates(message, numbers) {
@@ -192,7 +192,7 @@ test("40,000 samples of a megabyte at one place end the read as media-read-faile
     const file = sparseFile([[0, head]], fileSize);
     const memory = countedMemory();
     const answer = await new ContainerOrchestrator().inspect({ ...file, sourceKey: "source", fileIndex: 0, label: "film.mp4",
-      requestId: "asked", packetMemory: memory }, "packets");
+      requestId: "asked", packetMemory: memory.port }, "packets");
     assert.deepEqual([answer.kind, answer.reason], ["terminal", "media-read-failed"]);
     assertStates(answer.message, [40_000_000_000, fileSize]);
     // The movie box may stay held by the container; the table of 40,000 samples may not.
@@ -232,7 +232,7 @@ for (const [kind, track] of [["picture", picture], ["text", text]]) {
     for (const level of ["info", "warn", "error"]) t.mock.method(logger, level, line => { lines.push(String(line)); });
     const file = sparseFile([[0, movieHead([track({ times: [[900, 40]] })])]], FILE_SIZE);
     const answer = await new ContainerOrchestrator().inspect({ ...file, sourceKey: "source", fileIndex: 0, label: "film.mp4",
-      requestId: "asked", packetMemory: countedMemory(MEDIA) }, "packets");
+      requestId: "asked", packetMemory: countedMemory(MEDIA).port }, "packets");
     assert.deepEqual([answer.kind, answer.reason], ["terminal", "media-read-failed"]);
     assertStates(answer.message, [900, 1000]);
     assert.deepEqual(lines.filter(line => line.includes("terminal=")),
@@ -293,7 +293,7 @@ test("a film cut inside a size table ends the read of its tracks as media-read-f
     for (const level of ["info", "warn", "error"]) t.mock.method(logger, level, () => {});
     const { readRange, fileSize } = cutInSizes(sound, 12 + 400);
     const answer = await new ContainerOrchestrator().inspect({ readRange, fileSize, sourceKey: "source", fileIndex: 0,
-      label: "film.mp4", requestId: "asked", packetMemory: countedMemory(MEDIA) }, "tracks");
+      label: "film.mp4", requestId: "asked", packetMemory: countedMemory(MEDIA).port }, "tracks");
     assert.deepEqual([answer.kind, answer.reason, answer.isUnexpected], ["terminal", "media-read-failed", undefined]);
     assertStates(answer.message, [1000, 100]);
   });

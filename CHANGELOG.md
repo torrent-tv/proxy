@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.125.3
+
+### Patch Changes
+
+- Playback delivery tests now check that audio fragments follow the published playlist when the encoder uses corrected timing.
+
 ## 2.125.2
 
 ### Patch Changes

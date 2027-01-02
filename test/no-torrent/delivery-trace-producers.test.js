@@ -15,6 +15,7 @@ import { handleApiTranscodeSessionsProgressGet } from "../../routes/api/transcod
 import { handleApiTranscodeSessionsPost } from "../../routes/api/transcode-sessions/post.js";
 import { handleTranscodeSessionFileGet } from "../../routes/transcode/session-file/get.js";
 import { EncodeRuns } from "../../services/encode/EncodeRuns.js";
+import { OutputTimes } from "../../services/encode/OutputTimes.js";
 import { Renditions } from "../../services/encode/Renditions.js";
 import { AudioOutput, CutGrid, OUTPUT_NO_CAPACITY, OutputSpec, VideoOutput } from "../../services/encode/output/index.js";
 import { OutputCatalog } from "../../services/encode/output/OutputCatalog.js";
@@ -28,6 +29,7 @@ import { createDataChannelHandler } from "../../services/transport/data-channel-
 import { createViewerStores } from "../../services/viewer/ViewerStores.js";
 import { ViewerPlaybackState } from "../../services/viewer/ViewerPlaybackState.js";
 import { Viewers } from "../../services/viewer/Viewers.js";
+import { forwardLogsTo, logger as productionLogger } from "../../utils/logger.js";
 import { SourceWaitTrace, openingForRequest } from "../../utils/wait-trace.js";
 import { roomFor } from "./helpers/body-room.js";
 import { eventOf, typeOf } from "./helpers/contract-events.js";
@@ -105,9 +107,10 @@ async function servingUnder(t, { traced = true, mode = "file", audio = "separate
     }
   };
   const store = new SegmentStore({ root });
+  const outputTimes = new OutputTimes({ segmentDurationSec: 4 });
   const picture = {
     id: PICTURE, outputKey: "private-picture-output", file: { sourceKey: SOURCE, fileIndex: 0, width: 1280, height: 720 },
-    output: { encodeHeight: 720 }, spec: { carries: audio === "muxed" ? "muxed" : "video-only", carriesAudioSeparately: audio === "separate", transcodesVideo: true }, timeline: { boundaries: [0, 4, 8] }, segmentFormat: format,
+    output: { encodeHeight: 720 }, spec: { carries: audio === "muxed" ? "muxed" : "video-only", carriesAudioSeparately: audio === "separate", transcodesVideo: true }, timeline: new Timeline({ boundaries: [0, 4, 8], cutGrid: "uniform" }), segmentFormat: format,
     useSyntheticPlaylist: true, playlistText: "#EXTM3U\n#EXT-X-ENDLIST\n"
   };
   const sound = { ...picture, id: SOUND, outputKey: "private-sound-output", spec: { carries: "audio-only" } };
@@ -185,7 +188,7 @@ async function servingUnder(t, { traced = true, mode = "file", audio = "separate
     coldStarts: { noteSegmentServed: () => null }, cushion: { reportCushionFor: inert },
     encodeRuns: { hasFailed: () => false, isWaitingForInput: () => false, isLive: () => false, liveRunsOf: () => [],
       noteWanted: inert, noteRunProducedSegment: inert, progressOf: () => null, earliestStartOf: () => null, planEncodersSoon: inert },
-    runStartTimeFor: () => 0, viewerSecondsOn: () => 2, outputTimes: { segmentIndexForTime: () => 0, segmentStartTime: () => 4, publishedStartTime: () => 4 },
+    runStartTimeFor: () => 0, viewerSecondsOn: () => 2, outputTimes,
     encodeOrchestrator: { rankAt: () => ({ rank: 0, topRank: 0 }) },
     observeWait: (...args) => trace.source(...args), openingTraceFor: source => trace.hasOpening(source) ? trace.openingTrace : null
   });
@@ -204,7 +207,7 @@ async function servingUnder(t, { traced = true, mode = "file", audio = "separate
     await rm(root, { recursive: true, force: true });
   });
   seek();
-  return { app, rows, trace, store, requests, viewers, outputs, picture, sound, serving, placements, planned, seekChanges, seek, entered, resume,
+  return { app, rows, trace, store, requests, viewers, outputs, picture, sound, serving, outputTimes, placements, planned, seekChanges, seek, entered, resume,
     replacePicture() {
       outputs.delete(picture.id);
       const replacement = { ...picture };
@@ -611,6 +614,10 @@ test("an init held before its first piece derives bytes only after the real matc
 
 test("a held fragment has a concrete producer release and read, not merely an address or generic notification", { timeout: BOUND }, async (t) => {
   const run = await servingUnder(t, { mode: "derive" });
+  run.picture.timeline = new Timeline({ boundaries: [0, 2.5, 5, 8], published: [0, 1.5, 5, 8], cutGrid: "uniform" });
+  const lines = [];
+  forwardLogsTo((_level, line) => lines.push(line));
+  t.after(() => forwardLogsTo(null));
   const atFirstHold = Promise.withResolvers();
   const atSecondHold = Promise.withResolvers();
   const atThirdHold = Promise.withResolvers();
@@ -626,6 +633,15 @@ test("a held fragment has a concrete producer release and read, not merely an ad
   const answering = run.get(run.picture, file, "picture-held");
   const notHeld = answering.then(answer => assert.fail(`request returned ${answer.statusCode} before publication`));
   await Promise.race([atFirstHold.promise, notHeld]);
+  const first = lines.filter(line => line.startsWith(`transcode ${run.picture.id} holding ${file}: `));
+  try {
+    assert.equal(first.length, 1, "the actual picture route logs its first hold before publication");
+    assert.match(first[0], /viewer at #1,/u, "the first hold reports the published viewer index");
+  } catch (error) {
+    await publishPart(run, run.picture, 1, SEGMENT);
+    await answering;
+    throw error;
+  }
   run.at(18);
   run.serving.invalidateWaits(run.picture);
   await Promise.race([atSecondHold.promise, notHeld]);
@@ -939,6 +955,7 @@ test("a media read and a byte rewrite record their own quantities without a seco
   const on = await servingUnder(t, { mode: "rewrite" });
   const off = await servingUnder(t, { mode: "rewrite", traced: false });
   for (const run of [on, off]) {
+    run.sound.timeline = new Timeline({ boundaries: [0, 4.5, 8.5, 11], published: [0, 4, 7.25, 11], cutGrid: "uniform" });
     run.store.keepInit(run.sound.outputKey, INIT);
     const making = "making-rewrite-00001.mp4";
     await writeFile(path.join(run.store.pathFor(run.sound.outputKey), making), Buffer.concat([INIT, SEGMENT]));
@@ -961,6 +978,22 @@ test("a media read and a byte rewrite record their own quantities without a seco
   assert.ok(rewrite.some(row => row.request === read.request && row.kind === "strip-init" && row.sizeBytes === SEGMENT.length));
   assert.ok(rewrite.some(row => row.request === read.request && row.output === read.output &&
     row.kind === "rewrite" && row.sizeBytes === answers[0].rawPayload.length), "transformed bytes differ from bytes read");
+
+  const next = Buffer.from("a distinct second audio fragment");
+  const expectedBody = Buffer.concat([Buffer.from("stamped:"), next]);
+  for (const run of [on, off]) await publishPart(run, run.sound, 2, Buffer.concat([INIT, next]));
+  const second = await Promise.all([on, off].map(run => run.get(run.sound, fmp4Format.segmentFileName(2), "rewrite-audio-next")));
+  assert.deepEqual(second.map(value => [value.statusCode, value.rawPayload]), [[200, expectedBody], [200, expectedBody]]);
+  assert.deepEqual([onRead.mock.callCount(), offRead.mock.callCount()], [2, 2], "one actual read per piece in both trace modes");
+  assert.deepEqual(delivery(off.rows), []);
+  const secondPiece = row => row.request === "rewrite-audio-next" && row.output === read.output && row.sn === 2;
+  assert.ok(delivery(on.rows, "P12.a").some(secondPiece), "the second request serves #2 from the same independent soundtrack");
+  assert.ok(delivery(on.rows, "FileRead").some(row => secondPiece(row) &&
+    ["read-file", "read-held"].includes(row.kind) && row.sizeBytes === INIT.length + next.length), "second raw read size");
+  const secondRewrite = delivery(on.rows, "Rewrite").filter(secondPiece);
+  assert.ok(secondRewrite.some(row => row.kind === "strip-init" && row.sizeBytes === next.length), "second stripped size");
+  assert.ok(secondRewrite.some(row => row.kind === "rewrite" && row.sizeBytes === expectedBody.length), "second rewritten size");
+  assert.deepEqual([on.stamps, off.stamps], [[4, 7.25], [4, 7.25]], "both requests in both modes use their published starts");
 });
 
 test("a null actual segment read holds without success or a fabricated byte count, then true retained bytes answer", { timeout: BOUND }, async (t) => {
@@ -2037,10 +2070,10 @@ function fakeEncoderProcess(t) {
   return () => spawned.at(-1);
 }
 
-function encoderOwner(world, spawned, { inputFileOf, observe } = {}) {
+function encoderOwner(world, spawned, { inputFileOf, observe, runLogger = logger } = {}) {
   const { outputs, store, trace } = world;
   const active = new Set();
-  const runs = new EncodeRuns({ outputs, logger, localBaseUrl: "http://127.0.0.1",
+  const runs = new EncodeRuns({ outputs, logger: runLogger, localBaseUrl: "http://127.0.0.1",
     ffmpegBin: "/nonexistent/no-encoder-for-delivery-test", segmentFiles: store, segmentDurationSec: 4,
     videoEncoder: { kind: "software", name: "libx264", buildVideoArgs: () => ["-c:v", "libx264"] },
     servesAudioSeparately: () => true,
@@ -2059,7 +2092,7 @@ function encoderOwner(world, spawned, { inputFileOf, observe } = {}) {
     encodeOrchestrator: { wantedSegmentsOn: () => [], runsOn: address => [...active].filter(run => run.address === address),
       noteEnded: ({ run }) => active.delete(run), noteStartFailure: () => ({ count: 0 }),
       forgetOutput: inert, stateOf: () => "idle", errorOf: () => "" },
-    outputTimes: { segmentStartTime: (output, index) => output.timeline.publishedStartOf(index) },
+    outputTimes: world.outputTimes,
     invalidateWaits: inert, productionFailed: inert });
   return (output, index) => {
     const run = runs.makeRunOrRefusal(output.outputKey, index, index, "actual adopted-seek fixture");
@@ -2090,8 +2123,8 @@ function encoderOwner(world, spawned, { inputFileOf, observe } = {}) {
   };
 }
 
-function prepareEncoderOutput(output, boundaries) {
-  output.timeline = new Timeline({ boundaries, cutGrid: "uniform" });
+function prepareEncoderOutput(output, boundaries, published) {
+  output.timeline = new Timeline({ boundaries, published, cutGrid: "uniform" });
   output.file = { ...output.file, durationSeconds: boundaries.at(-1) };
   output.segmentFormat = { ...output.segmentFormat, explicitTimesMuxerArgs: fmp4Format.explicitTimesMuxerArgs,
     mediaRangeSteps: undefined };
@@ -2450,11 +2483,14 @@ test("the adopted seek witnesses the same observed run, sparse native receipts a
     let encoderClock = 9000;
     t.mock.method(performance, "now", () => encoderClock);
     const ownerEvents = [];
-    const start = encoderOwner(run, spawned, { observe(source, event, fields) {
+    const positions = [];
+    forwardLogsTo((_level, line) => positions.push(line));
+    t.after(() => forwardLogsTo(null));
+    const start = encoderOwner(run, spawned, { runLogger: productionLogger, observe(source, event, fields) {
       if (event === "process" && /^(F1|F2)\./.test(fields.process)) ownerEvents.push({ source, ...fields });
     } });
-    prepareEncoderOutput(run.picture, [0, 4, 8]);
-    prepareEncoderOutput(run.sound, [0, 2, 4, 8]);
+    prepareEncoderOutput(run.picture, [0, 4.75, 8], [0, 4, 8]);
+    prepareEncoderOutput(run.sound, [0, 2, 5.25, 8], [0, 2, 4, 8]);
     run.trace.outputOf = id => run.outputs.get(id);
     run.trace.viewerOfOutput = (output, consumer) => run.viewers.getForOutput(output, consumer);
     run.at(9000);
@@ -2472,6 +2508,11 @@ test("the adopted seek witnesses the same observed run, sparse native receipts a
     encoderClock = 9002.625;
     const soundRun = start(run.sound, 2);
     assert.deepEqual([pictureRun.inputFile, soundRun.inputFile], [0, 3]);
+    const cutsFor = (id, index) => positions
+      .filter(line => line.startsWith(`transcode ${id} run #${index}..`))
+      .map(line => / for boundary #(\d+) \(published ([\d.]+)s, live ([\d.]+)s,/u.exec(line)?.slice(1));
+    assert.deepEqual([cutsFor(run.picture.id, 1), cutsFor(run.sound.id, 2)],
+      [[["1", "4.000", "4.750"]], [["2", "4.000", "5.250"]]], "positioned runs report their distinct live starts beside published 4");
     assert.deepEqual(run.trace.contexts(SOURCE), []);
     run.at(9003);
     encoderClock = 9003;

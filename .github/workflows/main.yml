@@ -537,12 +537,16 @@ jobs:
                 exit 1
               fi
               # The package, published from the version's own commit unless npm has the version.
-              # A version npm has is not published again, whatever commit it was published from:
-              # the one rewrite of main by hand (torrent-tv/meta#545) gave released versions new
-              # commits. npm serves a new version only after it has processed it (6.5 minutes for
-              # 2.89.8), so a re-run inside that time may not see it: publishing it again is
-              # refused as "already published", which changeset publish passes over.
-              if [ -z "$(npm view "$name@$v" version 2>/dev/null || true)" ]; then
+              # The tag is pushed only after npm accepted the package, so a tag on origin means npm
+              # holds the version, whether it serves it yet or not: it is not published again.
+              # Without a tag, a version npm serves is not published again either, whatever commit
+              # it was published from: the one rewrite of main by hand (torrent-tv/meta#545) gave
+              # released versions new commits. npm serves a new version only after it has processed
+              # it (6.5 minutes for 2.89.8), and until then may refuse a repeat with E409 "Cannot
+              # publish over previously staged version", which fails changeset publish.
+              if git ls-remote --exit-code --tags origin "refs/tags/$tag" > /dev/null; then
+                echo "$name@$v is not published again: tag $tag is on origin"
+              elif [ -z "$(npm view "$name@$v" version 2>/dev/null || true)" ]; then
                 git switch --quiet --detach "$c"
                 (cd "$dir" && "$changeset" publish --no-git-tag)
                 git switch --quiet --detach "$tip"

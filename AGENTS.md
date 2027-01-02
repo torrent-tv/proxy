@@ -121,6 +121,15 @@ are split by that property:
    CI or locally; they run only on the Home Assistant host. The folder holds no
    check yet; see its `README.md`.
 
+The committed test-double registry checks JS and MJS under `test/no-torrent/`;
+manual owners can also be CJS there, but CJS is not lexically parsed.
+Follow the shared rule in `../AGENTS.md`. For a committed pull request, run
+`node scripts/check-test-doubles.mjs <base> <head>` with the actual PR endpoints;
+`node scripts/check-test-doubles.mjs --derive-index <commit>` derives the current
+index groups without changing the audit leads or their dispositions. The
+required PR Checks run the range check after the no-torrent guard, before lint
+and tests. Neither command executes the indexed source.
+
 ## Gotchas
 
 - Both images that install the proxy, this repository's `Dockerfile` and the

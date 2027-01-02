@@ -782,6 +782,186 @@
       "reason": "unsafe-external",
       "evidence": "Real boundWebAddresses and DescriptionRoom over synthetic description bytes, completion routed to promise rather than real torrent owner.",
       "preserves": "Published metadata identity/acceptance and bounded memory for parts."
+    },
+    {
+      "id": "proxy-503-copy-layout-resolution",
+      "status": "verified-retain",
+      "owner": [
+        {
+          "path": "test/no-torrent/support/copy-layout.js",
+          "anchor": "  const inputs = inputsOver(async (_output, from) => ({ kind: \"result\", sources: [{ sourceKey: \"film\", fileIndex: 0,\n    timeShiftSeconds: 0, input: { original: true, from, fileLength, ranges: [[0, 0]],\n      selections: [{ track: { type: \"video\" }, index: 0 }], commonRanges: common } }] }));",
+          "bytes": 293,
+          "sha256": "0757e2d64b7cc828c34ab27a561f5bb04d29c327d0c1b168a28257b965241aef"
+        }
+      ],
+      "components": [
+        {
+          "path": "services/encode/EncodeInputs.js",
+          "anchor": "  admissionOf(output) {",
+          "bytes": 1213,
+          "sha256": "bc674b9d0f194c740cbbd348420ee69ca3a3955ccda09828a1258d385dd4404f"
+        },
+        {
+          "path": "services/encode/EncodeInputs.js",
+          "anchor": "  copySplitAt(output, stretch) {",
+          "bytes": 890,
+          "sha256": "8de0d6754af7b215ac1f513a1188004e598157bab8ac5237af6db6327122bf1e"
+        },
+        {
+          "path": "services/encode/EncodeInputs.js",
+          "anchor": "function originalTermsOf(sources, files) {",
+          "bytes": 660,
+          "sha256": "06b2cab68804d7ecf0e3cb53923c49704c47f445c326cf30a55e6fd3aa31955b"
+        }
+      ],
+      "sites": [],
+      "collaborator": "EncodeInputResolution.resolve, the resolve port of EncodeInputs",
+      "reason": "unsafe-external",
+      "evidence": "server.js builds EncodeInputResolution over SegmentSourceRanges, which reads the container of a torrent file through the torrent worker; no torrent may run on this machine. Only the resolved layout is stated: the EncodeInputs that takes it, its terms, copySplitAt and OriginalInput.copySplitOf are the real ones, and with a budget of 0 no byte is read.",
+      "preserves": "The split of a run is what EncodeInputs answers for the stated common ranges: the ranges united with the stretch, the largest after the answer."
+    },
+    {
+      "id": "proxy-503-claim-common-ranges",
+      "status": "verified-retain",
+      "owner": [
+        {
+          "path": "test/no-torrent/forecast-resources.test.js",
+          "anchor": "    input: { ...copied({ rate: MB }), claimOf: () => ({ unavailable: \"common-ranges\" }) } })]));",
+          "bytes": 96,
+          "sha256": "54499ec5f312c8ad8f6065dcae3491a90e3508cae63b5a05e56cbdc417d88c77"
+        }
+      ],
+      "components": [
+        {
+          "path": "services/encode/EncodeInputs.js",
+          "anchor": "function claimOf(terms, stretch, sourceBytes) {",
+          "bytes": 694,
+          "sha256": "b0dc013e0947edb2ec15ed7919a9ba4498b8ab7157bb04a63439194e200db28a"
+        },
+        {
+          "path": "services/encode/EncodeInputs.js",
+          "anchor": "function originalTermsOf(sources, files) {",
+          "bytes": 660,
+          "sha256": "06b2cab68804d7ecf0e3cb53923c49704c47f445c326cf30a55e6fd3aa31955b"
+        }
+      ],
+      "sites": [],
+      "collaborator": "EncodeInputs claimOf of a copied original",
+      "reason": "unreachable-fault",
+      "evidence": "originalTermsOf derives commonRanges and sourceCommon from the same sources: where a source states none, copySplitAt answers null and the forecast ends at copy-service-unavailable before it asks the claim. A real input therefore cannot give a split and refuse the claim with common-ranges.",
+      "preserves": "A claim the input refuses is named by its own term, encoder-memory-charge-unavailable / common-ranges, and is not taken for 0."
+    },
+    {
+      "id": "proxy-503-shared-reading-speed",
+      "status": "verified-retain",
+      "owner": [
+        {
+          "path": "test/no-torrent/run-admission-forecast.test.js",
+          "anchor": "      qualityStateOf(other).lastSharedSpeed = 4;",
+          "bytes": 48,
+          "sha256": "85213c9cea4c3852d2cffb62283216b41c9100fda316ffb9dd7b7c22e3441f07"
+        }
+      ],
+      "components": [
+        {
+          "path": "services/encode/quality/EncodeCost.js",
+          "anchor": "  costAtMostOf(address) {",
+          "bytes": 373,
+          "sha256": "c83b405556e8f6c72d8aacf9aa16ff13eae8e1c4612c9fe50302aee9d23d876d"
+        },
+        {
+          "path": "services/encode/quality/EncodeCost.js",
+          "anchor": "  async learnFrom(session, run) {",
+          "bytes": 6010,
+          "sha256": "cd155a8d5cdc822489743c37bf4eb24875b844084cd83c176ac15fdbfd14875e"
+        }
+      ],
+      "sites": [],
+      "collaborator": "EncodeCost.learnFrom, the writer of OutputQualityState.lastSharedSpeed",
+      "reason": "uncontrolled-nondeterminism",
+      "evidence": "learnFrom files lastSharedSpeed from the speed a live encoder run measured on the wall clock beside another run; no real interface makes a run measure exactly 4x. The state record and EncodeCost.costAtMostOf that reads it are real.",
+      "preserves": "A background output with no price of its own is counted at 1 / 4 = 0.25 from a reading taken beside others."
+    },
+    {
+      "id": "proxy-503-support-still-wanted",
+      "status": "verified-retain",
+      "owner": [
+        {
+          "path": "test/no-torrent/completion-support.test.js",
+          "anchor": "test(\"a support no longer wanted after its turn gives null and runs no scenario\", async () => {\n  const example = workedExample();\n  let wanted = true;\n  const { inputs, predict } = spy();\n  const { completionSupportOf } = await completion();\n\n  const answer = await completionSupportOf({ input: example.input, predicted: predictPlaybackReadiness(example.input),\n    observations: example.observations, predict, current: () => wanted,\n    turn: () => { setImmediate(() => { wanted = false; }); return yieldTurn(); } });",
+          "bytes": 519,
+          "sha256": "bff68d0849093ebef01eb8c5943c43e1d810958a9ccb4672e07ca224a3fdd5c4"
+        }
+      ],
+      "components": [
+        {
+          "path": "services/server/ViewerRequests.js",
+          "anchor": "current: () => actionIsCurrent() && stillOwnsProgress() &&\n          outputs.every(output => this.#host.outputs.get(output.id) === output) });",
+          "bytes": 142,
+          "sha256": "452c9857a70be64cfe67263a51da211d0db08c286ce288b4abb8d44402a6864a"
+        }
+      ],
+      "sites": [],
+      "collaborator": "The current predicate ViewerRequests hands completionSupportOf",
+      "reason": "unavailable-dependency",
+      "evidence": "The predicate is a closure inside ViewerRequests over one request in flight (its action, its ownership of progress and its outputs); it is not exported, and reaching it takes a whole viewer request whose support is under way. The turn is the real one, and the change of the answer is queued ahead of it.",
+      "preserves": "A support no longer wanted when its turn ends gives null and runs no scenario."
+    },
+    {
+      "id": "proxy-503-support-growth-policy",
+      "status": "verified-retain",
+      "owner": [
+        {
+          "path": "test/no-torrent/completion-support.test.js",
+          "anchor": "async function askWhetherDue(example, answer, events = []) {\n  const { completionSupportOf } = await completion();\n  const predicted = predictPlaybackReadiness(example.input);\n  return completionSupportOf({ input: example.input, predicted, observations: example.observations,\n    predict: input => { events.push(\"predict\"); return predictPlaybackReadiness(input); },\n    turn: () => { events.push(\"turn\"); return yieldTurn(); },\n    due: windows => { events.push(`due ${windows}`); return answer; } });",
+          "bytes": 502,
+          "sha256": "cb517d9fd40c592471f1e382652dcbff583ba938c11e5c7ed51d099c61524257"
+        }
+      ],
+      "components": [
+        {
+          "path": "services/server/ViewerRequests.js",
+          "anchor": "        due: windows => {",
+          "bytes": 307,
+          "sha256": "93cd53ed4d6bc3deb0a605504f2c06b0aaef352dbe2fa3855fc61a35e2ce7af1"
+        }
+      ],
+      "sites": [],
+      "collaborator": "The due policy ViewerRequests hands completionSupportOf",
+      "reason": "unavailable-dependency",
+      "evidence": "The growth policy is a closure inside ViewerRequests over the window count of the action's last support; it is not exported. readiness-completion-support.test.js runs the real one through ViewerRequests; these two cases fix what completionSupportOf does with either answer.",
+      "preserves": "Asked once with the number of windows before the first turn; a refusal takes no turn and runs no scenario."
+    },
+    {
+      "id": "proxy-503-support-copy-refusal-scenario",
+      "status": "verified-retain",
+      "owner": [
+        {
+          "path": "test/no-torrent/completion-support.test.js",
+          "anchor": "test(\"a scenario with an unsupported service names that service alone, not its missing completion too\", async () => {\n  const example = workedExample();\n  const predicted = { reason: \"minimum-safe-delay\", firstRequiredSegmentsSeconds: 5, firstRequiredServices: [DELIVERY] };\n  const { completionSupportOf } = await completion();\n\n  const answer = await completionSupportOf({ input: example.input, predicted, observations: example.observations,\n    predict: () => ({ reason: \"service-not-advancing\", firstRequiredSegmentsSeconds: null,\n      firstRequiredServices: [{ service: \"input-copy\", resource: \"copy\" }] }), turn: yieldTurn });",
+          "bytes": 633,
+          "sha256": "cbec14ee552879b4f898e85884602863ca0d4d63af07159ce2c69cf57f51deb7"
+        }
+      ],
+      "components": [
+        {
+          "path": "services/viewer/playback-readiness.js",
+          "anchor": "if (before(firstServed.copy)) services.push({ service: \"input-copy\", resource: \"copy\" });",
+          "bytes": 89,
+          "sha256": "cb77335a5d11503214a0545f91fdae408391d06060cf53ae592219ffd5c21975"
+        },
+        {
+          "path": "services/viewer/completion-support.js",
+          "anchor": "function unsupportedIn(services, held, window) {",
+          "bytes": 490,
+          "sha256": "e8e445e4e699d5cde1c1750cd46ab1c389b070a37e97723e3afc2ecf2aca7fb0"
+        }
+      ],
+      "sites": [],
+      "collaborator": "predictPlaybackReadiness of one scenario",
+      "reason": "unreachable-fault",
+      "evidence": "The case needs a scenario that has no completion and at once names input-copy, which has no sample. The forecast names input-copy from the copy it served while completing its first pieces; no stated input yields both together.",
+      "preserves": "The unsupported service is named alone, not the missing completion with it."
     }
   ],
   "pendingFiles": [
@@ -2482,7 +2662,7 @@
     },
     {
       "path": "test/no-torrent/completion-support.test.js",
-      "blob": "1db521397b5a3bd83f5b2aab24f30a4633e450ac",
+      "blob": "db848aef8d56b3d3c43cdb8a0ef9ffc00ec38b58",
       "mode": "100644",
       "direct": [],
       "leads": [
@@ -2505,7 +2685,50 @@
             ]
           },
           "owners": [],
-          "disposition": null
+          "disposition": {
+            "blob": "db848aef8d56b3d3c43cdb8a0ef9ffc00ec38b58",
+            "items": [
+              {
+                "id": "encoder-only-scenarios",
+                "kind": "removed",
+                "collaborator": "predictPlaybackReadiness",
+                "evidence": "The stated constant is gone: the real forecast is observed. These cases read only what the scenario was asked, so its answer does not enter an assertion.",
+                "preserves": "The scenario keeps the input link, sources and transfers.",
+                "source": {
+                  "path": "test/no-torrent/completion-support.test.js",
+                  "blob": "1db521397b5a3bd83f5b2aab24f30a4633e450ac",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/completion-support.test.js",
+                      "anchor": "test(\"a window keeps the input's encoder, link and download rates where it has none, and no page sample\", async () => {\n  const example = workedExample();\n  // Both stretches between these reports are after every page sample and link transfer.\n  example.observations.cuts = [{ clockEpoch: EPOCH, sentAt: 27_000, receivedAt: 527_000 },\n    { clockEpoch: EPOCH, sentAt: 29_000, receivedAt: 529_000 }];\n  example.observations.tracks = new Map([[\"video\", [encoderReading(528_000, 8)]]]);\n  const stated = { reason: \"minimum-safe-delay\", firstRequiredSegmentsSeconds: 5,\n    firstRequiredServices: [{ service: \"encoding\", resource: \"processor\", track: \"video\" }] };\n  const { inputs, predict } = spy(() => stated);",
+                      "bytes": 709,
+                      "sha256": "0a729936b4becae91236f98387b8df7645e40c766129cc1b9b915c03c6caf7c0"
+                    },
+                    {
+                      "path": "test/no-torrent/completion-support.test.js",
+                      "anchor": "test(\"a window without a transfer of its own keeps the input's transfers\", async () => {\n  const example = exampleWithTransfers([OLDER_TRANSFER, OPEN_TRANSFER]);\n  const stated = { reason: \"minimum-safe-delay\", firstRequiredSegmentsSeconds: 5,\n    firstRequiredServices: [{ service: \"encoding\", resource: \"processor\", track: \"video\" }] };\n  example.observations.cuts = [{ clockEpoch: EPOCH, sentAt: 27_000, receivedAt: 527_000 },\n    { clockEpoch: EPOCH, sentAt: 29_000, receivedAt: 529_000 }];\n  example.observations.tracks = new Map([[\"video\", [encoderReading(528_000, 8)]]]);\n  const { inputs, predict } = spy(() => stated);",
+                      "bytes": 627,
+                      "sha256": "567a7093f9cc256a4af81b5e50ff77aa736d2e06b80216401f948242c02e4fca"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "copy-refusal",
+                "kind": "mapped",
+                "owners": [
+                  "proxy-503-support-copy-refusal-scenario"
+                ]
+              },
+              {
+                "id": "growth-policy",
+                "kind": "mapped",
+                "owners": [
+                  "proxy-503-support-growth-policy"
+                ]
+              }
+            ]
+          }
         },
         {
           "id": "lead-e179cd96c019ae8d8f63ee059b36d476",
@@ -2526,7 +2749,106 @@
             ]
           },
           "owners": [],
-          "disposition": null
+          "disposition": {
+            "blob": "db848aef8d56b3d3c43cdb8a0ef9ffc00ec38b58",
+            "items": [
+              {
+                "id": "event-loop-turns",
+                "kind": "removed",
+                "collaborator": "The turn of the event loop: setImmediate of node:timers/promises",
+                "evidence": "Every made-up turn is the real one; where a case counts turns it counts and forwards. Killed mutant: completionSupportOf does not await the turn.",
+                "preserves": "The same supports, turn counts and order of due, turn and predict.",
+                "source": {
+                  "path": "test/no-torrent/completion-support.test.js",
+                  "blob": "1db521397b5a3bd83f5b2aab24f30a4633e450ac",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/completion-support.test.js",
+                      "anchor": "async function ask({ input, observations }, { predict = predictPlaybackReadiness, turn = async () => {} } = {}) {",
+                      "bytes": 113,
+                      "sha256": "2ea64b07ace77d205aa629837aabd7ba09d005b1245d2e274da760433bac1251"
+                    },
+                    {
+                      "path": "test/no-torrent/completion-support.test.js",
+                      "anchor": "turn: async () => { wanted = false; }, current: () => wanted });",
+                      "bytes": 64,
+                      "sha256": "82b8a62114f732b93916883b1c1f5f1276424f83149d84fe5aacac63e41808d3"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "download-scenarios",
+                "kind": "removed",
+                "collaborator": "predictPlaybackReadiness",
+                "evidence": "The stated answers are the real forecast over a held source the tracks read. Killed mutant: the forecast keeps no download service for a source.",
+                "preserves": "Two supported windows and the download rates each scenario was asked with.",
+                "source": {
+                  "path": "test/no-torrent/completion-support.test.js",
+                  "blob": "1db521397b5a3bd83f5b2aab24f30a4633e450ac",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/completion-support.test.js",
+                      "anchor": "test(\"a download's scenario rates are those of the torrent's readings in the window, delivered or unheld\",\n  async () => {\n    const example = workedExample();\n    example.input.sources = [{ id: \"source:0\", serviceKey: \"torrent-key\", complete: false,\n      downloadRateReadings: rateSummaryOf([{ at: 1, value: 1 }]), tailRateReadings: rateSummaryOf([{ at: 1, value: 2 }]) }];\n    const delivered = [{ at: 515_000, value: 3e6 }, { at: 525_000, value: 1e6 }];\n    const free = [{ at: 515_000, value: 1e6 }, { at: 525_000, value: 5e6 }];\n    example.observations.sources = new Map([[\"torrent-key\", { delivered, free }]]);\n    const services = [{ service: \"download\", resource: \"torrent\", source: \"torrent-key\" }];\n    const stated = { reason: \"minimum-safe-delay\", firstRequiredServices: services, firstRequiredSegmentsSeconds: 5 };\n    const { inputs, predict } = spy(() => stated);",
+                      "bytes": 880,
+                      "sha256": "04934ba7a200860cc648e8c07a67a82d21d29ad5fc9b74f272282c0b6d8a1818"
+                    },
+                    {
+                      "path": "test/no-torrent/completion-support.test.js",
+                      "anchor": "observations: example.observations, predict: () => stated, turn: async () => {} });",
+                      "bytes": 83,
+                      "sha256": "49e4ffff9e8b6193d4948b9e26be523717dd98a8ea83b064d88a3dc7758ad2b7"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "stopped-link-scenario",
+                "kind": "removed",
+                "collaborator": "predictPlaybackReadiness",
+                "evidence": "The stated service-not-advancing is the real forecast with a link that brought nothing in both windows. Killed mutant: completionSupportOf keeps the input link rate.",
+                "preserves": "No point, no support, service-not-advancing with its window.",
+                "source": {
+                  "path": "test/no-torrent/completion-support.test.js",
+                  "blob": "1db521397b5a3bd83f5b2aab24f30a4633e450ac",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/completion-support.test.js",
+                      "anchor": "test(\"a scenario with no finite completion leaves no support and says the forecast's reason with its window\",\n  async () => {\n    const example = workedExample();\n    const predicted = { reason: \"minimum-safe-delay\", firstRequiredSegmentsSeconds: 5, firstRequiredServices: [DELIVERY] };\n    const { predict } = spy(() => ({ reason: \"service-not-advancing\", firstRequiredSegmentsSeconds: null,\n      firstRequiredServices: [DELIVERY] }));",
+                      "bytes": 437,
+                      "sha256": "5ad69125d46e8aee63a79e812878e56c83ee476eb072034717aa4eac46d76f96"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "copy-split-and-claim",
+                "kind": "removed",
+                "collaborator": "EncodeInputs.copySplitAt and claimOf, and the rule of memory-ledger",
+                "evidence": "The written split and claim are a real EncodeInputs over one common range, charged by the real ledger rule. Killed mutants: common ranges left out of the split; claimOf refuses every claim.",
+                "preserves": "1.22 s and 2.21 s while input is copied.",
+                "source": {
+                  "path": "test/no-torrent/completion-support.test.js",
+                  "blob": "1db521397b5a3bd83f5b2aab24f30a4633e450ac",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/completion-support.test.js",
+                      "anchor": "      copySplitAt: () => ({ headerBytes: megabyte, deferredBytes: megabyte, singleRange: false }),\n      claimOf: () => ({ kind: \"shared\", files: [],\n        fixtureSplit: { headerBytes: megabyte, deferredBytes: megabyte } }) };",
+                      "bytes": 228,
+                      "sha256": "cf93247771f0a39b2e5c48064bb0eca513a1681cf044f9966589c356ec322740"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "still-wanted",
+                "kind": "mapped",
+                "owners": [
+                  "proxy-503-support-still-wanted"
+                ]
+              }
+            ]
+          }
         }
       ]
     },
@@ -5266,7 +5588,7 @@
     },
     {
       "path": "test/no-torrent/forecast-resources.test.js",
-      "blob": "2857ec9032445abc92d10141d3eab84d65c39ac5",
+      "blob": "9aae13c64a92761cda80d6b6fa26578aa37a3b81",
       "mode": "100644",
       "direct": [],
       "leads": [
@@ -5289,7 +5611,37 @@
             ]
           },
           "owners": [],
-          "disposition": null
+          "disposition": {
+            "blob": "9aae13c64a92761cda80d6b6fa26578aa37a3b81",
+            "items": [
+              {
+                "id": "copy-split",
+                "kind": "removed",
+                "collaborator": "EncodeInputs.copySplitAt",
+                "evidence": "The written split is replaced by a real EncodeInputs over the stated common ranges (support/copy-layout.js). Killed mutant: copySplitAt always null.",
+                "preserves": "Every scenario forecast and its times.",
+                "source": {
+                  "path": "test/no-torrent/forecast-resources.test.js",
+                  "blob": "2857ec9032445abc92d10141d3eab84d65c39ac5",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/forecast-resources.test.js",
+                      "anchor": "    copySplitAt: stretch => ({ headerBytes,\n      deferredBytes: stretch.reduce((sum, { first, last }) => sum + last - first + 1, 0) - headerBytes, singleRange: false }),",
+                      "bytes": 170,
+                      "sha256": "a7d191af53535c0abe218828df2f20f6db439e9cb01507b2629671687b1eaf5d"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "common-ranges-claim",
+                "kind": "mapped",
+                "owners": [
+                  "proxy-503-claim-common-ranges"
+                ]
+              }
+            ]
+          }
         },
         {
           "id": "lead-e10ae2578b8890da2b3d678b9145d2bc",
@@ -5310,13 +5662,36 @@
             ]
           },
           "owners": [],
-          "disposition": null
+          "disposition": {
+            "blob": "9aae13c64a92761cda80d6b6fa26578aa37a3b81",
+            "items": [
+              {
+                "id": "unresolved-claim",
+                "kind": "removed",
+                "collaborator": "EncodeInputs claimOf of an output that resolved nothing",
+                "evidence": "The stated refusal is replaced by the claimOf of a real EncodeInputs. Killed mutant: EncodeInputs claimOf answers common-ranges for no terms.",
+                "preserves": "The claim is named input-path and the forecast is unavailable.",
+                "source": {
+                  "path": "test/no-torrent/forecast-resources.test.js",
+                  "blob": "2857ec9032445abc92d10141d3eab84d65c39ac5",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/forecast-resources.test.js",
+                      "anchor": "  const unresolved = { ...packetRunFacts().input, claimOf: () => ({ unavailable: \"input-path\" }) };\n",
+                      "bytes": 100,
+                      "sha256": "b6909dbd54a6e91c7f793f5c12f1c30e8406bb7bbafc08212c11f975cefc42d1"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
         }
       ]
     },
     {
       "path": "test/no-torrent/forecast-tail.test.js",
-      "blob": "082226d970ed286e89f4b25257de283879e3a7c5",
+      "blob": "38d544dfe8b449f91b066f8668549a2696c577cf",
       "mode": "100644",
       "direct": [],
       "leads": [
@@ -5339,7 +5714,68 @@
             ]
           },
           "owners": [],
-          "disposition": null
+          "disposition": {
+            "blob": "38d544dfe8b449f91b066f8668549a2696c577cf",
+            "items": [
+              {
+                "id": "seek-tolerance",
+                "kind": "removed",
+                "collaborator": "playback-readiness endsWithinPlayerSeekTolerance",
+                "evidence": "The constant false is replaced by the real predicate; at position 0 both keep every piece.",
+                "preserves": "The same tail pieces.",
+                "source": {
+                  "path": "test/no-torrent/forecast-tail.test.js",
+                  "blob": "082226d970ed286e89f4b25257de283879e3a7c5",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/forecast-tail.test.js",
+                      "anchor": "    endsWithinPlayerSeekTolerance: () => false,",
+                      "bytes": 47,
+                      "sha256": "77ccf4f27f9f583365641fdedaaca62f1e68b9fd211432e62aa80d1508ce327c"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "source-inputs",
+                "kind": "removed",
+                "collaborator": "SegmentInputTable.inputsFor",
+                "evidence": "The written lookup is replaced by a real SegmentInputTable. Killed mutant: inputsFor answers an empty list for a piece it does not hold.",
+                "preserves": "Bytes from 20 and 30, and an unknown map left undefined.",
+                "source": {
+                  "path": "test/no-torrent/forecast-tail.test.js",
+                  "blob": "082226d970ed286e89f4b25257de283879e3a7c5",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/forecast-tail.test.js",
+                      "anchor": "    sourceInputsFor: (_output, index) => mapped && index === 3\n      ? [{ sourceId: \"source\", ranges: [{ start: 30, end: 40 }] }]\n      : index === 2 || index === 4 ? [{ sourceId: \"source\", ranges: [{ start: index * 10, end: index * 10 + 10 }] }]\n        : null\n",
+                      "bytes": 262,
+                      "sha256": "8ec6f231688c061c2e0dde5fcd7cc995366a438b2af202c219200fd8718b8ad9"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "timeline",
+                "kind": "removed",
+                "collaborator": "Timeline",
+                "evidence": "The written timeline is replaced by a real Timeline. Killed mutant: publishedStartOf one piece early.",
+                "preserves": "Five pieces of 4 s and the tail pieces 2, 3 and 4.",
+                "source": {
+                  "path": "test/no-torrent/forecast-tail.test.js",
+                  "blob": "082226d970ed286e89f4b25257de283879e3a7c5",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/forecast-tail.test.js",
+                      "anchor": "  const output = { timeline: { segmentCount: 5, publishedStartOf: index => index * 4 } };",
+                      "bytes": 89,
+                      "sha256": "4c080482cf557f9f0d4a03e0c4db8f75e52b860cee04e5b6244efea6a6693e93"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
         }
       ]
     },
@@ -13699,7 +14135,7 @@
     },
     {
       "path": "test/no-torrent/resource-schedule.test.js",
-      "blob": "e1b13db48163b0ab8d3a2be595d575c2b231a9f5",
+      "blob": "f0df54402a835eeed2cb920e6114f2b6df1024e5",
       "mode": "100644",
       "direct": [],
       "leads": [
@@ -13722,13 +14158,36 @@
             ]
           },
           "owners": [],
-          "disposition": null
+          "disposition": {
+            "blob": "f0df54402a835eeed2cb920e6114f2b6df1024e5",
+            "items": [
+              {
+                "id": "memory-rule",
+                "kind": "removed",
+                "collaborator": "memory-ledger admitClaim and releaseHold",
+                "evidence": "stubMemory is gone; the scenarios take the real rule through realMemory. Killed mutants of memory-ledger.js: an exact room refused; a release that ignores the other pin.",
+                "preserves": "Admission, refusal, release and the exchange order, and the stated times.",
+                "source": {
+                  "path": "test/no-torrent/resource-schedule.test.js",
+                  "blob": "e1b13db48163b0ab8d3a2be595d575c2b231a9f5",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/resource-schedule.test.js",
+                      "anchor": "function stubMemory({ room, frees = {} }) {\n  return { ledger: { room, frees },\n    admit: (ledger, hold, claim) => claim.bytes > ledger.room ? { ledger, refused: true }\n      : { ledger: { room: ledger.room - claim.bytes, frees: { ...ledger.frees, [hold]: claim.bytes - (claim.keeps ?? 0) } },\n        chargedBytes: claim.bytes, copy: claim.copy ?? { headerBytes: 0, deferredBytes: 0 } },\n    release: (ledger, hold) => ({ ledger: { room: ledger.room + (ledger.frees[hold] ?? 0), frees: { ...ledger.frees, [hold]: 0 } },\n      freedBytes: ledger.frees[hold] ?? 0 }) };\n}",
+                      "bytes": 571,
+                      "sha256": "7e6a9c377f9f0745326ea25292be57379dcecfc45b02f99650bc629aaf880a13"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
         }
       ]
     },
     {
       "path": "test/no-torrent/run-admission-forecast.test.js",
-      "blob": "cf9f0e97821209d9273f84dbe38ec35750a28600",
+      "blob": "9e610ac3bc6fb12be3925914abd7fc0de1985ab2",
       "mode": "100644",
       "direct": [],
       "leads": [
@@ -13751,7 +14210,93 @@
             ]
           },
           "owners": [],
-          "disposition": null
+          "disposition": {
+            "blob": "9e610ac3bc6fb12be3925914abd7fc0de1985ab2",
+            "items": [
+              {
+                "id": "copy-split",
+                "kind": "removed",
+                "collaborator": "EncodeInputs.copySplitAt",
+                "evidence": "The two written splits are replaced by a real EncodeInputs with a 1.5 MB header, observed and forwarded. Killed mutants: header and deferred bytes swapped; common ranges left out of the union.",
+                "preserves": "The asked stretches, 1.5 s header and 2 s stretch copy, and the 6.9 s delay.",
+                "source": {
+                  "path": "test/no-torrent/run-admission-forecast.test.js",
+                  "blob": "cf9f0e97821209d9273f84dbe38ec35750a28600",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/run-admission-forecast.test.js",
+                      "anchor": "  const answer = () => ({ headerBytes: 1.5 * MB, deferredBytes: 2 * MB, singleRange: false });\n",
+                      "bytes": 95,
+                      "sha256": "72e8e18b1388a99956478970375c5ad8453063b892438d8ffe2dc42581916ce9"
+                    },
+                    {
+                      "path": "test/no-torrent/run-admission-forecast.test.js",
+                      "anchor": "copySplitAt: stretch => { calls.push(stretch); return { headerBytes: 1.5 * MB, deferredBytes: 4 * MB, singleRange: false }; } }));",
+                      "bytes": 130,
+                      "sha256": "67846274f21f833c22bb8e16452b7a2826b466ef6caca163d99860fbd02c988d"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "unknown-split",
+                "kind": "removed",
+                "collaborator": "EncodeInputs.copySplitAt of an output that resolved nothing",
+                "evidence": "The three () => null are replaced by the copySplitAt of a real unresolved EncodeInputs. Killed mutant: copySplitAt answers a split with no terms.",
+                "preserves": "copy-service-unavailable, term header-bytes.",
+                "source": {
+                  "path": "test/no-torrent/run-admission-forecast.test.js",
+                  "blob": "cf9f0e97821209d9273f84dbe38ec35750a28600",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/run-admission-forecast.test.js",
+                      "anchor": "    input: copied({ stretchBytes: 2 * MB, copySplitAt: () => null }) }));\n",
+                      "bytes": 74,
+                      "sha256": "3ad145552d6a552d1ec7fb242b37c064ae3b11816187cbf44966073fed10c8a3"
+                    },
+                    {
+                      "path": "test/no-torrent/run-admission-forecast.test.js",
+                      "anchor": "unmappedTailScene({ copySplitAt: () => null }));",
+                      "bytes": 48,
+                      "sha256": "2de980d9b7878a15f336d1c39c4321419def836ce217f8a39a39646c2aa7d82c"
+                    },
+                    {
+                      "path": "test/no-torrent/run-admission-forecast.test.js",
+                      "anchor": "scene({ input: copied({ copySplitAt: () => null }) }));",
+                      "bytes": 55,
+                      "sha256": "e6b00972160e76314f6998767bee9da0b0c5f1f1f48d343d6f1e353e58b5e1ad"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "shared-reading-speed",
+                "kind": "mapped",
+                "owners": [
+                  "proxy-503-shared-reading-speed"
+                ]
+              },
+              {
+                "id": "grantable",
+                "kind": "removed",
+                "collaborator": "MachineBudget.grantableFor",
+                "evidence": "The written grantable callbacks are replaced by a real MachineBudget with this input as its one claimant, before and after a division, and by no budget. Killed mutant: grantableFor answers the last share.",
+                "preserves": "A claim up to the grantable room is admitted, one byte more and no named room are not.",
+                "source": {
+                  "path": "test/no-torrent/run-admission-forecast.test.js",
+                  "blob": "cf9f0e97821209d9273f84dbe38ec35750a28600",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/run-admission-forecast.test.js",
+                      "anchor": "const memoryBetweenInputs = grantable => new EncodeInputs({ resolve: async () => ({ kind: \"terminal\" }), readRanges: async () => [],\n  reviseBudget: async () => {}, changed: () => {}, failed: () => {}, ...(grantable === undefined ? {} : { grantable }) }).memoryOf();",
+                      "bytes": 266,
+                      "sha256": "8bbd43661140518c0834c67051b5abf606547e03921492af1729a7f0b900fc59"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
         }
       ]
     },

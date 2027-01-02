@@ -139,7 +139,7 @@ function heldOf(input, observations) {
 
 /** The observations that match a service, or null where no owner keeps a sample of it. */
 function matchingOf(service, held) {
-  // A price outside the measured running set.
+  // A price, where no reading of the track covers the interval.
   if (service.term !== undefined) return null;
   switch (service.service) {
     case "delivery": return held.link;

@@ -330,7 +330,9 @@ which path its runs take: `packets` (nothing is copied), `original-copy` or
   nothing is copied and there is no bound (`EncodeInputs.admissionOf` states it
   as infinite).
 - The suffix charges one such run for each stretch its source bytes need, one
-  after another on the track; a packet run has no end and is one run, and so is a
+  after another on the track. A piece's bytes there are those its source map
+  names, or, where it has none, the file's density over it, whether other
+  pieces have a map or not; a packet run has no end and is one run, and so is a
   prepared packets input, which covers every piece from its first. A piece of it
   is made after the openings of the runs up to its own and the work before it in
   film order: a later run's opening delays only what that run and the runs after
@@ -410,12 +412,16 @@ tail pieces is part of the tail's one processing stage, one entry of the
 running set (a recorded limit: two such runs handing over inside the tail are
 charged less contention for the overlap, never more).
 
-The processor serves an interval in one of two ways, never both:
+The processor serves each track of an interval in one of two ways, decided for
+each track on its own:
 
-1. Effective: a track's measured rate, used unchanged, when the interval's
-   running set (the outputs of the forecast's tracks encoding then and of the
-   other encoders running now, one entry per run) is the set its readings
-   were taken in. A speed reading carries that set as its scope
+1. Effective: the track's measured rate, used unchanged, when its readings
+   cover the interval, that is when the interval's running set (the outputs of
+   the forecast's tracks encoding then and of the other encoders running now,
+   one entry per run) is contained in the set they were taken in, both as
+   multisets. A rate reached beside more encoders is a lower bound of the rate
+   beside fewer of the same ones, so it cannot promise too much; in an equal
+   set it is the rate itself. A speed reading carries that set as its scope
    (`EncodeRuns`, from `EncodeOrchestrator.runningOutputs`), or none when the
    set changed during it; the forecast summarizes only the readings of the
    newest reading that states one (`ViewerRequests` `trackRateReadings`), and a
@@ -424,24 +430,28 @@ The processor serves an interval in one of two ways, never both:
    track keeps the processed seconds and ranges of its live runs. A measured
    rate already contains the penalty, the machine's share and the other
    encoders, so none of them is applied to it.
-2. Intrinsic: otherwise every track encoding and every other encoder
-   running progresses at `C / (p × (Σc + B))` film seconds per second, with
-   `C` the share of the machine encoders get (`ProcessorBudget.leftKnown()`),
-   `p` the measured penalty for the other running jobs (`penaltyFor`), `c`
-   each track's price on a quiet machine (`EncodeCost.costAtMostOf`) and `B`
-   the background's price. A picture nobody has priced, read only beside other
+2. Intrinsic: a track whose readings do not cover the interval progresses at
+   `C / (p × (Σc + B))` film seconds per second, with `C` the share of the
+   machine encoders get (`ProcessorBudget.leftKnown()`), `p` the measured
+   penalty for the other running jobs (`penaltyFor`), `c` each encoding
+   track's price on a quiet machine (`EncodeCost.costAtMostOf`), the measured
+   tracks' too, since they take their part of the machine, and `B` the
+   background's price. A picture nobody has priced, read only beside other
    encoders, is charged that whole reading, with the others' work in it: the
-   most it can cost, so no interval promises more than was seen
-   (torrent-tv/meta#574). The background is the running set's runs of
-   outputs that are no forecast track's, as a multiset; a run of a track's
-   output is never background. The machine's use is then `C`, never more.
-   Where the host's load is not known, `C` is unknown and an intrinsic
-   interval names it (`processor-allocation-unavailable`, term `capacity`); an
-   effective interval needs no `C`. A
-   soundtrack's price learned beside the picture has the penalty of its
-   reading taken off, and a reading taken beside another encoder is not kept
-   as a speed alone, so the penalty is not charged twice, except for that
-   unpriced picture, whose wait is then stated too long and never too short.
+   most it can cost, so no interval it prices promises more than was seen
+   (torrent-tv/meta#574). The background is the running set's runs of outputs
+   that are no forecast track's, as a multiset; a run of a track's output is
+   never background. A cost, a penalty or a capacity is needed only in an
+   interval where some track is priced. Where the host's load is not known,
+   `C` is unknown and such an interval names it
+   (`processor-allocation-unavailable`, term `capacity`). A soundtrack's price
+   learned beside the picture has the penalty of its reading taken off, and a
+   reading taken beside another encoder is not kept as a speed alone, so the
+   penalty is not charged twice, except for that unpriced picture, whose wait
+   is then stated too long and never too short.
+
+An interval counts as effective when every track in it is measured, and as
+intrinsic otherwise; each piece states the model that served its own track.
 
 Copies on one copy service share its capacity equally. One copy service is
 measured, the reads of the torrent thread (`EncodeInputs.COPY_SERVICE`), and
@@ -485,8 +495,8 @@ time.
 
 A term the schedule needs and is not given is named in `unavailableResource`
 with the resource, the term and the track, and never taken as 0:
-`processor-cost-unavailable` (term `intrinsic-cost` for a track with neither a
-rate in scope nor a price, `background-cost` with the other encoders'
+`processor-cost-unavailable` (term `intrinsic-cost` for a track without a price
+in an interval where some track is priced, `background-cost` with the other encoders'
 `outputs`), `processor-allocation-unavailable` (no processor facts, an unknown
 share of the machine, term `capacity`, or no penalty for a count of jobs),
 `copy-resource-unavailable` (term
@@ -594,7 +604,7 @@ the services that are left (`firstRequiredServices`):
 | `delivery` | `link` | a transfer with bits to send starts before the entry | the finished media transfers of the page's current clock; its link samples until there is one |
 | `page-processing` of a track | `page` | a fragment of the track, of the near window or the tail, is that fragment or ahead of it in the queue | the fragments the processing rate would use |
 | `encoding` of a track | `processor` | an interval that begins before the last choice serves the track at its measured rate | the readings of the newest running set |
-| `encoding` of a track, term `intrinsic-cost` | `processor` | an interval that begins before the last choice serves the track at its price | none |
+| `encoding` of a track, term `intrinsic-cost` | `processor` | an interval that begins before the last choice uses the track's price: it serves that track, or one encoding beside it, at the price | none |
 | `download` of a source | `torrent` | a near piece has bytes priced from the measured rate, and the last choice is later than the snapshot | the torrent's rate readings |
 | `planned-arrival` of a source | `torrent` | the schedule asks before the last choice for bytes that wait for a plan of the source | none: a plan |
 | `run-open` of a track | `encoder-run` | a run comes to an opening before the last choice, a live run's remainder included, also one that ended while the run waited for bytes | none |

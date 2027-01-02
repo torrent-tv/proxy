@@ -329,7 +329,9 @@ reads the density through the same expression; extract that expression into
 `sourceDensityOf(source, durationSeconds)` and call it from both). The range is
 used only to ask `copySplitAt` which common ranges the run's range touches; it
 is never put into residence, arrivals or download demand, so the forecast still
-treats no guessed byte as held. A source with no density (`null` from the
+treats no guessed byte as held. Since torrent-tv/meta#503 these are also the
+bytes of each such piece when the tail is cut into runs, whether other pieces
+are mapped or not. A source with no density (`null` from the
 estimate) keeps today's reason for that source (`download-rate-unavailable` /
 `source-input-ranges-unavailable` as the tail gives it), not `header-bytes`.
 

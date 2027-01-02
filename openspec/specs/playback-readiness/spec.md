@@ -203,7 +203,7 @@ The owner-edge observation SHALL use only the live pending record.
 The proxy SHALL keep, for each viewer and output and over the forecast's
 look-ahead, when each page report the forecast read was sent on the page's
 clock and received on the proxy's. A report received longer ago than the
-look-ahead by the proxy's clock SHALL be let go, whatever the page's clock says. An observation made on the page SHALL belong
+look-ahead by the proxy's clock SHALL be let go whatever the page's clock says. An observation made on the page SHALL belong
 to the interval between two consecutive reports in which it finished by the
 page's clock, and one made on the proxy to the interval in which it finished by
 the proxy's. The two clocks SHALL NOT be compared. A joint window SHALL be the
@@ -211,7 +211,7 @@ shortest run of consecutive intervals in which every service the completion
 rests on finished at least one matching observation; windows SHALL be taken
 from the newest report backwards and SHALL share no interval. An observation
 matches when it is of the same operation, resource, unit and scope: an
-encoder's reading SHALL be of the track's current running set, and one of the
+encoder's reading SHALL be of the track's measured running set, and one of the
 link SHALL be a finished media transfer of the current page clock, by the moment
 its last byte came, or, while the viewer has no finished media transfer, a link
 sample of that clock. A transfer still open SHALL NOT be an observation. The
@@ -256,15 +256,14 @@ every fragment the page takes from its queue up to and including the last first
 required fragment, by the queue's own order; the link's delivery, when a transfer
 with bits to send starts before the last of those fragments enters the page,
 which can be one ahead in the queue that is still on the link; and every encoder
-interval, run opening, input copy and download that begins before the link's
-last choice. The link's last choice SHALL be the latest moment at which a job
+interval, a priced one under every track encoding in it, run opening, input
+copy and download that begins before the link's last choice. The link's last choice SHALL be the latest moment at which a job
 became eligible, among the jobs the link had chosen when the last first required
 fragment entered the page. A planned arrival SHALL be named when, before that
 moment, the schedule first asks whether bytes that wait for it are here: a chain
 comes to the piece they are for, or, later than the snapshot, a new run looks at
 that piece for its stretch or a run fed packet by packet looks at it as its next.
-A piece SHALL count as waiting for the plans of its own bytes alone, because no
-download queues behind the time of a plan. The bytes a service brings, those still
+A piece SHALL count as waiting for the plans of its own bytes alone. The bytes a service brings, those still
 missing of its planned pieces first, are one queue whose every moment its rate
 moves, so a download priced for a piece of the near window SHALL be named whenever
 the link's last choice is later than the snapshot.
@@ -353,21 +352,30 @@ family SHALL be chosen, and no completed wait SHALL enter. `ready`,
 - **THEN** the completion is 0.1 s and the page processing of `video` alone is
   named
 
-#### Scenario: A price that begins while the page processes the last required fragment
+#### Scenario: A track ends and the other's reading covers it alone
 - **GIVEN** the worked example with two `audio` pieces, the page holding `audio`
   from 0 to 4 s, and in both windows `video` 2x, link 4 Mbit/s, 1,000 ms of
   processing for a `video` fragment and 10 ms for an `audio` fragment
-- **WHEN** `audio` runs at 0.9x and so ends at 4.44 s, after `video` #0, made and
-  chosen by the link at 2 s, entered the page at 4 s
-- **THEN** the intrinsic price of `video` is not named, and both completions are
+- **WHEN** `audio` runs at 0.9x, 1.25x or 2x and so ends at 4.44 s, 3.2 s or 2 s,
+  with `video` #0 made and chosen by the link at 2 s
+- **THEN** no price is named, and both completions are
   4 s + 1,000,000 bytes at 1,010 ms / 1,100,000 bytes = 4.918 s
-- **AND WHEN** `audio` runs at 1.25x and so ends at 3.2 s, while `video` #0 is on
-  the link
+- **AND WHEN** `audio` runs at 2.1x and so ends at 1.905 s, before that choice
+- **THEN** no price is named, `audio` #1 takes the link first, for 0.2 s, and both
+  completions are 5.023 s
+
+#### Scenario: A price that begins while the page processes the last required fragment
+- **GIVEN** the same with `audio` 0.95x, `video` read alone, and `audio` #1 waiting for
+  1,000,000 bytes at a download rate that brings them at 4.44 s, after `video` #0,
+  made and chosen by the link at 2 s, entered the page at 4 s
+- **WHEN** the support is asked for
+- **THEN** no intrinsic price is named, and both completions are 4.918 s
+- **AND WHEN** the bytes come at 3.2 s, while `video` #0 is on the link, or at 2 s, at
+  the choice itself
 - **THEN** the same holds
-- **AND WHEN** `audio` runs at 2x and so ends at 2 s, at the choice itself
-- **THEN** the same holds
-- **AND WHEN** `audio` runs at 2.1x and so ends at 1.905 s
-- **THEN** there is no point and the intrinsic price of `video` is named
+- **AND WHEN** they come at 1.9 s
+- **THEN** there is no point, and the intrinsic prices of `video` and of `audio`, whose
+  cost is part of that price, are named
 
 #### Scenario: An opening that ends while its run waits for bytes
 - **GIVEN** a live run whose opening has 1 s left and whose first piece's bytes
@@ -378,8 +386,8 @@ family SHALL be chosen, and no completed wait SHALL enter. `ready`,
 
 #### Scenario: Everything first required is made while other work runs
 - **GIVEN** the worked example with both first pieces made and nothing of them
-  received, both live runs making later pieces at their price outside the
-  measured running set; in one window link 4 Mbit/s and page 1e-7 s per byte, in
+  received, both live runs making later pieces at their price, which no
+  reading covers; in one window link 4 Mbit/s and page 1e-7 s per byte, in
   the other 8 Mbit/s and 2e-7 s per byte
 - **WHEN** the support is asked for
 - **THEN** only `delivery` and the page processing of both tracks are named, the
@@ -512,9 +520,9 @@ When a service the completion rests on has no matching observation, or none
 between the kept reports, or a scenario rests on a service with no observation
 in its window or has no finite completion, the answer SHALL have no point, an
 empty support, and a list of the unsupported services, each with its resource,
-its track or source where it has one, and the reason. An encoder's price
-outside its measured running set, a run's opening, an input copy and a planned
-piece arrival that the completion rests on SHALL always be so named. A
+its track or source where it has one, and the reason. An encoder's price,
+a run's opening, an input copy and a planned piece arrival that the completion rests
+on SHALL always be so named. A
 track whose page processing is unmeasured SHALL be named and SHALL NOT count as
 0. A forecast that has no answer SHALL give its own reason and the term it
 named.
@@ -522,8 +530,15 @@ named.
 #### Scenario: A track ends and leaves the other alone
 - **GIVEN** the worked example with one `audio` piece
 - **WHEN** the support is asked for
-- **THEN** there is no point and `encoding` of `video` on `processor` with the
-  term `intrinsic-cost` is named, reason `no-matching-sample`
+- **THEN** no service is unsupported: the readings of `video` beside `audio` cover it
+  alone. The support is 4.21 s and 5.2 s and the point is 4.21 s
+
+#### Scenario: A track no reading covers
+- **GIVEN** the worked example with two `audio` pieces, the page holding `audio` from 0
+  to 4 s, `video` read alone, and `audio` #1 waiting for bytes that come at 1 s
+- **WHEN** the support is asked for
+- **THEN** there is no point, and `encoding` of `video` and of `audio` on `processor`
+  with the term `intrinsic-cost` are named, reason `no-matching-sample`
 
 #### Scenario: No transfer was observed
 - **GIVEN** the worked example without the link readings of the page's clock
@@ -539,12 +554,13 @@ named.
   named, reason `browser-processing-unmeasured`
 
 #### Scenario: Only one scenario needs an unobserved service
-- **GIVEN** two joint windows, and rates in the older one at which one track's
-  last piece is made before the link's last choice, which the forecast's own
-  rates and the newer window's do not give
+- **GIVEN** the example of "A track no reading covers" with `video` 1x and `audio` 2.5x in
+  the older window, `video` 2x and `audio` 1x in the newer one, and the bytes of `audio`
+  #1 coming at 3.5 s: before the link's last choice at the older window's rates, and not at
+  the newer one's or at the forecast's own
 - **WHEN** the support is asked for
-- **THEN** there is no point, and the intrinsic price is named with the older
-  window
+- **THEN** there is no point, and the intrinsic prices of `video` and of `audio` are
+  named with the older window
 
 #### Scenario: A track the completion does not rest on was observed at another time
 - **GIVEN** a soundtrack held to the end, a picture with two joint windows, and

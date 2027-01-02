@@ -8,11 +8,15 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+// A turn of the event loop, the one the proxy takes before each scenario (`wire-outputs.js`).
+import { setImmediate as yieldTurn } from "node:timers/promises";
 import { forecastRate, predictPlaybackReadiness, rateSummaryOf, RateTrend,
   SessionRate } from "../../services/viewer/playback-readiness.js";
 import { ViewerPlaybackState } from "../../services/viewer/ViewerPlaybackState.js";
 import { CUTS, EPOCH, NEWER, OLDER, encoderReading, linkReading, pageSample, pictureBeingParsed,
   workedExample } from "./support/completion-scene.js";
+import { copiedAdmissionOver } from "./support/copy-layout.js";
+import { ledgerOf, realMemory } from "./support/memory-facts.js";
 
 /** The module under test, loaded when a test runs so that one missing file fails each test on its own. */
 const completion = () => import("../../services/viewer/completion-support.js");
@@ -26,7 +30,7 @@ const byCompletion = support => [...support].sort((left, right) => left.completi
 const windowOf = (from, to) => ({ clockEpoch: EPOCH, sentFrom: from, sentTo: to });
 
 /** The support of an example, asked as the proxy asks it: the fresh forecast first, then the support. */
-async function ask({ input, observations }, { predict = predictPlaybackReadiness, turn = async () => {} } = {}) {
+async function ask({ input, observations }, { predict = predictPlaybackReadiness, turn = yieldTurn } = {}) {
   const { completionSupportOf } = await completion();
   const predicted = predictPlaybackReadiness(input);
   return completionSupportOf({ input, predicted, observations, predict, turn });
@@ -43,12 +47,12 @@ function assertUnsupported(answer, unsupported) {
   assert.deepEqual(answer.unsupported, unsupported);
 }
 
-/** A predict that counts its calls and answers with the real forecast, or with `answer`. */
-function spy(answer = null) {
+/** The real forecast, keeping each input it was asked. */
+function spy() {
   const inputs = [];
   const predict = input => {
     inputs.push(input);
-    return answer ? answer(input) : predictPlaybackReadiness(input);
+    return predictPlaybackReadiness(input);
   };
   return { inputs, predict };
 }
@@ -295,7 +299,7 @@ test("fragments the page already holds are a point of 0 with probability 1 and n
     const { inputs, predict } = spy();
     let turns = 0;
 
-    const answer = await ask(workedExample({ held: [{ start: 0, end: 4 }] }), { predict, turn: async () => { turns += 1; } });
+    const answer = await ask(workedExample({ held: [{ start: 0, end: 4 }] }), { predict, turn: () => { turns += 1; return yieldTurn(); } });
 
     assert.equal(answer.pointSeconds, 0);
     assert.equal(answer.immediateProbability, 1);
@@ -346,21 +350,35 @@ test("a scenario is the forecast's own input with the rates of one window's obse
     });
   });
 
+/**
+ * Each piece of each track is read from the example's one source, whose bytes are held, so that the real forecast of a
+ * scenario completes. What the scenario's download rates are is read from the input it was asked.
+ */
+function readFromHeld({ input }, source) {
+  const held = { start: 0, end: 1_000_000 };
+  input.sources = [{ complete: false, fileOffset: 0, fileLength: held.end, pieceLength: held.end, residence: [held],
+    downloadForecast: { measuredAt: input.now, ranges: [] }, ...source }];
+  for (const track of input.tracks) {
+    track.sourceIds = [source.id];
+    track.segments = track.segments.map(segment => ({ ...segment, sourceInputs: [{ sourceId: source.id, ranges: [held] }] }));
+  }
+}
+
 test("a download's scenario rates are those of the torrent's readings in the window, delivered or unheld",
   async () => {
     const example = workedExample();
-    example.input.sources = [{ id: "source:0", serviceKey: "torrent-key", complete: false,
-      downloadRateReadings: rateSummaryOf([{ at: 1, value: 1 }]), tailRateReadings: rateSummaryOf([{ at: 1, value: 2 }]) }];
+    readFromHeld(example, { id: "source:0", serviceKey: "torrent-key",
+      downloadRateReadings: rateSummaryOf([{ at: 1, value: 1 }]), tailRateReadings: rateSummaryOf([{ at: 1, value: 2 }]) });
     const delivered = [{ at: 515_000, value: 3e6 }, { at: 525_000, value: 1e6 }];
     const free = [{ at: 515_000, value: 1e6 }, { at: 525_000, value: 5e6 }];
     example.observations.sources = new Map([["torrent-key", { delivered, free }]]);
     const services = [{ service: "download", resource: "torrent", source: "torrent-key" }];
     const stated = { reason: "minimum-safe-delay", firstRequiredServices: services, firstRequiredSegmentsSeconds: 5 };
-    const { inputs, predict } = spy(() => stated);
+    const { inputs, predict } = spy();
     const { completionSupportOf } = await completion();
 
     const answer = await completionSupportOf({ input: example.input, predicted: stated,
-      observations: example.observations, predict, turn: async () => {} });
+      observations: example.observations, predict, turn: yieldTurn });
 
     assert.equal(answer.supportCount, 2, JSON.stringify(answer));
     const summaries = [rateSummaryOf([delivered[0]]), rateSummaryOf([free[1]])];
@@ -371,7 +389,7 @@ test("a download's scenario rates are those of the torrent's readings in the win
 
 test("unheld readings alone are a download's observations", async () => {
   const example = workedExample();
-  example.input.sources = [{ id: "source", serviceKey: "torrent-key", complete: false }];
+  readFromHeld(example, { id: "source", serviceKey: "torrent-key" });
   example.observations.sources = new Map([["torrent-key",
     { delivered: [], free: [{ at: 515_000, value: 1e6 }, { at: 525_000, value: 5e6 }] }]]);
   const stated = { reason: "minimum-safe-delay", firstRequiredSegmentsSeconds: 5,
@@ -379,7 +397,7 @@ test("unheld readings alone are a download's observations", async () => {
   const { completionSupportOf } = await completion();
 
   const answer = await completionSupportOf({ input: example.input, predicted: stated,
-    observations: example.observations, predict: () => stated, turn: async () => {} });
+    observations: example.observations, predict: predictPlaybackReadiness, turn: yieldTurn });
 
   assert.equal(answer.supportCount, 2, JSON.stringify(answer));
 });
@@ -392,11 +410,11 @@ test("a window keeps the input's encoder, link and download rates where it has n
   example.observations.tracks = new Map([["video", [encoderReading(528_000, 8)]]]);
   const stated = { reason: "minimum-safe-delay", firstRequiredSegmentsSeconds: 5,
     firstRequiredServices: [{ service: "encoding", resource: "processor", track: "video" }] };
-  const { inputs, predict } = spy(() => stated);
+  const { inputs, predict } = spy();
   const { completionSupportOf } = await completion();
 
   await completionSupportOf({ input: example.input, predicted: stated, observations: example.observations, predict,
-    turn: async () => {} });
+    turn: yieldTurn });
 
   assert.equal(inputs.length, 1);
   const [scenario] = inputs;
@@ -416,7 +434,8 @@ test("a support no longer wanted after its turn gives null and runs no scenario"
   const { completionSupportOf } = await completion();
 
   const answer = await completionSupportOf({ input: example.input, predicted: predictPlaybackReadiness(example.input),
-    observations: example.observations, predict, turn: async () => { wanted = false; }, current: () => wanted });
+    observations: example.observations, predict, current: () => wanted,
+    turn: () => { setImmediate(() => { wanted = false; }); return yieldTurn(); } });
 
   assert.equal(answer, null);
   assert.equal(inputs.length, 0);
@@ -543,15 +562,50 @@ const DELIVERY = { service: "delivery", resource: "link" };
 /** An entry without the window a scenario found it in. */
 const named = ({ window, ...rest }) => rest;
 
-test("a track that ends and leaves the other alone names that other's price outside its measured set",
-  async () => {
-    const answer = await ask(workedExample({ audioPieces: 1 }));
+/** Both windows of the example answered: one with the picture at 1x and one at 2x. */
+function assertWorkedCompletions(answer) {
+  assert.deepEqual(answer.unsupported, [], JSON.stringify(answer));
+  assert.equal(answer.supportCount, 2);
+  near(answer.pointSeconds, 4.21);
+  near(answer.uncertainty.leastSeconds, 4.21);
+  near(answer.uncertainty.mostSeconds, 5.2);
+}
 
-    assert.deepEqual(answer.unsupported.map(named), [{ service: "encoding", resource: "processor", track: "video",
-      term: "intrinsic-cost", reason: "no-matching-sample" }]);
-    assert.equal(answer.pointSeconds, null);
-    assert.deepEqual(answer.support, []);
-    assert.equal(answer.supportCount, 0);
+/**
+ * Gives the soundtrack's second piece 1 MB of a source of its own, downloaded at the rate that brings it at `seconds`, and
+ * the picture a reading taken with it alone: from `seconds` on the two run together, which that reading does not cover,
+ * and the picture is priced.
+ */
+function soundStarts({ input, observations }, seconds) {
+  const bytesPerSecond = 1_000_000 / seconds;
+  input.sources.push({ id: "late", serviceKey: "late", complete: false, fileOffset: 0, fileLength: 1_000_000,
+    pieceLength: 1_000_000, residence: [], downloadForecast: { measuredAt: input.now, ranges: [] },
+    downloadRateReadings: [{ at: input.now, value: bytesPerSecond }] });
+  observations.sources = new Map([["late", { free: [],
+    delivered: [515_000, 525_000].map(at => ({ at, value: bytesPerSecond })) }]]);
+  const [video, sound] = input.tracks;
+  video.readingScope = { outputs: ["video"] };
+  sound.segments[1] = { ...sound.segments[1],
+    sourceInputs: [{ sourceId: "late", ranges: [{ start: 0, end: 1_000_000 }] }] };
+  return { input, observations };
+}
+/** The page holds the soundtrack's first piece, so its second is the first it makes. */
+const FIRST_SOUND_HELD = Object.freeze({ audioPieces: 2, soundtrackHeld: [{ start: 0, end: 4 }] });
+const VIDEO_PRICE = { service: "encoding", resource: "processor", track: "video", term: "intrinsic-cost",
+  reason: "no-matching-sample" };
+/** The price of the picture's interval counts the soundtrack's cost too, so it is named for both. */
+const BOTH_PRICES = [VIDEO_PRICE, { ...VIDEO_PRICE, track: "audio" }];
+
+test("a track that ends and leaves the other alone leaves it served by its reading, which was taken beside the first",
+  async () => {
+    assertWorkedCompletions(await ask(workedExample({ audioPieces: 1 })));
+  });
+
+test("a picture priced once a soundtrack its reading did not have starts names the price of both and gives no number",
+  async () => {
+    const answer = await ask(soundStarts(workedExample(FIRST_SOUND_HELD), 1));
+
+    assertUnsupported(answer, BOTH_PRICES);
   });
 
 test("a link observed only before the kept reports is named with no shared window", async () => {
@@ -593,7 +647,7 @@ test("a download never observed is named with its source and no matching sample"
   const { completionSupportOf } = await completion();
 
   const answer = await completionSupportOf({ input: example.input, predicted, observations: example.observations,
-    predict, turn: async () => {} });
+    predict, turn: yieldTurn });
 
   assertUnsupported(answer, [{ service: "download", resource: "torrent", source: "source", reason: "no-matching-sample" }]);
   assert.equal(inputs.length, 0);
@@ -608,7 +662,7 @@ test("a tail the page processes before the completion with no fragment of its tr
     const { inputs, predict } = spy();
     let turns = 0;
 
-    const answer = await ask(example, { predict, turn: async () => { turns += 1; } });
+    const answer = await ask(example, { predict, turn: () => { turns += 1; return yieldTurn(); } });
 
     assertUnsupported(answer,
       [{ service: "page-processing", resource: "page", track: "audio", reason: "browser-processing-unmeasured" }]);
@@ -639,7 +693,7 @@ test("a price outside the measured set, a run's opening, an input copy and a pla
     let turns = 0;
 
     const answer = await completionSupportOf({ input: example.input, predicted, observations: example.observations,
-      predict, turn: async () => { turns += 1; } });
+      predict, turn: () => { turns += 1; return yieldTurn(); } });
 
     const key = service => `${service.service} ${service.term ?? ""}`;
     assertUnsupported({ ...answer, unsupported: [...answer.unsupported].sort((a, b) => key(a).localeCompare(key(b))) },
@@ -647,30 +701,37 @@ test("a price outside the measured set, a run's opening, an input copy and a pla
     assert.deepEqual([inputs.length, turns], [0, 0]);
   });
 
+/** The two intervals' services swapped: the older window has the picture at 1x, the newer at 2x. */
+const SWAPPED = Object.freeze({
+  older: { videoSpeed: 1, audioSpeed: 2.5, linkBitsPerSecond: 8e6, videoMs: 200, audioMs: 20 },
+  newer: { videoSpeed: 2, audioSpeed: 1, linkBitsPerSecond: 4e6, videoMs: 100, audioMs: 10 } });
+
+test("a soundtrack that ends before the picture is made in one window alone leaves both windows their completions",
+  async () => {
+    // The soundtrack has two pieces. In the older window it is made before the picture's first fragment is.
+    assertWorkedCompletions(await ask(workedExample({ audioPieces: 2, ...SWAPPED })));
+  });
+
 test("a service that only one window's scenario rests on unobserved is named with that window and leaves no support",
   async () => {
-    // The soundtrack has two pieces. In the older window it is made before the completion and leaves the picture alone,
-    // which neither the newer window's rates nor the forecast's own rates do.
-    const example = workedExample({ audioPieces: 2,
-      older: { videoSpeed: 1, audioSpeed: 2.5, linkBitsPerSecond: 8e6, videoMs: 200, audioMs: 20 },
-      newer: { videoSpeed: 2, audioSpeed: 1, linkBitsPerSecond: 4e6, videoMs: 100, audioMs: 10 } });
+    // The soundtrack starts at 3.5 s. The picture's fragment is chosen at 3 s by the forecast's own rates and at 2 s in
+    // the newer window; in the older window, at 1x, it is still being made when the price begins.
+    const answer = await ask(soundStarts(workedExample({ ...FIRST_SOUND_HELD, ...SWAPPED }), 3.5));
 
-    const answer = await ask(example);
-
-    assertUnsupported(answer, [{ service: "encoding", resource: "processor", track: "video", term: "intrinsic-cost",
-      reason: "no-matching-sample", window: windowOf(10_000, 20_000) }]);
+    assertUnsupported(answer, BOTH_PRICES.map(price => ({ ...price, window: windowOf(10_000, 20_000) })));
   });
 
 test("a scenario with no finite completion leaves no support and says the forecast's reason with its window",
   async () => {
     const example = workedExample();
     const predicted = { reason: "minimum-safe-delay", firstRequiredSegmentsSeconds: 5, firstRequiredServices: [DELIVERY] };
-    const { predict } = spy(() => ({ reason: "service-not-advancing", firstRequiredSegmentsSeconds: null,
-      firstRequiredServices: [DELIVERY] }));
+    // In both windows the link brought nothing.
+    example.observations.link = example.observations.link.map(reading => ({ ...reading, value: 0 }));
+    const { predict } = spy();
     const { completionSupportOf } = await completion();
 
     const answer = await completionSupportOf({ input: example.input, predicted, observations: example.observations,
-      predict, turn: async () => {} });
+      predict, turn: yieldTurn });
 
     assert.equal(answer.pointSeconds, null);
     assert.deepEqual(answer.support, []);
@@ -692,7 +753,7 @@ test("a single report leaves an observed link with no shared window", async () =
   const { completionSupportOf } = await completion();
 
   const answer = await completionSupportOf({ input: example.input, predicted, observations: example.observations,
-    predict: predictPlaybackReadiness, turn: async () => {} });
+    predict: predictPlaybackReadiness, turn: yieldTurn });
 
   assertUnsupported(answer, [{ ...DELIVERY, reason: "no-shared-window" }]);
 });
@@ -704,7 +765,7 @@ test("the refusal carries whichever term the forecast named", async () => {
     const predicted = { reason: "some-reason", [field]: { sourceId: "source" } };
 
     const answer = await completionSupportOf({ input: example.input, predicted, observations: example.observations,
-      predict: predictPlaybackReadiness, turn: async () => {} });
+      predict: predictPlaybackReadiness, turn: yieldTurn });
 
     assertUnsupported(answer, [{ reason: "some-reason", [field]: { sourceId: "source" } }]);
   }
@@ -720,7 +781,7 @@ test("a completion that never comes is no point of 0 and runs no scenario, wheth
         firstRequiredServices: services };
 
       const answer = await completionSupportOf({ input: example.input, predicted, observations: example.observations,
-        predict, turn: async () => {} });
+        predict, turn: yieldTurn });
 
       assertUnsupported(answer, [{ reason: "service-not-advancing" }]);
       assert.equal(inputs.length, 0);
@@ -734,7 +795,7 @@ test("a scenario with an unsupported service names that service alone, not its m
 
   const answer = await completionSupportOf({ input: example.input, predicted, observations: example.observations,
     predict: () => ({ reason: "service-not-advancing", firstRequiredSegmentsSeconds: null,
-      firstRequiredServices: [{ service: "input-copy", resource: "copy" }] }), turn: async () => {} });
+      firstRequiredServices: [{ service: "input-copy", resource: "copy" }] }), turn: yieldTurn });
 
   assert.deepEqual(answer.unsupported.map(named),
     [{ service: "input-copy", resource: "copy", reason: "no-matching-sample" }]);
@@ -751,7 +812,7 @@ test("a forecast with no answer gives its own reason and the term it named, and 
     const { inputs, predict } = spy();
     let turns = 0;
 
-    const answer = await ask(example, { predict, turn: async () => { turns += 1; } });
+    const answer = await ask(example, { predict, turn: () => { turns += 1; return yieldTurn(); } });
 
     assertUnsupported(answer, [{ reason: "processor-cost-unavailable", unavailableResource: predicted.unavailableResource }]);
     assert.deepEqual([inputs.length, turns], [0, 0]);
@@ -814,7 +875,7 @@ async function askWhetherDue(example, answer, events = []) {
   const predicted = predictPlaybackReadiness(example.input);
   return completionSupportOf({ input: example.input, predicted, observations: example.observations,
     predict: input => { events.push("predict"); return predictPlaybackReadiness(input); },
-    turn: async () => { events.push("turn"); },
+    turn: () => { events.push("turn"); return yieldTurn(); },
     due: windows => { events.push(`due ${windows}`); return answer; } });
 }
 
@@ -885,25 +946,38 @@ test("an unmeasured fragment ahead of the last required one in the page's queue 
     [{ service: "page-processing", resource: "page", track: "audio", reason: "browser-processing-unmeasured" }]);
 });
 
+/** {@link slowPage} with the picture priced from `seconds` on, where its soundtrack starts. */
+const pricedFrom = seconds => soundStarts(slowPage(0.95, { audioPieces: 2 }), seconds);
+
 test("a price that begins while the page processes the last required fragment leaves both completions",
   async () => {
-    // The soundtrack of two pieces ends at 4.44 s: 4 s + 1,000,000 bytes at 1,010 ms over 1,100,000 bytes.
-    assertBoth(await ask(slowPage(0.9, { audioPieces: 2 })), 4 + 1.01 / 1.1);
+    assertBoth(await ask(pricedFrom(4 / 0.9)), 4 + 1.01 / 1.1);
   });
 
 test("a price that begins while the last required fragment is on the link, or when the link chooses it, leaves both completions",
   async () => {
-    // The soundtrack ends at 3.2 s and at 2 s; the picture's fragment is made and chosen at 2 s.
-    for (const audioSpeed of [1.25, 2]) assertBoth(await ask(slowPage(audioSpeed, { audioPieces: 2 })), 4 + 1.01 / 1.1);
+    // The picture's fragment is made and chosen at 2 s.
+    for (const seconds of [3.2, 2]) assertBoth(await ask(pricedFrom(seconds)), 4 + 1.01 / 1.1);
+  });
+
+test("a soundtrack that ends while the picture's first fragment is still ahead of the page leaves no price, and both completions",
+  async () => {
+    // The soundtrack ends at 4.44 s, 3.2 s and 2 s; the picture's fragment is made and chosen at 2 s.
+    for (const audioSpeed of [0.9, 1.25, 2]) assertBoth(await ask(slowPage(audioSpeed, { audioPieces: 2 })), 4 + 1.01 / 1.1);
   });
 
 test("a price that begins before the link chooses the last required fragment leaves no number", async () => {
-  const answer = await ask(slowPage(2.1, { audioPieces: 2 }));
+  const answer = await ask(pricedFrom(1.9));
 
   assert.equal(answer.pointSeconds, null);
-  assert.deepEqual(answer.unsupported.filter(entry => entry.term !== undefined),
-    [{ service: "encoding", resource: "processor", track: "video", term: "intrinsic-cost", reason: "no-matching-sample" }]);
+  assert.deepEqual(answer.unsupported.filter(entry => entry.term !== undefined), BOTH_PRICES);
 });
+
+test("a soundtrack piece that takes the link before the picture's fragment delays both windows' completion to 5.023 s",
+  async () => {
+    // Made at 4 / 2.1 s and 0.2 s on the link; then the picture's 2 s, made by then at its 2x, and its processing.
+    assertBoth(await ask(slowPage(2.1, { audioPieces: 2 })), 4 / 2.1 + 0.2 + 2 + 1.01 / 1.1);
+  });
 
 // ---------------------------------------------------------------------------------------------------------------
 // A fragment still on the link is ahead of the last required one (design section 3)
@@ -1000,10 +1074,13 @@ test("first pieces already made give the same while a run opens, input is copied
     video.runs = [{ ...video.runs[0], end: 4 }];
     video.segments = video.segments.map(segment => ({ ...segment, sourceInputs: [{ sourceId: "source",
       ranges: [{ start: segment.index * megabyte, end: (segment.index + 1) * megabyte }] }] }));
+    // One megabyte past the media is common to every stretch of the file: an index at its end.
     video.input = { ...video.input, path: "original-copy", copyBytesPerSecond: 10 * megabyte, stretchBytes: 4 * megabyte,
-      copySplitAt: () => ({ headerBytes: megabyte, deferredBytes: megabyte, singleRange: false }),
-      claimOf: () => ({ kind: "shared", files: [],
-        fixtureSplit: { headerBytes: megabyte, deferredBytes: megabyte } }) };
+      ...await copiedAdmissionOver([[10 * megabyte, 11 * megabyte - 1]]) };
+    input.memory = await realMemory(ledgerOf({ allowedBytes: Number.MAX_SAFE_INTEGER }));
+    const { headerBytes, deferredBytes } =
+      video.input.copySplitAt([{ sourceId: "source", first: megabyte, last: 2 * megabyte - 1 }]);
+    assert.deepEqual([headerBytes, deferredBytes], [megabyte, megabyte]);
     // The soundtrack's second piece waits for bytes at the measured rate, its third for planned ones.
     input.sources.push({ id: "late", serviceKey: "late", complete: false, fileOffset: 0, fileLength: 2 * megabyte,
       pieceLength: megabyte, residence: [], downloadRateReadings: [{ at: input.now, value: 10 * megabyte }],
@@ -1094,11 +1171,11 @@ test("a window without a transfer of its own keeps the input's transfers", async
   example.observations.cuts = [{ clockEpoch: EPOCH, sentAt: 27_000, receivedAt: 527_000 },
     { clockEpoch: EPOCH, sentAt: 29_000, receivedAt: 529_000 }];
   example.observations.tracks = new Map([["video", [encoderReading(528_000, 8)]]]);
-  const { inputs, predict } = spy(() => stated);
+  const { inputs, predict } = spy();
   const { completionSupportOf } = await completion();
 
   await completionSupportOf({ input: example.input, predicted: stated, observations: example.observations, predict,
-    turn: async () => {} });
+    turn: yieldTurn });
 
   assert.equal(inputs.length, 1);
   assert.deepEqual(inputs[0].linkTransfers, [OLDER_TRANSFER]);

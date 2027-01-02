@@ -13,6 +13,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { freemem } from "node:os";
 import { unionInclusive } from "../../utils/byte-ranges.js";
 import { predictWithReleasedDemand as predictPlaybackReadiness } from "./support/request-demand.js";
 import { packetRunFacts } from "./support/run-facts.js";
@@ -20,9 +21,15 @@ import { admission, AUDIO_KEY, liveRun, OUTPUT_KEY, pollForecast, SESSION_ID } f
 import { MB, TRACK, copied, first, near, run, scene, splitting } from "./support/run-admission-scene.js";
 import { realMemory, sharedClaimOf } from "./support/memory-facts.js";
 import { EncodeInputs } from "../../services/encode/EncodeInputs.js";
+import { MachineBudget } from "../../services/storage/MachineBudget.js";
+import { copySplitOver, unresolvedAdmission } from "./support/copy-layout.js";
 import { qualityStateOf } from "../../services/encode/quality/OutputQualityState.js";
 import { outputOn } from "./helpers/output.js";
 import { outputSpec } from "./helpers/output-spec.js";
+
+// A copied original whose container states a header of 1.5 MB, and one nothing is known of.
+const splitPastHeader = await copySplitOver([[0, 1.5 * MB - 1]]);
+const noSplit = unresolvedAdmission().copySplitAt;
 
 // A film of one piece, one second of work, an open of 5 s, the piece's bytes at 2 s.
 test("a cold output opens once: input at 2 s, one 5 s opening, 1 s of work end at 8 s, not 11 s", async t => {
@@ -176,9 +183,8 @@ test("a prepared packets input the host states with no end is forecast as the sa
 // viewer is at 1 s and the page holds piece 0, so piece 1 is the first piece to make.
 test("a new run asks for its copy split at its own stretch of the source, and charges the answer", () => {
   const calls = [];
-  const answer = () => ({ headerBytes: 1.5 * MB, deferredBytes: 2 * MB, singleRange: false });
   const forecast = predictPlaybackReadiness(scene({ position: 1, clientRanges: [{ start: 0, end: 1 }], pieces: 2, pieceBytes: 2 * MB,
-    input: copied({ stretchBytes: 2 * MB, copySplitAt: stretch => { calls.push(stretch); return answer(); } }) }));
+    input: copied({ stretchBytes: 2 * MB, copySplitAt: stretch => { calls.push(stretch); return splitPastHeader(stretch); } }) }));
   assert.ok(calls.length > 0, "the run asked");
   for (const stretch of calls) assert.deepEqual(stretch, [{ sourceId: "source", first: 2_000_000, last: 3_999_999 }]);
   const stage = first(forecast);
@@ -189,7 +195,7 @@ test("a new run asks for its copy split at its own stretch of the source, and ch
 
 test("a new run whose copy cannot be split is unavailable, naming the header bytes, the track and the piece", () => {
   const forecast = unknown("copy-service-unavailable", scene({ position: 1, clientRanges: [{ start: 0, end: 1 }], pieces: 2, pieceBytes: 2 * MB,
-    input: copied({ stretchBytes: 2 * MB, copySplitAt: () => null }) }));
+    input: copied({ stretchBytes: 2 * MB, copySplitAt: noSplit }) }));
   assert.deepEqual(forecast.unavailableRun, { trackId: TRACK, segmentIndex: 1, term: "header-bytes" });
 });
 
@@ -213,7 +219,7 @@ function unmappedTailScene({ copySplitAt }) {
 test("an unmapped tail run asks for its split at the range its media times give at the file's density", () => {
   const calls = [];
   const forecast = predictPlaybackReadiness(unmappedTailScene({
-    copySplitAt: stretch => { calls.push(stretch); return { headerBytes: 1.5 * MB, deferredBytes: 4 * MB, singleRange: false }; } }));
+    copySplitAt: stretch => { calls.push(stretch); return splitPastHeader(stretch); } }));
   assert.ok(calls.length > 0, "the run asked");
   // The run's bytes are asked for as a set: a range for each piece, which touch.
   for (const stretch of calls) assert.deepEqual(unionInclusive(stretch.map(({ first, last }) => [first, last])), [[40_000_000, 43_999_999]]);
@@ -223,7 +229,7 @@ test("an unmapped tail run asks for its split at the range its media times give 
 });
 
 test("an unmapped tail run whose copy cannot be split is unavailable, naming the header bytes", () => {
-  const forecast = unknown("copy-service-unavailable", unmappedTailScene({ copySplitAt: () => null }));
+  const forecast = unknown("copy-service-unavailable", unmappedTailScene({ copySplitAt: noSplit }));
   assert.equal(forecast.unavailableRun.trackId, TRACK);
   assert.equal(forecast.unavailableRun.term, "header-bytes");
 });
@@ -317,7 +323,7 @@ test("a copied input with no measured copy rate has an unavailable copy service,
 });
 
 test("a copied input whose container layout is not known has an unavailable copy service, naming the header bytes", () => {
-  const forecast = unknown("copy-service-unavailable", scene({ input: copied({ copySplitAt: () => null }) }));
+  const forecast = unknown("copy-service-unavailable", scene({ input: copied({ copySplitAt: noSplit }) }));
   assert.deepEqual(forecast.unavailableRun, { trackId: TRACK, segmentIndex: 0, term: "header-bytes" });
 });
 
@@ -615,9 +621,18 @@ test("a rate measured in the running set the forecast schedules is used as it wa
   assert.equal(forecast.resourceAllocation.intrinsicIntervals, 0);
 });
 
-test("a rate measured beside another output is not used while that output does not run: the cost decides, 2x", async t => {
+test("a rate measured beside another output is used while that output does not run: 1x", async t => {
   const forecast = await pollForecast(t, { open: 0, projected: 2, scope: ["other", OUTPUT_KEY] });
-  near(forecast.delaySeconds, 0.5, "1 s of work at 1 / 0.5");
+  near(forecast.delaySeconds, 1, "1 s of work at the measured 1x");
+  assert.equal(forecast.resourceAllocation.effectiveIntervals, 1);
+  assert.equal(forecast.resourceAllocation.intrinsicIntervals, 0);
+});
+
+test("a rate measured beside another output is not used while a different one runs in its place: the cost decides", async t => {
+  const forecast = await pollForecast(t, { open: 0, projected: 2, scope: ["other", OUTPUT_KEY], running: [OUTPUT_KEY, "third"],
+    prices: { third: 0.5 },
+    beforePolls: ({ manager }) => { outputOn(manager, { id: "eeeeeeeeffffffff", key: "third", spec: outputSpec({ cutGrid: "keyframe" }) }); } });
+  near(forecast.delaySeconds, 1, "1 s of work at 1 / (0.5 + 0.5), penalty 1");
   assert.equal(forecast.resourceAllocation.effectiveIntervals, 0);
   assert.equal(forecast.resourceAllocation.intrinsicIntervals, 1);
 });
@@ -810,29 +825,44 @@ test("readings of no scope keep the run's measured progress: 10 s already made a
 const FIELD_PACKET_RUN_BYTES = 2_623_878;
 const GRANTABLE_BYTES = 1024 * MB - 3 * MB;
 
-/** The memory of encoder inputs last allowed 0 bytes and holding none, whose budget would grant `grantable`. */
-const memoryBetweenInputs = grantable => new EncodeInputs({ resolve: async () => ({ kind: "terminal" }), readRanges: async () => [],
-  reviseBudget: async () => {}, changed: () => {}, failed: () => {}, ...(grantable === undefined ? {} : { grantable }) }).memoryOf();
+/**
+ * The memory of encoder inputs last allowed 0 bytes and holding none. Its room is the real budget's answer for it as the
+ * one claimant: before a division (`divided` false) the budget names none, after it all of its `GRANTABLE_BYTES`. With no
+ * budget at all nothing names it either.
+ */
+async function memoryBetweenInputs({ budget = true, divided = true } = {}) {
+  const machine = budget ? new MachineBudget({ policy: { kind: "fixed", bytes: GRANTABLE_BYTES } }) : null;
+  const inputs = new EncodeInputs({ resolve: async () => ({ kind: "terminal" }), readRanges: async () => [],
+    reviseBudget: async () => {}, changed: () => {}, failed: () => {},
+    ...(machine ? { grantable: () => machine.grantableFor("encoder-input") } : {}) });
+  if (machine) {
+    machine.defineResource({ name: "memory", readFree: freemem });
+    machine.register({ name: "encoder-input", resource: "memory", held: () => inputs.held(), wanted: () => inputs.wanted(),
+      required: () => inputs.required(), allow: bytes => inputs.allow(bytes) });
+    if (divided) await machine.revise("memory");
+  }
+  return inputs.memoryOf();
+}
 
 test("a packet run's claim is admitted over the room the budget would grant, though the last division gave 0", async t => {
-  const forecast = await pollForecast(t, { segmentBytes: FIELD_PACKET_RUN_BYTES, memory: memoryBetweenInputs(() => GRANTABLE_BYTES) });
+  const forecast = await pollForecast(t, { segmentBytes: FIELD_PACKET_RUN_BYTES, memory: await memoryBetweenInputs() });
   assert.notEqual(forecast.reason, "encoder-memory-release-unknown");
   assert.ok(Number.isFinite(forecast.delaySeconds), `${forecast.reason}`);
 });
 
 test("a packet run's claim waits on a release nobody states when the budget names no grantable room", async t => {
-  for (const grantable of [undefined, () => null]) {
-    const forecast = await pollForecast(t, { segmentBytes: FIELD_PACKET_RUN_BYTES, memory: memoryBetweenInputs(grantable) });
+  for (const facts of [{ budget: false }, { divided: false }]) {
+    const forecast = await pollForecast(t, { segmentBytes: FIELD_PACKET_RUN_BYTES, memory: await memoryBetweenInputs(facts) });
     assert.equal(forecast.reason, "encoder-memory-release-unknown");
   }
 });
 
 test("a claim larger than the grantable room, with nothing held that a release could free, is still named", async t => {
-  const forecast = await pollForecast(t, { segmentBytes: GRANTABLE_BYTES + 1, memory: memoryBetweenInputs(() => GRANTABLE_BYTES) });
+  const forecast = await pollForecast(t, { segmentBytes: GRANTABLE_BYTES + 1, memory: await memoryBetweenInputs() });
   assert.equal(forecast.reason, "encoder-memory-release-unknown");
 });
 
 test("a claim of exactly the grantable room is admitted", async t => {
-  const forecast = await pollForecast(t, { segmentBytes: GRANTABLE_BYTES, memory: memoryBetweenInputs(() => GRANTABLE_BYTES) });
+  const forecast = await pollForecast(t, { segmentBytes: GRANTABLE_BYTES, memory: await memoryBetweenInputs() });
   assert.ok(Number.isFinite(forecast.delaySeconds), `${forecast.reason}`);
 });

@@ -2733,39 +2733,58 @@ test("a completion that never comes names the processing of a fragment the page 
   assert.deepEqual(soundProcessingOf(forecast), [SOUND_PROCESSING]);
 });
 
-/**
- * The soundtrack in two pieces, the page holding the first. The second is made at 4 s over `audioSpeed`, and from then
- * the picture's encoder runs alone and is served by its price. The picture's first piece is in the page at 4 s.
- */
+/** The soundtrack in two pieces, the page holding the first. The second is made at 4 s over `audioSpeed`. */
 const soundtrackEnds = audioSpeed => alike({ ...SLOW_PAGE, audioSpeed }, { audioPieces: 2, soundtrackHeld: HELD_SOUND });
+
+/**
+ * The same with the second piece's 1 MB from a source of its own, downloaded at the rate that brings it at `seconds`, and
+ * a reading of the picture taken with it alone: from `seconds` on the picture is served by its price. The picture's first
+ * piece is made at 2 s and is in the page at 4 s.
+ */
+function soundtrackStarts(seconds) {
+  const input = soundtrackEnds(SLOW_PAGE.audioSpeed);
+  lateSource(input, { megabytes: 1, planned: [], readings: [{ at: input.now, value: MB / seconds }] });
+  readsLate(input.tracks[1], 1, [0, 1]);
+  input.tracks[0].readingScope = { outputs: ["video"] };
+  return input;
+}
 const INTRINSIC = { ...ENCODING, term: "intrinsic-cost" };
 const BOTH_ENCODED = [DELIVERY, PROCESSING, ENCODING, SOUND_ENCODING];
+// The page holds the soundtrack's first piece, so no encoder of it is waited for; its second is downloaded first.
+const WITH_LATE_SOUND = [DELIVERY, PROCESSING, ENCODING, { service: "download", resource: "torrent", source: "late" }];
 
 test("a price that begins while the page processes the last required fragment is not named", () => {
-  assertCompletion(soundtrackEnds(0.9), 4 + 1.01 / 1.1, BOTH_ENCODED);
+  assertCompletion(soundtrackStarts(4 / 0.9), 4 + 1.01 / 1.1, WITH_LATE_SOUND);
 });
 
 test("a price that begins at the moment the last required fragment enters the page is not named",
   () => {
-    assertCompletion(soundtrackEnds(1), 4 + 1.01 / 1.1, BOTH_ENCODED);
+    assertCompletion(soundtrackStarts(4), 4 + 1.01 / 1.1, WITH_LATE_SOUND);
   });
 
 test("a price that begins while the last required fragment is on the link is not named", () => {
-  // The soundtrack ends at 3.2 s; the link chose the picture's fragment at 2 s.
-  assertCompletion(soundtrackEnds(1.25), 4 + 1.01 / 1.1, BOTH_ENCODED);
+  // The link chose the picture's fragment at 2 s.
+  assertCompletion(soundtrackStarts(3.2), 4 + 1.01 / 1.1, WITH_LATE_SOUND);
 });
 
 test("a price that begins at the moment the link chooses the last required fragment is not named",
   () => {
-    assertCompletion(soundtrackEnds(2), 4 + 1.01 / 1.1, BOTH_ENCODED);
+    assertCompletion(soundtrackStarts(2), 4 + 1.01 / 1.1, WITH_LATE_SOUND);
   });
 
 test("a price that begins before the link chooses the last required fragment is named", () => {
-  // The soundtrack ends at 1.905 s.
-  const named = predictPlaybackReadiness(soundtrackEnds(2.1)).firstRequiredServices;
+  const named = predictPlaybackReadiness(soundtrackStarts(1.9)).firstRequiredServices;
 
-  assert.deepEqual(named.filter(entry => entry.term !== undefined), [INTRINSIC]);
+  // The price counts both costs, so it is named for both tracks.
+  assert.deepEqual(named.filter(entry => entry.term !== undefined), [INTRINSIC, { ...INTRINSIC, track: "audio" }]);
 });
+
+test("a soundtrack piece that takes the link before the picture's fragment delays it, and the picture's reading covers it alone",
+  () => {
+    // Made at 4 / 2.1 s and 0.2 s on the link; then the picture's 2 s on the link, and its processing.
+    assertCompletion(soundtrackEnds(2.1), 4 / 2.1 + 0.2 + 2 + 1.01 / 1.1,
+      [...BOTH_ENCODED, { ...PROCESSING, track: "audio" }]);
+  });
 
 /** Readings of another running set, so each track is served by its price: two together at 1x, one alone at 2x. */
 const PRICED = Object.freeze({ scope: ["other"] });
@@ -2962,9 +2981,9 @@ test("the copy and the opening of a run that begins when the link chooses the la
 
 test("a plan is named from the moment a run comes to its piece, whether or not the bytes are here by then",
   () => {
-    // The soundtrack's second piece is made at 1.6 s and its run comes to the third. While that one is made too the
-    // picture's first is made at 4 s; without it the picture's run is alone from 1.6 s, at its price, and makes it at 2.8 s.
-    for (const [at, seconds] of [[0.5, 5.2], [10, 4]]) {
+    // The soundtrack's second piece is made at 1.6 s and its run comes to the third. The picture's first is made at 4 s
+    // whether that one is made too or waits: its reading, taken beside the soundtrack, covers the picture alone.
+    for (const [at, seconds] of [[0.5, 5.2], [10, 5.2]]) {
       const input = alike(NEWER, { soundtrackHeld: HELD_SOUND });
       lateSource(input, { megabytes: 1, planned: [[0, 1, at]] });
       readsLate(input.tracks[1], 2, [0, 1]);

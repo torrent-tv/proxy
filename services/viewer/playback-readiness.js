@@ -2920,16 +2920,12 @@ function tailRunsOf({ state, facts, sourceState, duration, tailStart }) {
   const copied = input.path === "original-copy";
   if (copied && input.copyBytesPerSecond === null) return { reason: "copy-service-unavailable", segmentIndex };
   if (copied && input.copySplitAt === null) return { ...NO_COPY_SPLIT, segmentIndex };
-  // Bytes each piece copies: those its source inputs name; where none are
-  // mapped, the file's density over the piece, shared by the pieces.
-  const mapped = outside.map(piece => sourceBytesOf(piece, NO_SOURCE_BYTES));
-  let bytes = mapped;
-  if (input.path !== "packets" && mapped.every(value => value === 0)) {
-    const seconds = Math.max(0, state.tailEndSeconds - tailStart) * state.tailWorkFraction;
-    const estimated = (state.track.sourceIds ?? []).reduce((sum, sourceId) => sum +
-      (sourceState.has(sourceId) ? estimateUnmappedSourceBytes(sourceState.get(sourceId).source, seconds, duration, []) ?? 0 : 0), 0);
-    bytes = outside.map(() => estimated / outside.length);
-  }
+  // Bytes each piece copies, as its run is charged for them below: those its
+  // source inputs name, or, for a piece with no source map, the file's density
+  // over it, whether other pieces are mapped or not.
+  const rangesOf = piece => pieceSourceRanges(piece, state.track.sourceIds, sourceState, duration);
+  const bytes = outside.map(piece => stretchOfRun([piece], rangesOf)
+    .reduce((sum, { first: from, last }) => sum + last - from + 1, 0));
   const limit = input.path === "packets" ? Number.POSITIVE_INFINITY : input.stretchBytes;
   const stretches = [];
   outside.forEach((piece, place) => {
@@ -2939,7 +2935,6 @@ function tailRunsOf({ state, facts, sourceState, duration, tailStart }) {
       current.pieces.push(piece);
     } else stretches.push({ bytes: bytes[place], pieces: [piece] });
   });
-  const rangesOf = piece => pieceSourceRanges(piece, state.track.sourceIds, sourceState, duration);
   const runs = [];
   for (const stretch of stretches) {
     const { startSeconds } = stretch.pieces[0];

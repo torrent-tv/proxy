@@ -43,6 +43,15 @@ constructor ports, which lets `test/no-torrent/encode-input-resolution.test.js`
 exercise it with fakes. It decides what an encoder reads, never whether one is
 placed: that stays with `EncodePlan`.
 
+**A run of copied sound starts at the packet that plays at its cut**
+(torrent-tv/meta#634). `PacketIndex` gives it the packets that start inside the
+interval, and one that starts earlier only when it ends past the interval's start
+and the next packet of the track has not started by then. The next start is read
+because a container that rounds starts (Matroska, to milliseconds) states a
+duration longer than the distance between them; a packet that had already ended
+would repeat sound of the piece before, which `judgeNeighbors` refuses from two
+frames on (`neighbor-discontinuity-soun`).
+
 **The rest of `services/encode/` names people, and holds none.** A step and a
 soundtrack are chosen, warmed and left per person, so `Renditions`,
 `QualityController` and `CushionReport` say WHOSE — by consumer id, which is a

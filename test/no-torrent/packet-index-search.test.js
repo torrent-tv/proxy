@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { blockSeconds } from "../../services/media/container/matroska-clusters.js";
 import { PacketIndex } from "../../services/media/container/PacketIndex.js";
 import { PacketRecords } from "../../services/media/container/PacketRecords.js";
 import { PacketRecordsChain } from "../../services/media/container/PacketRecordsChain.js";
@@ -23,10 +24,15 @@ function numbers(seed) {
   };
 }
 
-/** The packets the rule selects, read from every record: those that start before `to` and start at `from` or reach past it. */
+/**
+ * The packets the rule selects for a copy of sound, read from every record: those that start before `to` and either start
+ * at `from` or later, or reach past it while the packet after them has not started by `from`.
+ */
 function selectedByRule(packets, from, to) {
+  const nextHasStarted = (packet, next) => next !== undefined && next.pts >= packet.pts && next.pts <= from;
   return packets.map((packet, index) => ({ packet, index }))
-    .filter(({ packet }) => packet.pts < to && (packet.pts >= from || packet.pts + packet.duration > from))
+    .filter(({ packet, index }) => packet.pts < to &&
+      (packet.pts >= from || (packet.pts + packet.duration > from && !nextHasStarted(packet, packets[index + 1]))))
     .map(({ index }) => index);
 }
 
@@ -285,3 +291,132 @@ test("packets that lie in turn in two parts of a file are planned as two ranges,
     assert.equal(run.status, 0, run.stderr.split("\n").find(line => line.includes("heap")) ?? run.stderr);
     assert.deepEqual(JSON.parse(run.stdout), [[0, 191_998], [1_000_000_000, 1_000_191_998]]);
   });
+
+// torrent-tv/meta#634, OpenSpec change `copied-sound-run-start`: a packet of copied sound ends where the next one starts.
+
+/**
+ * Where AAC packet `number` is stated to start. Matroska states a block's time in whole milliseconds, and the track's
+ * `CodecDelay`, 1024 samples cut to whole nanoseconds, is taken off it (`blockSeconds`).
+ */
+function aacStart(number, sampleRate, { delayed = true, rounded = true } = {}) {
+  const milliseconds = number * 1024 / sampleRate * 1000;
+  return blockSeconds(0, rounded ? Math.round(milliseconds) : milliseconds,
+    { codecDelaySeconds: delayed ? Math.floor(1024e9 / sampleRate) / 1e9 : 0 }, 0.001);
+}
+
+/** A track of `count` such packets, packet `n` in the bytes `10n` to `10n + 9`. */
+function aacTrack(count, sampleRate, options) {
+  const index = new PacketIndex();
+  index.declareTrack(1, { type: "audio", codecId: "A_AAC" });
+  for (let number = 0; number < count; number++) {
+    index.append(1, { pts: aacStart(number, sampleRate, options), duration: 1024 / sampleRate, keyframe: true,
+      ranges: [[number * 10, number * 10 + 9]] });
+  }
+  index.complete(1);
+  return index;
+}
+
+/** The numbers of the first and the last packet of an answer over such a track. */
+const firstAndLast = ({ ranges }) => [ranges[0][0] / 10, (ranges.at(-1)[1] + 1) / 10 - 1];
+
+test("copied sound asked for from 8 s begins with the packet stated at 7.999667 s (AC-F1.1)", () => {
+  const index = aacTrack(600, 48_000);
+  assert.deepEqual([375, 376].map(number => aacStart(number, 48_000).toFixed(6)), ["7.978667", "7.999667"]);
+  const request = { trackId: 1, from: 8, to: 12, mode: "copy" };
+  const answer = index.inputFor(request);
+  assert.equal(answer.kind, "result");
+  assert.equal(index.kindFor(request), "result");
+  assert.equal(firstAndLast(answer)[0], 376);
+  assert.equal(answer.decodeFrom, aacStart(376, 48_000));
+  assert.equal(answer.packets.at(0).pts, aacStart(376, 48_000));
+});
+
+test("a packet is not taken when the next one starts exactly at the interval's start (AC-F1.1)", () => {
+  const index = new PacketIndex();
+  index.declareTrack(1, { type: "audio" });
+  for (const [position, pts] of [0.75, 1, 2].entries()) {
+    index.append(1, { pts, duration: 0.5, keyframe: true, ranges: [[position * 10, position * 10 + 9]] });
+  }
+  index.complete(1);
+  const answer = index.inputFor({ trackId: 1, from: 1, to: 2, mode: "copy" });
+  assert.deepEqual([...answer.packets].map(packet => packet.pts), [1]);
+});
+
+test("re-encoded sound asked for from 8 s is selected as before, with its decoder's packet in front (AC-F1.1)", () => {
+  const answer = aacTrack(600, 48_000).inputFor({ trackId: 1, from: 8, to: 12, mode: "transcode" });
+  assert.equal(firstAndLast(answer)[0], 374);
+});
+
+test("copied sound asked for from inside a packet keeps that packet (AC-F1.2)", () => {
+  const answer = aacTrack(600, 48_000).inputFor({ trackId: 1, from: 7.99, to: 12, mode: "copy" });
+  assert.equal(firstAndLast(answer)[0], 375);
+});
+
+test("the last packet of a track is kept when the cut divides it (AC-F1.2)", () => {
+  const index = aacTrack(376, 48_000);
+  const answer = index.inputFor({ trackId: 1, from: 7.99, to: 12, mode: "copy" });
+  assert.deepEqual(firstAndLast(answer), [375, 375]);
+});
+
+test("the only packet of a track is kept when the cut divides it (AC-F1.2)", () => {
+  const index = aacTrack(1, 48_000, { delayed: false });
+  const answer = index.inputFor({ trackId: 1, from: 0.01, to: 1, mode: "copy" });
+  assert.equal(answer.kind, "result");
+  assert.deepEqual(firstAndLast(answer), [0, 0]);
+});
+
+test("a record that goes back in time does not end the packet before it (AC-F1.2)", () => {
+  const index = new PacketIndex();
+  index.declareTrack(1, { type: "audio", codecId: "ac3" });
+  index.append(1, { pts: 0.9, duration: 0.5, keyframe: true, ranges: [[0, 9]] });
+  index.append(1, { pts: 0.5, duration: 0.1, keyframe: true, ranges: [[10, 19]] });
+  index.complete(1);
+  const answer = index.inputFor({ trackId: 1, from: 1, to: 2, mode: "copy" });
+  assert.deepEqual([...answer.packets].map(packet => packet.pts), [0.9]);
+});
+
+/** The grids of the change's table of films, by the length of a piece in seconds. */
+const CUT_GRIDS = [["every 4 s", 4], ["every 4.004 s", 4.004], ["101 frames at 24000/1001", 101 * 1001 / 24000],
+  ["103 frames at 25 fps", 103 / 25]];
+
+/**
+ * Over ten minutes of such sound, cut in whole milliseconds as a keyframe's time is stated, how many cuts of each grid leave two packets in both neighbouring intervals, and how many
+ * leave a packet in neither. The film's two ends count as cuts of the second kind: nothing that plays after 0 may lie
+ * before the first interval's first packet.
+ */
+function faultyCuts(sampleRate, options) {
+  const count = Math.ceil(600 * sampleRate / 1024);
+  const index = aacTrack(count, sampleRate, options);
+  return CUT_GRIDS.map(([grid, step]) => {
+    const cut = number => blockSeconds(0, Math.round(number * step * 1000), undefined, 0.001);
+    let previous = null, repeated = 0, lost = 0;
+    for (let piece = 0; piece * step < 600; piece++) {
+      const [first, last] = firstAndLast(index.inputFor({ trackId: 1, from: cut(piece), to: cut(piece + 1), mode: "copy" }));
+      if (previous === null) lost += aacStart(first, sampleRate, options) > 0 ? 1 : 0;
+      else if (first < previous) repeated++;
+      else if (first > previous + 1) lost++;
+      previous = last;
+    }
+    if (previous !== count - 1) lost++;
+    return { grid, repeated, lost };
+  });
+}
+
+const NO_FAULTY_CUT = CUT_GRIDS.map(([grid]) => ({ grid, repeated: 0, lost: 0 }));
+
+for (const sampleRate of [48_000, 44_100]) {
+  test(`no cut repeats two packets or loses one: AAC ${sampleRate} Hz with CodecDelay, starts in whole milliseconds (AC-F1.3)`,
+    () => {
+      assert.deepEqual(faultyCuts(sampleRate), NO_FAULTY_CUT);
+    });
+}
+
+for (const [sampleRate, what, options] of [48_000, 44_100].flatMap(sampleRate => [
+  [sampleRate, "without CodecDelay, starts in whole milliseconds", { delayed: false }],
+  [sampleRate, "with CodecDelay, exact starts", { rounded: false }],
+  [sampleRate, "without CodecDelay, exact starts", { delayed: false, rounded: false }]
+])) {
+  test(`no cut repeats two packets or loses one: AAC ${sampleRate} Hz ${what} (AC-F1.3)`, () => {
+    assert.deepEqual(faultyCuts(sampleRate, options), NO_FAULTY_CUT);
+  });
+}

@@ -314,7 +314,7 @@ orchestration. The torrent runs in one worker thread
 | R5.n | The network path between viewer and proxy | R5.m and R5.c | — | its capacity; the link probe measures only R5.m |
 | R6 | Browser main thread | hls.js remux and append, page code, frame callbacks | browser `PerformanceObserver` long-task entry | point event with task start and duration; shorter work is not measured |
 | R7 | Proxy disk | piece spill, segment files, original-input copies | — | not measured as a service |
-| R8 | Read queue of one file (`ContainerOrchestrator.inspect`, `#reads`) | P2, P4 (fallback reads), P5, P8 resolution | Reads of one file run one after another; a statement answerable from what was already read is answered beside the queue | P2/P5/X1 source events and P8 input records carry queue and read durations |
+| R8 | Read queue of one file (`ContainerOrchestrator.inspect`, `#reads`) | P2, P4 (fallback reads), P5, P8 resolution | Reads of one file run one after another; a statement answerable from what was already read is answered beside the queue. Reads that give memory back when refused (AVI and MP4, not chapter walks) also run one after another among the files short of metadata memory (`IndexMemory`, `isShort`; `#performInTurn`) | P2/P5/X1 source events and P8 input records carry queue and read durations |
 
 ## 5. Branch points
 

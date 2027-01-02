@@ -291,6 +291,8 @@ export class Mp4Container extends Container {
   get formatName() {
     return "mp4";
   }
+  /** The fragments read before the one refused are let go. */
+  get givesBackRefused() { return true; }
 
   packetIndexBytes() { return this.packetIndex?.allocatedBytes() ?? 0; }
 

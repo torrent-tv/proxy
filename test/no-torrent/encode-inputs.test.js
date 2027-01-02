@@ -8,6 +8,9 @@ import { matroskaIdOf } from "./support/codec-lookup.js";
 import { recordingLogger } from "./helpers/logger.js";
 import { countedPackets } from "./helpers/packet-tables.js";
 import { RANGE_COST } from "./helpers/joined-ranges.js";
+import { IndexMemory } from "../../services/storage/IndexMemory.js";
+import { inputsOf, outputOf } from "./helpers/avi-encode-inputs.js";
+import { minuteOfFilm, readerOf } from "./helpers/open-dml-avi.js";
 
 const output = { id: "output" };
 
@@ -613,4 +616,100 @@ test("an input withdrawn when its end is told is not prepared anew", async (t) =
   scene.inputs.probeAnswered("source", 0);
   await scene.ends(UNEXPECTED);
   assert.equal(scene.began.length, 1);
+});
+
+// torrent-tv/meta#503: media metadata larger than the whole budget ends an urgent input, and a refusal's line names its owner.
+
+/** BACKSTOP: only a regression that never answers reaches it. */
+const LIMIT = { timeout: 30_000 };
+
+/**
+ * The input of the first piece of a film, refused by the memory of media metadata: the tracks are admitted and kept, and the
+ * allowance is then what is held and `spare` bytes, so what the file must hold is more than the next reservation alone.
+ */
+async function refusedByMetadata({ capacity = () => null, urgent = () => true, spare = 0, reviseBudget } = {}) {
+  const film = minuteOfFilm();
+  const reader = readerOf(film);
+  const memory = new IndexMemory({ reviseBudget() {}, changed() {} });
+  const announced = [];
+  const one = inputsOf(film, reader, { memory, capacity, urgent, reviseBudget, changed: (_output, result) => announced.push(result) });
+  memory.allow(Number.MAX_SAFE_INTEGER);
+  const tracks = await one.containers.inspect({ sourceKey: "film", fileIndex: 0, fileSize: film.bytes.length, portionBytes: 64 * 1024,
+    readRange: reader.readRange, packetMemory: memory.forFile("film", 0) }, "tracks");
+  assert.equal(tracks.kind, "result");
+  memory.allow(memory.held() + spare);
+  const output = outputOf(60);
+  one.inputs.take(output, 0, 0);
+  await setImmediate();
+  const answer = one.answers.at(-1);
+  assert.equal(answer.kind, "needs-memory");
+  assert.ok(memory.held() > 1, "the file holds metadata already");
+  return { ...one, memory, output, announced, answer, file: memory.held() + answer.bytes };
+}
+
+/** What the file must hold in `refusedByMetadata`, learned from the same generated film. */
+const neededFile = async () => (await refusedByMetadata()).file;
+
+test("an urgent input whose file must hold more media metadata than the whole budget ends with that reason",
+  { ...LIMIT }, async () => {
+    const file = await neededFile();
+    // One byte short of what the file must hold, and far more than the refused reservation alone.
+    const one = await refusedByMetadata({ capacity: () => file - 1 });
+    const expected = { kind: "terminal", reason: "media-metadata-exceeds-memory-capacity", bytes: file, capacity: file - 1 };
+    assert.deepEqual(one.inputs.failureOf(one.output), expected);
+    assert.deepEqual(one.announced, [expected]);
+  });
+
+test("an input that is not urgent waits for such metadata, and ends with that reason when its piece becomes urgent",
+  { ...LIMIT }, async () => {
+    const file = await neededFile();
+    let isUrgent = false;
+    const one = await refusedByMetadata({ capacity: () => file - 1, urgent: () => isUrgent });
+    assert.equal(one.inputs.failureOf(one.output), null);
+    isUrgent = true;
+    one.inputs.retain(one.output, [{ from: 0, to: 0 }]);
+    await setImmediate();
+    assert.equal(one.inputs.failureOf(one.output)?.reason, "media-metadata-exceeds-memory-capacity");
+  });
+
+for (const [what, capacityOf] of [["the budget holds exactly what the file must", file => file], ["the capacity is not known", () => null]]) {
+  test(`an urgent input waits for media metadata when ${what}`, LIMIT, async () => {
+    const file = await neededFile();
+    const one = await refusedByMetadata({ capacity: () => capacityOf(file) });
+    assert.equal(one.inputs.failureOf(one.output), null);
+    assert.deepEqual(one.announced, []);
+    assert.equal(one.inputs.waitOf(one.output, 0)?.kind, "needs-memory");
+    one.inputs.forget(one.output);
+  });
+}
+
+test("the line of an input that waits for media metadata names that owner and its held and allowed bytes",
+  { ...LIMIT }, async () => {
+    const one = await refusedByMetadata({ spare: 1 });
+    const held = one.memory.held();
+    const expected = `needs-memory ${one.answer.bytes} bytes (media metadata held ${held} of ${held + 1} allowed; for #0`;
+    assert.ok(one.lines.some(line => line.includes(expected)), `${expected}\n${one.lines.join("\n")}`);
+  });
+
+test("the line of an input refused its own reservation names the admitted encode inputs", { ...LIMIT }, async () => {
+  const film = minuteOfFilm();
+  const one = inputsOf(film, readerOf(film));
+  one.inputs.allow(5);
+  one.inputs.take(outputOf(60), 0, 0);
+  await setImmediate();
+  const line = one.lines.find(text => text.includes("needs-memory"));
+  assert.ok(line, one.lines.join("\n"));
+  assert.match(line, /needs-memory \d+ bytes \(admitted encode inputs held 0 of 5 allowed; for #0/);
+});
+
+test("an urgent input whose budget has grown since its last division waits for such metadata", { timeout: 30_000 }, async () => {
+  const file = (await refusedByMetadata()).file;
+  // The last division gave one byte less than the file must hold; dividing again gives what it must.
+  let capacity = file - 1;
+  const one = await refusedByMetadata({ capacity: () => capacity, reviseBudget: async () => { await setImmediate(); capacity = file; } });
+  for (let turn = 0; turn < 10; turn++) await setImmediate();
+  assert.equal(one.inputs.failureOf(one.output), null);
+  assert.deepEqual(one.announced, []);
+  assert.equal(one.inputs.waitOf(one.output, 0)?.kind, "needs-memory");
+  one.inputs.forget(one.output);
 });

@@ -10,6 +10,12 @@ import { failureDetail } from "./output/index.js";
 import { escapeLogLine } from "../../utils/log-line.js";
 
 /**
+ * The name the encoder inputs claim memory under, for the log line of their own refusal. The budget registers them by
+ * `ENCODE_INPUTS_CLAIMANT` of `storage/wire.js`, which this layer may not import: the two change together.
+ */
+const CLAIMANT = "admitted encode inputs";
+
+/**
  * How many recent readings a learned figure here is taken from: long enough
  * that one reading does not move the answer, short enough that the answer
  * still follows the host. The same count as `run-costs.js`.
@@ -153,15 +159,17 @@ export class EncodeInputs {
    * output's map: an input read from the keyframe before starts one piece
    * early, and its own first piece would understate how urgently it is wanted
    * (torrent-tv/meta#178).
+   *
+   * `refusal` names who refused memory, with that owner's figures in bytes; without one the figures are this owner's.
    */
-  #note(request, state, detail = "") {
+  #note(request, state, detail = "", refusal = null) {
     if (request.noted === state) return;
     request.noted = state;
     const serves = request.serves ?? request.from;
     const rank = request.readPriority?.serves === serves
       ? request.readPriority : this.#rankAt(request.output, serves);
     this.#logger?.info(`encode input #${request.from}..#${request.to} of ${request.output.outputKey ?? request.output.id}: ${state}` +
-      ` (held ${this.held()} of ${this.#allowed} allowed; for #${serves}` +
+      ` (${refusal ? `${refusal.owner} held ${refusal.held} of ${refusal.allowed}` : `held ${this.held()} of ${this.#allowed}`} allowed; for #${serves}` +
       `${rank ? `, rank ${rank.rank} of ${rank.topRank}` : ""})${detail}`);
   }
 
@@ -730,7 +738,7 @@ export class EncodeInputs {
       if (this.#requests.get(request.key) !== request) return;
       let result;
       if (resolved.kind !== "result") {
-        result = resolved;
+        result = await this.#endedByCapacity(request, resolved) ?? resolved;
       } else if (resolved.sources?.every(source => source.input.original === true)) {
         const sharing = resolved.sources.every(source => Array.isArray(source.input.commonRanges));
         if (sharing) this.#shared.retain(request.output, resolved.sources);
@@ -769,7 +777,8 @@ export class EncodeInputs {
       describeTiming(request.timing, this.#now()) +
         (result.kind === "result" && !resolved.sources.every(source => source.input.original === true)
           ? describePacketInput(request.output, resolved.sources) : "") +
-        (result.kind === "result" ? describeIndexParts(result.original === true ? result.sources : resolved.sources) : ""));
+        (result.kind === "result" ? describeIndexParts(result.original === true ? result.sources : resolved.sources) : ""),
+      result.kind === "needs-memory" ? result.memory ?? { owner: CLAIMANT, held: this.held(), allowed: this.#allowed } : null);
       if (result.kind === "result" || result.kind === "terminal") {
         if (request.work && result.kind === "result") result.inputWork = { job: request.work.request.job };
         request.work?.request.end(result.kind === "result" ? "success" : "failed");
@@ -839,6 +848,18 @@ export class EncodeInputs {
       arrivals.some(arrived => awaitedIn(request.result, arrived))) return true;
     request.revision = this.#revision;
     return false;
+  }
+
+  /**
+   * The end of an urgent input whose file must hold more media metadata than the whole budget, which no wait can give;
+   * null for any other answer. The budget is divided anew first, since its capacity is that of the last division.
+   */
+  async #endedByCapacity(request, { kind, memory }) {
+    if (kind !== "needs-memory" || !memory) return null;
+    await this.#spent(request.timing, "budgetMs", () => this.#revise(), request);
+    const capacity = this.#capacity();
+    return capacity !== null && memory.file > capacity && this.#urgent(request.output, request.from)
+      ? { kind: "terminal", reason: "media-metadata-exceeds-memory-capacity", bytes: memory.file, capacity } : null;
   }
 
   /** The reservation a packet input makes: all of it, or nothing. */

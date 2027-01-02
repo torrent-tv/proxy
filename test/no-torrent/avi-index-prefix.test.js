@@ -1181,6 +1181,7 @@ test("the time in the lines counts from the first ask, and nothing is said after
   const one = opened(film, { label: "clocked.avi" });
   const stated = indexLines(t, "clocked.avi");
   let now = 1000;
+  /* test-double: {"collaborator":"performance.now","reason":"uncontrolled-nondeterminism","evidence":"the line states the milliseconds since the first ask by the process clock, which no real interface sets, and the exact figures 2500 and 8000 are asserted","preserves":"the product's own subtraction of the clock at the first ask from the clock at the line"} */
   t.mock.method(performance, "now", () => now);
   assert.equal((await one.ranges(0, 4)).kind, "needs-ranges");
   one.reader.hold(firstParts(film).map(part => [part.start, part.end]));

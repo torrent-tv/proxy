@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.125.4
+
+### Patch Changes
+
+- A jump to another place in a large AVI film no longer waits forever for its sound.
+
 ## 2.125.3
 
 ### Patch Changes

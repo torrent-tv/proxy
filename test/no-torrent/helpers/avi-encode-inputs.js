@@ -27,12 +27,13 @@ export function outputOf(seconds, { each = 4, key = "film:picture-and-sound", so
 }
 
 /** The product's chain from an output's piece to the bytes its encoder reads. */
-export function inputsOf(film, reader, { openWholeFile = null } = {}) {
+export function inputsOf(film, reader, { openWholeFile = null, memory = null, capacity, urgent, changed = () => {}, reviseBudget = async () => {} } = {}) {
   const containers = new ContainerOrchestrator();
   const lines = [], answers = [];
   const resolution = new EncodeInputResolution({
     paramsFor: async ({ sourceKey, fileIndex, requestId, signal }) => ({ sourceKey, fileIndex, requestId, signal, label: "film.avi",
-      fileSize: film.bytes.length, portionBytes: 64 * 1024, readRange: reader.readRange }),
+      fileSize: film.bytes.length, portionBytes: 64 * 1024, readRange: reader.readRange,
+      ...(memory ? { packetMemory: memory.forFile(sourceKey, fileIndex) } : {}) }),
     sourceRanges: new SegmentSourceRanges({ orchestrator: containers }), selectTracks, readingInterval, trackFor,
     declaredTracks: (sourceKey, fileIndex) => containers.tracks.get(`${sourceKey}:${fileIndex}`),
     known: (sourceKey, fileIndex) => containers.known(sourceKey, fileIndex), outputs: () => [], logger: recordingLogger()
@@ -46,7 +47,8 @@ export function inputsOf(film, reader, { openWholeFile = null } = {}) {
     /* test-double: {"collaborator":"the torrent store's readRanges port","reason":"unsafe-external","evidence":"the real store joins a swarm, which never runs on this machine (AGENTS.md, critical safety requirement)","preserves":"held ranges are answered with the file's bytes, and null is answered when one is not held"} */
     readRanges: async (_source, ranges) => ranges.every(([start, end]) => reader.isHeld(start, end))
       ? ranges.map(([start, end]) => film.bytes.subarray(start, end + 1)) : null,
-    openWholeFile, reviseBudget: async () => {}, changed: () => {}, failed: (_output, error) => { throw error; }, matroskaIdOf,
+    openWholeFile, reviseBudget, changed, failed: (_output, error) => { throw error; }, matroskaIdOf,
+    ...(capacity ? { capacity } : {}), ...(urgent ? { urgent } : {}),
     logger: recordingLogger(line => lines.push(String(line)))
   });
   inputs.allow(Number.MAX_SAFE_INTEGER);

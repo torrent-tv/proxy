@@ -502,6 +502,11 @@ Written by the proxy while a viewer's session opens and its files are served
   transition after the ranges are admitted, without another read of the source (torrent-tv/meta#604).
   The line of an input from an AVI with an OpenDML index, a packet input or an original one, ends with
   `, index parts <n> of <m>`: the input states `n` of the `m` parts of the picture and sound indexes (torrent-tv/meta#503).
+- `encode input #<a>..#<b> of <key>: needs-memory <n> bytes (<owner> held <h> of <a> allowed; for #<piece>, ...)`: the input waits for
+  memory, all figures in bytes. `<owner>` is who refused, by its name in the budget's own line: `media metadata` (the indexes and
+  packet tables of the files) or `admitted encode inputs` (the inputs themselves). It is tried again when that memory changes.
+  `terminal media-metadata-exceeds-memory-capacity <n> bytes` ends an urgent input whose file must hold `n` bytes of media
+  metadata, more than the whole memory budget (torrent-tv/meta#503).
 - `transcode <session> holding <file>: <reason> (runs from #<n>, ..., produced <p> at <speed> — <why>)`: a request for a
   segment is held. `<why>` is `the encoder has not moved, so it is waiting on its input` where an encoder runs and its
   position is 0. Where none runs it is `no encoder runs: ` and what the input of that segment waits for

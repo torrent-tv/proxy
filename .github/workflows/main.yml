@@ -394,6 +394,12 @@ jobs:
       # No check may start a real torrent; this is the static half of that rule.
       - name: Tests start no real torrent
         run: bash scripts/check.sh guard
+      - name: Test doubles have reviewed disposition
+        if: github.event_name == 'pull_request' && matrix.head
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/check-test-doubles.mjs "$PR_BASE_SHA" "$PR_HEAD_SHA"
       - name: Lint and tests
         env:
           FFPROBE_BIN: /usr/bin/ffprobe

@@ -36,7 +36,7 @@ const textTrack = (size, starts, extra = {}) => ({ ...TEXT, times: [[starts.leng
 /** A film of `PICTURE` and the text tracks, its media those given. */
 function filmOf(tracks, media, fileSize = MEDIA + media.length) {
   const file = sparseFile([[0, movieHead([PICTURE, ...tracks])], [MEDIA, media]], fileSize);
-  return { file, container: new Mp4Container({ ...file, packetMemory: countedMemory(16 * MEDIA) }) };
+  return { file, container: new Mp4Container({ ...file, packetMemory: countedMemory(16 * MEDIA).port }) };
 }
 
 /** What one walk with `ranges` held gives for a track, and the ranges it read. */
@@ -132,7 +132,7 @@ test("a fragmented text track beyond twice the bytes covered is refused by itsel
   const { pieces, fileSize } = fragmentedFile(movieHead([picture, text], [{ id: 1, duration: 1000, size: 100 }, { id: 3, duration: 1000, size: 31_356 }]),
     [{ bytes: 400 + 33_355, tracks: first => [{ id: 1, runs: [{ address: first, count: 4 }] },
       { id: 3, runs: upTo(2000).map(sample => ({ address: first + 400 + sample, count: 1 })) }] }]);
-  const memory = countedMemory(), container = new Mp4Container({ ...sparseFile(pieces, fileSize), packetMemory: memory });
+  const memory = countedMemory(), container = new Mp4Container({ ...sparseFile(pieces, fileSize), packetMemory: memory.port });
   await container.readTracks();
   const before = memory.held, index = await container.readPacketIndex();
   // One run of the picture is one block of 4 KiB; the refused track holds none.

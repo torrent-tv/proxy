@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.125.7
+
+### Patch Changes
+
+- Check that packet and media indexes use and return their memory correctly, including when a read pauses or retries.
+
 ## 2.125.6
 
 ### Patch Changes

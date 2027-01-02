@@ -7,6 +7,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { RetainedBytes } from "../../services/media/container/RetainedBytes.js";
 import { SampleRuns } from "../../services/media/container/SampleRuns.js";
 import { IndexMemoryUnavailable } from "../../services/media/container/memory-unavailable.js";
 import { countedMemory, numbersFrom, upTo } from "./helpers/mp4-samples.js";
@@ -87,7 +88,7 @@ for (const ordered of [true, false]) {
     for (let seed = 1; seed <= 60; seed++) {
       const within = numbersFrom(seed), memory = countedMemory();
       const runs = generated(within, within(1, THREE_BLOCKS), { ordered });
-      const table = tableOf(runs, memory);
+      const table = tableOf(runs, memory.port);
       assertAnswers(table, runs, within);
       const kept = runs.slice(0, within(1, runs.length));
       table.length = samplesOf(kept).length;
@@ -145,14 +146,14 @@ test("a table emptied and filled again answers of its new runs only", () => {
 
 test("a table takes a block of 4 KiB for its first runs and each next twice the last, to 64 KiB", () => {
   const memory = countedMemory();
-  tableOf(generated(numbersFrom(1), 5000), memory);
+  tableOf(generated(numbersFrom(1), 5000), memory.port);
   // 85, 170, 341, 682 and 1365 runs of 48 bytes, then 1365 a block.
   assert.deepEqual(memory.asked, [4096, 8192, 16384, 32768, 65536, 65536, 65536]);
 });
 
 test("the memory of a whole table is asked for at once and what is not used is given back", () => {
   for (const [runs, bytes] of [[1, 4096], [85, 4096], [86, 12_288], [255, 12_288], [256, 28_672], [2643, 126_976], [2644, 192_512]]) {
-    const memory = countedMemory(), table = new SampleRuns(memory, CLOCK);
+    const memory = countedMemory(), table = new SampleRuns(memory.port, CLOCK);
     table.reserveCapacity(runs);
     assert.deepEqual(memory.asked, [bytes], `${runs} runs`);
     for (const run of generated(numbersFrom(1), runs)) table.pushRun(run);
@@ -160,7 +161,7 @@ test("the memory of a whole table is asked for at once and what is not used is g
     table.releaseUnusedCapacity();
     assert.equal(memory.held, bytes);
   }
-  const memory = countedMemory(), table = new SampleRuns(memory, CLOCK);
+  const memory = countedMemory(), table = new SampleRuns(memory.port, CLOCK);
   table.reserveCapacity(5000);
   table.pushRun(generated(numbersFrom(1), 1)[0]);
   table.releaseUnusedCapacity();
@@ -169,13 +170,44 @@ test("the memory of a whole table is asked for at once and what is not used is g
   assert.equal(memory.held, 4096);
 });
 
-test("a run that no memory is left for is refused and leaves the table as it was", () => {
+test("a run that no memory is left for is refused and leaves the table as it was", async () => {
   const memory = countedMemory(4096), runs = generated(numbersFrom(1), 86);
-  const table = tableOf(runs.slice(0, 85), memory);
+  const { owner } = memory;
+  const table = tableOf(runs.slice(0, 85), memory.port);
   assert.throws(() => table.pushRun(runs[85]), error => error instanceof IndexMemoryUnavailable && error.bytes === 8192);
-  assert.throws(() => new SampleRuns(memory, CLOCK).reserveCapacity(86), error => error instanceof IndexMemoryUnavailable && error.bytes === 12_288);
+  assert.throws(() => new SampleRuns(memory.port, CLOCK).reserveCapacity(86), error => error instanceof IndexMemoryUnavailable && error.bytes === 12_288);
   assert.deepEqual([memory.held, table.allocatedBytes], [4096, 4096]);
   assertAnswers(table, runs.slice(0, 85), numbersFrom(2));
+  assert.deepEqual(memory.asked, [4096, 8192, 12288], "both denied reservations remain in the attempt trace");
+  assert.deepEqual([owner.held(), owner.packetBytes(), owner.required()], [4096, 4096, 16384],
+    "denied growth raises required bytes without being held");
+  owner.allow(12288);
+  table.pushRun(runs[85]);
+  assertAnswers(table, runs, numbersFrom(2));
+  assert.deepEqual([owner.held(), owner.packetBytes()], [12288, 12288]);
+  table.dispose();
+  assert.deepEqual([owner.held(), owner.packetBytes()], [0, 0]);
+
+  const competingMemory = countedMemory(4096);
+  const { owner: competingOwner, port } = competingMemory;
+  const packets = tableOf(runs.slice(0, 1), port), declaration = new RetainedBytes(port);
+  const payload = Buffer.alloc(4096);
+  let reads = 0;
+  const read = async () => { reads++; return payload; };
+  await assert.rejects(declaration.read(4096, read), error => error instanceof IndexMemoryUnavailable && error.bytes === 4096);
+  assert.equal(reads, 0, "the refused declaration never starts reading");
+  assert.deepEqual(competingMemory.asked, [4096, 4096]);
+  assert.equal(competingMemory.peak, 4096);
+  assert.deepEqual([competingOwner.held(), competingOwner.packetBytes()], [4096, 4096]);
+  packets.dispose();
+  assert.equal(await declaration.read(4096, read), payload);
+  assert.equal(reads, 1);
+  assert.deepEqual(competingMemory.asked, [4096, 4096, 4096]);
+  assert.deepEqual([competingOwner.held(), competingOwner.packetBytes()], [4096, 0], "the declaration uses the released space");
+  competingOwner.forget("source");
+  assert.deepEqual([competingOwner.held(), competingOwner.packetBytes(), competingOwner.required()], [0, 0, 0]);
+  await assert.rejects(declaration.read(4096, read), /Metadata allocation is no longer available/);
+  assert.equal(reads, 1);
 });
 
 test("a table let go of takes no run", () => {
@@ -193,7 +225,7 @@ const steady = count => [{ count, ticks: 0, duration: 26, composition: 0, addres
 const dependencyOf = ({ decodeFromIndex, decodeDependencyUnknown }) => [decodeFromIndex, decodeDependencyUnknown];
 
 test("the dependencies of samples are held by pages of 1024, and an excerpt reads them under the numbers of the whole table", () => {
-  const memory = countedMemory(), table = tableOf(steady(5000), memory, MP3);
+  const memory = countedMemory(), table = tableOf(steady(5000), memory.port, MP3);
   for (const at of [0, 1023, 1024, 3000]) table.setDecodeFromIndex(at, Math.max(0, at - 2));
   // One page for the first 1024 samples, one for the next, one for that of sample 3000; four bytes a sample.
   assert.deepEqual(memory.asked, [4096, 4096, 4096, 4096]);
@@ -219,7 +251,7 @@ test("decoding begins at the earliest sample that one of those asked for depends
 });
 
 test("a table cut back forgets the dependencies of the samples it lost", () => {
-  const memory = countedMemory(), table = tableOf([...steady(1500), ...steady(3500)], memory, MP3);
+  const memory = countedMemory(), table = tableOf([...steady(1500), ...steady(3500)], memory.port, MP3);
   for (const at of [1499, 1500, 3000]) table.setDecodeFromIndex(at, at - 1);
   table.length = 1500;
   assert.equal(memory.held, 2 * 4096);

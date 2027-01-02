@@ -32,7 +32,11 @@ const withoutDecodeTime = ({ dts: _dts, ...packet }) => packet;
 
 for (const [kind, tableOf] of Object.entries(SOUND_TABLES)) {
   test(`an interval of 192 000 packets is planned without making one: ${kind}`, t => {
-    const memory = countedMemory(), index = indexOf(tableOf(LAST + 1000, memory).table);
+    const memory = countedMemory(), { owner } = memory;
+    const { table, parts } = tableOf(LAST + 1000, memory.port);
+    const index = indexOf(table);
+    const allocated = parts.reduce((bytes, part) => bytes + part.allocatedBytes, 0);
+    const before = [owner.held(), owner.packetBytes()];
     const asked = memory.asked.length, counted = countMade(t);
     for (const [mode, last] of [["copy", LAST], ["transcode", LAST + 1]]) {
       const input = index.inputFor({ ...FOUR_SECONDS, mode });
@@ -41,6 +45,9 @@ for (const [kind, tableOf] of Object.entries(SOUND_TABLES)) {
       assert.equal(counted.made, 0, `${mode}: packets made in planning`);
     }
     assert.equal(memory.asked.length, asked, "the index memory is asked for nothing");
+    assert.ok(asked > 0 && allocated > 0, "construction requests real storage");
+    assert.deepEqual(before, [allocated, allocated], "construction holds the constituent tables in the owner");
+    assert.deepEqual([owner.held(), owner.packetBytes()], before, "planning does not change those holds");
   });
 
   test(`a packet of an interval is made when it is asked for, by its place or in turn: ${kind}`, t => {

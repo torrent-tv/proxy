@@ -1,0 +1,13 @@
+# IM01 — Real IndexMemory for packet and media-index tests (#629)
+
+## Why
+Five authored test substitutes duplicate or bypass actual allocation. Exercise the owner used by the proxy to catch real accounting, refusal, pending-work and release regressions.
+
+## Scope and acceptance criteria
+- IM01.1: remove shared C17 across all six consumers. A fresh production IndexMemory owns the actual reserves, holds, releases and disposals. Preserve request history including denied attempts, peak and all original tests. Pure call-through observation never chooses a result or holds an alternative ledger; distinguish declarations from packet bytes through actual owner counters.
+- IM01.2: remove P1/P2/P3 in packet-index.test.js. Preserve zero-grant pending, exact refusal and partial admission, original exact per-track decoder dependencies, recovery, disposal and kindFor parity. Both proportional tests retain 1500 and 24000 input sizes, original ratio <64, fixture and timing measurement.
+- IM01.3: remove M01 in matroska-packet-index.test.js. Use actual IndexMemory for the same laced parser and record table, exact 8192-byte additional refusal, prefix/length and actual held rollback; exact sufficient allowance resumes with three original timestamps and exact frame ranges once, then real release to zero.
+- IM01.4: preserve original assertions/inputs, strengthen real accounting and explicit denied-attempt/rollback witnesses in local red test-plan commit before fixture replacement and marker unmark. Independent semantic mutations fail exact intended assertions, not timeouts. Full project required Checks pass in CI; guarded local exact-name selections only.
+- Five authored replacements → zero, no new behavior double; no production code/API/runtime change. Exclude Matroska subtitle M1's separate live-record-count proof. Fallback direct 4→0 only if C17 has a genuine parity blocker and coordinator explicitly re-scopes before acting.
+
+One folded test-only proxy commit with OpenSpec, test plan and changeset. No production implementer. No real torrent, external processes/media/HA/listeners or local whole-suite test. The initial local proof used the verified OT01 Git release v2.125.3 (7fe39fbe9211eaec9a3e8087efa6a9c1ba44edad). After #503 changed the actual memory owner, the unchanged test edits were re-pinned to the 2.125.6 version commit d16d10986206d4e6bc49ea4374e84b1ab57fe043 and independently rechecked. No push or forge change until the coordinator verifies the exact compatible public package and add-on release (including OT01 unchanged in any superseding release), the new exact review and count/owner notice gate.

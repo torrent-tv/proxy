@@ -16,12 +16,13 @@ import path from "node:path";
 import { managerWithOwnStore } from "./helpers/manager.js";
 import { outputSpec } from "./helpers/output-spec.js";
 import { ENCODE_EXIT } from "../../services/encode/encode-exit.js";
+import { EncodedOutput } from "../../services/encode/output/EncodedOutput.js";
 import { SourceFile } from "../../services/media/SourceFile.js";
 
 test("a directory whose key names an asked-for box is not adopted, and one naming a format is", (t) => {
   const { store, root, manager, cleanup } = managerWithOwnStore();
   t.after(cleanup);
-  const oldKey = "torrent:abc:fmt=fmp4:grid=even@0:video-only:v=0/enc:1280x720:budget";
+  const oldKey = "torrent:abc:fmt=fmp4:grid=steps@0:video-only:v=0/enc:1280x720:budget";
   const newKey = outputSpec({ sourceKey: "torrent:abc", transcodeVideo: true, width: 1280, height: 720, audioSeparate: true }).toKey();
   const oldDir = store.directoryFor(oldKey);
   const newDir = store.directoryFor(newKey);
@@ -49,7 +50,7 @@ test("when a hardware encoder fails, the outputs it named are closed rather than
   const file = new SourceFile({ sourceKey: "torrent:abc", fileIndex: 0, name: "film.mkv" });
   const record = (id, encoder) => {
     const spec = outputSpec({ sourceKey: "torrent:abc", transcodeVideo: true, width: 1280, height: 720, encoder });
-    const output = { id, spec, get outputKey() { return this.spec.toKey(); }, file };
+    const output = new EncodedOutput({ id, spec, file });
     manager.outputs.set(id, output);
     return output;
   };

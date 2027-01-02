@@ -13,6 +13,7 @@ import test from "node:test";
 
 import { PauseRule } from "../../services/encode/PauseRule.js";
 import { EncodeOrchestrator } from "../../services/encode/EncodeOrchestrator.js";
+import { logger } from "../../utils/logger.js";
 
 const BAND = { address: "picture", urgent: false, priority: 99 };
 
@@ -205,12 +206,12 @@ test("a run not started yet is started only where the rule would let it go", () 
 });
 
 test("the orchestrator lets a paused soundtrack run beside the picture once the picture's readings allow it", () => {
-  const PICTURE = "torrent:abc:fmt=mpegts:grid=even@0:video-only:v=0/enc/libx264/720x400@24/superfast";
-  const SOUND = "torrent:abc:fmt=mpegts:grid=even@0:audio-only:a=0/0/copy";
+  const PICTURE = "torrent:abc:fmt=mpegts:grid=steps@0:video-only:v=0/enc/libx264/720x400@24/superfast";
+  const SOUND = "torrent:abc:fmt=mpegts:grid=steps@0:audio-only:a=0/0/copy";
   const free = 2;
   const made = new EncodeOrchestrator({
     maxRunsFor: () => 2, segmentSeconds: 4, startingSpeedFor: () => 1, now: () => 1000,
-    logger: { info: () => {}, warn: () => {} }, makeRun: () => null,
+    logger, makeRun: () => null,
     processor: { freeCores: () => free, otherCores: () => 0 }
   });
   const encoder = (head, pid) => ({
@@ -265,11 +266,11 @@ test("the leader is short of the processor only while it makes film on it below 
 });
 
 test("the orchestrator says the leader is short only in a band a viewer is in, and each time it decides", () => {
-  const PICTURE = "torrent:abc:fmt=mpegts:grid=even@0:video-only:v=0/enc/libx264/720x400@24/superfast";
+  const PICTURE = "torrent:abc:fmt=mpegts:grid=steps@0:video-only:v=0/enc/libx264/720x400@24/superfast";
   let told = 0;
   const made = new EncodeOrchestrator({
     maxRunsFor: () => 1, segmentSeconds: 4, startingSpeedFor: () => 1, now: () => 1000,
-    logger: { info: () => {}, warn: () => {} }, makeRun: () => null,
+    logger, makeRun: () => null,
     processor: { freeCores: () => 0, otherCores: () => 0 }, shortfallNoted: () => { told += 1; }
   });
   const picture = { from: 1, to: 100, head: 1, speedX: 1, isAlive: true, isStopping: false, isSuspended: false,
@@ -296,11 +297,11 @@ test("the orchestrator says the leader is short only in a band a viewer is in, a
 });
 
 test("the run a viewer's start waits for by the forecast is short, whatever the map's deadlines say", () => {
-  const PICTURE = "torrent:abc:fmt=mpegts:grid=even@0:video-only:v=0/enc/libx264/720x400@24/superfast";
+  const PICTURE = "torrent:abc:fmt=mpegts:grid=steps@0:video-only:v=0/enc/libx264/720x400@24/superfast";
   let told = 0;
   const made = new EncodeOrchestrator({
     maxRunsFor: () => 1, segmentSeconds: 4, startingSpeedFor: () => 1, now: () => 1000,
-    logger: { info: () => {}, warn: () => {} }, makeRun: () => null,
+    logger, makeRun: () => null,
     processor: { freeCores: () => 0, otherCores: () => 0 }, shortfallNoted: () => { told += 1; }
   });
   const picture = { from: 1, to: 100, head: 1, speedX: 1, isAlive: true, isStopping: false, isSuspended: false,

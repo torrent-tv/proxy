@@ -22,6 +22,7 @@ import { buildAdmittedCommand } from "../../services/encode/admitted-command.js"
 import { computeCutGrid, cutsAtGivenTimes } from "../../services/encode/output/cut-grid.js";
 import { Timeline } from "../../services/encode/output/Timeline.js";
 import { PLAYLIST_FILE_NAME } from "../../services/encode/output/index.js";
+import { segmentFormatOfKey } from "../../services/encode/output-key-format.js";
 import { fmp4Format } from "../../services/encode/segment-formats/fmp4.js";
 import { mpegtsFormat } from "../../services/encode/segment-formats/mpegts.js";
 import { SoftwareEncoder } from "../../services/encode/SoftwareEncoder.js";
@@ -102,12 +103,12 @@ test("every output with a grid is cut at given times, and only those", () => {
 
 test("pieces the hls muxer named in an earlier life of the process are not adopted", (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), "even-grid-adopt-"));
-  const store = new SegmentStore({ root, logger: { info: () => {}, warn: () => {} } });
+  const store = new SegmentStore({ root });
   t.after(() => {
     store.dropAll("the check is over");
     rmSync(root, { recursive: true, force: true });
   });
-  const key = "torrent:abc:fmt=fmp4:grid=even@0:video-only:v=0/enc/libx264/854x480@24/veryfast/none/vbv=-";
+  const key = "torrent:abc:fmt=fmp4:grid=steps@0:video-only:v=0/enc/libx264/854x480@24/veryfast/none/vbv=-";
   const dir = path.join(root, directoryNameFor(key));
   mkdirSync(dir, { recursive: true });
   writeFileSync(path.join(dir, "key.txt"), `${key}\n`);
@@ -128,7 +129,7 @@ test("pieces the hls muxer named in an earlier life of the process are not adopt
     ""
   ].join("\n"));
 
-  const taken = store.adoptWhatSurvived(() => fmp4Format, { selfNamedListFileName: PLAYLIST_FILE_NAME });
+  const taken = store.adoptWhatSurvived(segmentFormatOfKey, { selfNamedListFileName: PLAYLIST_FILE_NAME });
 
   assert.equal(taken.adopted, 1);
   assert.equal(taken.unprovenRemoved, 2);

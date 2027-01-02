@@ -1106,6 +1106,14 @@ A film too long for that is cut into pieces a whole number of times the asked
 length, so an encoder whose group of pictures is that length still has a
 keyframe at every cut (`computeCutGrid`, torrent-tv/meta#588).
 
+The film's end makes no piece of its own: on either grid no cut stands nearer to
+the end than one piece, and the last piece holds the rest (on the even grid from
+one step, less 0.001 s, to less than two). The film's length is that of its
+longest track, and a piece that starts after the other track's end cannot be
+made. This covers a difference below one piece (torrent-tv/meta#634). An output
+kept from the earlier rule of the even grid is named `grid=even` and is removed
+at the start; the name is now `grid=steps`.
+
 Every output with a grid is cut this way, the even grid of a re-encode
 included (`cutsAtGivenTimes` in `encode/output/cut-grid.js`, read by the run
 command and by the serving alike). The `hls` muxer, which re-encoded outputs on

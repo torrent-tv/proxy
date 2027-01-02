@@ -319,3 +319,24 @@ test("a fresh readiness result releases the gate, while a contradictory retained
     assert.ok(findings(contradicted).some(row => row.affects.includes("logging") || row.affects.includes("integration")));
   }
 });
+
+const R6_FRAME = { timeout };
+test("R6 original seek intent before allocation of new native seek ID is fulfilled by its exact same-target report transition", R6_FRAME, t => {
+  const fixture = options => { const tape = scene({ kind: "seek", ...options }); tape.scenario.producerVersions.contract = "0.23.0"; return tape; };
+  const sample = fixture();
+  const intent = observation(sample, "browser", "frame", "intent"), dispatch = observation(sample, "browser", "frame", "report-dispatched"), ack = observation(sample, "browser", "frame", "report-acknowledged");
+  intent.seekId = "previous-seek";
+  const result = run(t, sample); assert.ok([0, 1].includes(result.status));
+  assert.ok(!findings(result).some(row => row.code === "missing-operation" && row.row === "S1.1"));
+  const original = mapped(operations(result), "S1.1", intent);
+  assert.equal(original.identity.seekId, "previous-seek"); assert.ok(seen(original.evidence, dispatch) && seen(original.evidence, ack));
+  assert.deepEqual([original.work, original.service], [null, null]);
+  for (const bad of ["target", "consumer", "no-ack"]) {
+    const other = fixture({ includeAck: bad !== "no-ack" });
+    const old = observation(other, "browser", "frame", "intent"); old.seekId = "previous-seek";
+    if (bad === "target") observation(other, "browser", "frame", "report-acknowledged").targetSeconds += 1;
+    if (bad === "consumer") observation(other, "browser", "frame", "report-acknowledged").consumer = "foreign-consumer";
+    const negative = run(t, other);
+    assert.ok(findings(negative).some(row => row.row === "S1.1" && row.code === "missing-operation"), bad);
+  }
+});

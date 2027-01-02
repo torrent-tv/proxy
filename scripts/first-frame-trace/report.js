@@ -336,7 +336,8 @@ export function projectAuditCut(ctx, marker, admitted, visibleDiagnostics, focus
   const budget = stages.bindingBudget ?? createAuditBindingBudget();
   const current = stages.operations ?? projectOperations(admitted, action, prefix, cutGraph, typeof focused === "function" ? focused() : focused, { marker, producerVersions, clockWitnesses, subtitleProvenance, nativeCheckpoints,
     disputedChoices: subtitleChoiceConflicts(index, action, visibleDiagnostics, marker), audit: true, bindingBudget: budget,
-    playlistProofs: playlistRetentionProofs(index, admitted, prefix, stages.playlistApertures, budget, marker.sequence) });
+    playlistProofs: Object.hasOwn(stages, "playlistProofs") ? stages.playlistProofs :
+      playlistRetentionProofs(index, admitted, prefix, stages.playlistApertures, budget, marker.sequence) });
   const cutPath = stages.path === undefined ? cutGraph.criticalPath({ ...action, originAt: prefix.originAt, terminal: marker.kind === "terminal" ? prefix.terminal : null }) : stages.path;
   const unmapped = stages.unmapped ?? unmappedProducers(admitted, producerVersions, { clockWitnesses, subtitleProvenance, nativeCheckpoints });
   const diagnostics = sortedDiagnostics([...prefix.diagnostics, ...current.diagnostics, ...cutGraph.diagnostics, ...unmapped, ...visibleDiagnostics]);
@@ -357,6 +358,8 @@ export function checkAudit(input, args) {
   const { action, lifecycle, selected, journal, currentInventory, index, producerVersions, clockWitnesses, subtitleProvenance, nativeCheckpoints, selectedAction, audit, counters, global, omittedProof } = ctx;
   const { scenario, records, boundedOwners } = input;
   const bindingBudget = createAuditBindingBudget();
+  // Only this invocation can reuse its own exact immutable terminal query.
+  const playlistView = {};
   try {
     const model = buildPhysical(records, { boundedOwners, clockWitnesses, maxTraversal: args.maxTraversal, audit: true });
     rejectLimits(model.diagnostics);
@@ -364,7 +367,8 @@ export function checkAudit(input, args) {
     // physical facts remain present but an unperformed focused proof is unknown.
     const actualProjection = projectOperations(records, action, lifecycle, model, [], { producerVersions, clockWitnesses, subtitleProvenance, nativeCheckpoints,
       disputedChoices: subtitleChoiceConflicts(index, action, input.diagnostics), audit: true, bindingBudget,
-      playlistProofs: retrospectivePlaylistProofs(index, action, lifecycle, scenario.captures, bindingBudget, true) });
+      playlistProofs: retrospectivePlaylistProofs(index, action, lifecycle, scenario.captures, bindingBudget, true, playlistView) });
+    if (playlistView.view) counters.prefixScans++;
     const criticalPath = model.criticalPath({ ...action, originAt: lifecycle.originAt, terminal: lifecycle.terminal });
     rejectLimits([...model.diagnostics, ...actualProjection.diagnostics]);
     const actualDiagnostics = sortedDiagnostics([...lifecycle.diagnostics, ...actualProjection.diagnostics,
@@ -381,10 +385,19 @@ export function checkAudit(input, args) {
     const coverage = coverageFor(actualProjection.operations, model.physical, [criticalPath], currentInventory);
     const selectedGraphs = [];
     const cuts = selected.map(marker => {
-      counters.prefixScans++;
-      const { entries: admitted, diagnostics: visibleDiagnostics, playlistApertures } = admittedEvidence(index, action, marker, scenario.captures, { audit: true });
+      // Same actual terminal marker and immutable index/authority input mean
+      // the same ordered logical and raw view, not just the same row count.
+      const prior = playlistView.marker;
+      const reuse = playlistView.index === index && playlistView.selected === action && playlistView.captures === scenario.captures &&
+        marker.kind === "terminal" && prior.kind === marker.kind && prior.sequence === marker.sequence && prior.at === marker.at &&
+        actualTraceRecordKey(prior.entry.record) === actualTraceRecordKey(marker.entry.record) &&
+        JSON.stringify(prior.entry.source) === JSON.stringify(marker.entry.source);
+      if (!reuse) counters.prefixScans++;
+      const { entries: admitted, diagnostics: visibleDiagnostics, playlistApertures } = reuse ? playlistView.view :
+        admittedEvidence(index, action, marker, scenario.captures, { audit: true });
       const projected = projectAuditCut(ctx, marker, admitted, visibleDiagnostics,
-        () => proofEvents.has(marker.entry?.record.event) ? focusedEvidence(admitted, action, marker.sequence) : [], args, { bindingBudget, playlistApertures });
+        () => proofEvents.has(marker.entry?.record.event) ? focusedEvidence(admitted, action, marker.sequence) : [], args,
+        { bindingBudget, playlistApertures, ...(reuse ? { prefix: playlistView.prefix, playlistProofs: playlistView.proofs } : {}) });
       selectedGraphs.push({ marker, physical: projected.physical });
       return projected.cut;
     });

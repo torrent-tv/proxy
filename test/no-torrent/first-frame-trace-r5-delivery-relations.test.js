@@ -385,3 +385,120 @@ test("latest current same-player audio inventory retracts previous separate sele
     exactEdge(valid, recovered.consumed, recovered.audio.dispatch);
   }
 });
+
+const R6_BACKGROUND = { timeout: 10000 };
+function pendingVideo({ after = true, wrongRequest = false, actual = false, wrongWire = false } = {}) {
+  const t = fixture();
+  const { v, proxy, scope } = t;
+  const oldTerminal = v.rows.find(row => row.event === "action" && row.phase === "end");
+  v.rows.splice(v.rows.indexOf(oldTerminal));
+  const remoteEnd = proxy.pop();
+  assert.equal(remoteEnd.event, "stream");
+  const owner = proxy[0].incarnation;
+  const p = (at, event, fields) => { const record = { version: 2, producer: "proxy", incarnation: owner, sequence: proxy.length + 1, at, event, ...fields }; proxy.push(record); return record; };
+  const item = "background-picture", output = "current-output", request = "new-native-request", wire = "new-native-wire";
+  const time = after ? 160 : 145;
+  const b = { request, wire, association: "browser-native-association", lane: "browser-native-lane", traffic: "media", player: "native-player", selection: "video-selection", item, stream: "main", attempt: 0, sn: 7 };
+  const dispatch = () => {
+    if (actual) {
+      const gate = v.edge(time, "B7.v", "background-loader", "loader-gate", "release", { scope, ...b, direction: "down" });
+      v.edge(time, "Demand", "background-loader", "demand-release", "release", { scope, ...b, direction: "down" });
+      v.edge(time, "Drain", "background-loader", "request-dispatch", "dispatch", { scope, ...b, direction: "up" });
+      v.edge(time, "B7.v", "background-loader", "fragment", "dispatch", { scope, ...b, direction: "down", predecessor: point(gate) });
+    } else {
+      v.edge(time, "Drain", "background-dispatch", "request-dispatch", "dispatch", { scope, ...b, direction: "up" });
+      v.edge(time, "B7.v", "background-loader", "fragment", "begin", { scope, ...b, direction: "down" });
+    }
+  };
+  if (!after) dispatch(); const terminal = v.end(150, "success", { revision: scope.revision }); if (after) dispatch(); v.close();
+  const r = { scope, request: wrongRequest ? "foreign-request" : request, wire: wrongWire ? "foreign-wire" : wire, association: "remote-native-association", lane: "remote-native-lane", traffic: "media" };
+  p(remoteEnd.at + 1, "delivery-edge", { ...r, row: "Drain", op: "background-intake", kind: "request-intake", phase: "receive", direction: "up" });
+  const remoteMedia = { output, item: actual ? "independent-proxy-item" : item, sn: 7, ...(!actual ? { attempt: 0 } : {}) };
+  p(remoteEnd.at + 2, "delivery-edge", { ...r, row: "P12.v", op: "background-video-route", kind: "fragment-route", phase: "begin", ...remoteMedia });
+  const held = p(remoteEnd.at + 3, "delivery-edge", { ...r, row: "P12.v", op: "background-video-route", kind: "fragment-held", phase: "block", reason: "producer-pending", ...remoteMedia });
+  p(remoteEnd.at + 4, "stream", { phase: "end", highWater: proxy.length + 1 });
+  return { v, terminal, held, rows: [...v.rows, ...proxy] };
+}
+test("R6 new exact postterminal pending video request remains visible without earlier first-frame closure obligation", R6_BACKGROUND, () => {
+  const inspect = (t, rows = t.rows, prospective = false) => {
+    const input = entries(rows), life = actionLifecycle(input, t.v.selected, { prospective });
+    const graph = buildPhysical(input, { scope: life.scope, prospective });
+    return projectOperations(input, t.v.selected, life, graph, [], { producerVersions: { ...versions, contract: "0.23.0" } });
+  };
+  const t = pendingVideo(), result = inspect(t);
+  const operation = result.operations.find(op => op.key === "P12.v" && op.identity.op === t.held.op);
+  assert.ok(operation && seen(operation.evidence, t.held));
+  assert.ok(!result.diagnostics.some(row => row.row === "P12.v" && row.identity?.op === t.held.op && ["missing-operation", "missing-terminal"].includes(row.code)));
+  assert.ok(!["completed", "cached"].includes(operation.state)); assert.equal(operation.service, null);
+  for (const options of [{ after: false }, { wrongRequest: true }, { actual: true, after: false }, { actual: true, wrongWire: true }]) {
+    const other = pendingVideo(options), negative = inspect(other);
+    assert.ok(negative.diagnostics.some(row => row.row === "P12.v" && row.identity?.op === other.held.op && ["missing-operation", "missing-terminal"].includes(row.code)), JSON.stringify(options));
+  }
+  const actual = pendingVideo({ actual: true }), actualResult = inspect(actual);
+  const actualOperation = actualResult.operations.find(op => op.key === "P12.v" && op.identity.op === actual.held.op);
+  assert.ok(actualOperation && seen(actualOperation.evidence, actual.held));
+  assert.ok(!actualResult.diagnostics.some(row => row.row === "P12.v" && row.identity?.op === actual.held.op && ["missing-operation", "missing-terminal"].includes(row.code)));
+  assert.ok(!["completed", "cached"].includes(actualOperation.state)); assert.equal(actualOperation.service, null);
+  const previous = inspect(t, t.rows.filter(row => row.producer === "browser" && row.sequence <= t.terminal.sequence), true);
+  assert.ok(!previous.operations.some(op => op.identity.op === t.held.op));
+});
+
+function detachedRun({ detach = true, reattach = false, wrongJob = false, output = "native-run-output" } = {}) {
+  const t = fixture();
+  const { v, proxy, scope } = t;
+  const terminal = v.rows.find(row => row.event === "action" && row.phase === "end"); terminal.outcome = "success";
+  const end = proxy.pop(), owner = proxy[0].incarnation;
+  let at = end.at + 1;
+  const p = (event, fields) => { const record = { version: 2, producer: "proxy", incarnation: owner, sequence: proxy.length + 1, at: at++, event, ...fields }; proxy.push(record); return record; };
+  const run = "competing-run", segment = "competing-segment-envelope", memory = "competing-memory", opening = "competing-open";
+  const link = (job, relation, value) => p("work-link", { job, relation, value });
+  const envelope = job => p("work-link", { job, relation: "envelope", relatedJob: segment, relatedJobOwner: owner });
+  const dependency = (job, phase) => p("dependency", { page: scope.page, action: scope.action, revision: scope.revision, job, jobOwner: owner, phase });
+  p("job", { job: segment, process: "P8.v", resource: "competing-input", phase: "start" });
+  link(segment, "run", run); link(segment, "segment", 7); link(segment, "output", output);
+  const startMemory = p("job", { job: memory, process: "Memory", resource: "encoder-slots", phase: "start" });
+  envelope(memory); link(memory, "run", run); link(memory, "segment", 7); link(memory, "output", output);
+  dependency(memory, "attach");
+  const requested = p("work-claim", { job: memory, claim: "competing-slot", resource: "encoder-slots", kind: "slot", phase: "requested", amount: 1, unit: "count" });
+  const startOpen = p("job", { job: opening, process: "Open", resource: "encoder", phase: "start" });
+  envelope(opening); link(opening, "run", run); link(opening, "segment", 7); link(opening, "output", output);
+  dependency(opening, "attach");
+  const granted = p("work-claim", { job: memory, claim: "competing-slot", resource: "encoder-slots", kind: "slot", phase: "granted", amount: 1, unit: "count" });
+  p("work-member", { job: opening, resource: "encoder", scope: run, kind: "active", phase: "join" });
+  const unavailable = p("work-service", { job: opening, sample: "competing-native-open", resource: "encoder", kind: "open", sampleStart: startOpen.at, sampleEnd: at,
+    provenance: "unavailable", reason: "device-unavailable" });
+  const progress = p("quantity", { job: opening, unit: "seconds", total: 24, done: 4, remaining: 20, activeMs: 1,
+    sampleStart: startOpen.at, sampleEnd: at, provenance: "measured" });
+  const detached = detach ? [dependency(wrongJob ? "unrelated-memory" : memory, "detach"), dependency(wrongJob ? "unrelated-open" : opening, "detach")] : [];
+  if (reattach) { dependency(memory, "attach"); dependency(opening, "attach"); }
+  p("stream", { phase: "end", highWater: proxy.length + 1 });
+  return { ...t, terminal, memory, opening, startMemory, startOpen, requested, granted, unavailable, progress, detached, rows: [...v.rows, ...proxy] };
+}
+test("R6 exact admitted dependency detach removes only retrospective action terminal obligation for ongoing Memory/Open", R6_BACKGROUND, () => {
+  const inspect = (t, rows = t.rows, prospective = false) => {
+    const input = entries(rows), life = actionLifecycle(input, t.v.selected, { prospective });
+    const graph = buildPhysical(input, { scope: life.scope, prospective });
+    const result = projectOperations(input, t.v.selected, life, graph, [], { producerVersions: { ...versions, contract: "0.23.0" } });
+    return { ...result, graph };
+  };
+  const missing = (result, key, job) => result.diagnostics.some(row => row.row === key && row.identity?.job === job && ["missing-operation", "missing-terminal"].includes(row.code));
+  const t = detachedRun(), result = inspect(t);
+  const previous = inspect(t, t.rows.filter(row => row.producer === "browser" ? row.sequence <= t.terminal.sequence : row.sequence < t.detached[0].sequence), true);
+  for (const [key, job] of [["Memory", t.memory], ["Open", t.opening]]) {
+    assert.ok(previous.operations.some(op => op.key === key && op.identity.job === job && !["completed", "cached"].includes(op.state)), key);
+    assert.ok(missing(previous, key, job), key);
+  }
+  for (const [key, job] of [["Memory", t.memory], ["Open", t.opening]]) {
+    const op = result.operations.find(row => row.key === key && row.identity.job === job);
+    assert.ok(op, key);
+    assert.ok(!missing(result, key, job), key);
+    assert.ok(!["completed", "cached"].includes(op.state)); assert.equal(op.service, null);
+    assert.ok(result.graph.physical.jobs.some(value => value.job === job && value.intervals.some(span => span.end === null)), key);
+  }
+  const sameSpelling = detachedRun({ output: "output" }), sameResult = inspect(sameSpelling);
+  for (const [key, job] of [["Memory", sameSpelling.memory], ["Open", sameSpelling.opening]]) assert.ok(!missing(sameResult, key, job), key);
+  for (const options of [{ detach: false }, { reattach: true }, { wrongJob: true }]) {
+    const other = detachedRun(options), negative = inspect(other);
+    assert.ok(negative.diagnostics.some(row => ["Memory", "Open"].includes(row.row) && [other.memory, other.opening].includes(row.identity?.job) && ["missing-operation", "missing-terminal"].includes(row.code)), JSON.stringify(options));
+  }
+});

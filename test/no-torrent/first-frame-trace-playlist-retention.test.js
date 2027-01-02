@@ -9,8 +9,11 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { validateActualTrace } from "../../contract/actual-trace.js";
 import { readAuditInputs, readInputs } from "../../scripts/first-frame-trace/intake.js";
-import { checkTrace } from "../../scripts/first-frame-trace/report.js";
+import { checkTrace, spliceMarkerScope } from "../../scripts/first-frame-trace/report.js";
 import { resolvePlaylistRetentions } from "../../contract/delivery-trace-replay.js";
+import { evidenceIndex, admittedEvidence, retrospectivePlaylistProofs, playlistRetentionProofs } from "../../scripts/first-frame-trace/evidence.js";
+import { actionLifecycle } from "../../scripts/first-frame-trace/action.js";
+import { createAuditBindingBudget } from "../../scripts/first-frame-trace/operations.js";
 
 // Synthetic independent protected oracle, derived from actual pure contract
 // fixtures. Version literal is from immutable versioned source 7ee48922;
@@ -187,4 +190,183 @@ test("0.23 selected native playlist proof equals exact all-cut chunk/resume comm
 test("0.23 literal version is not a range: unknown future contract rejects standard and fragment audit", { timeout: 10000 }, async t => {
   const p = prepare(t, scene({ contract: "0.23.1" }));
   for (const run of [p.standard, p.audit]) await assert.rejects(run(), err => err.diagnostics?.some(f => f.code === "invalid-input" && !f.source));
+});
+
+const R6_REUSE = { timeout: 10000 };
+test("R6 identical terminal retrospective and selected playlist query reuses witnessed proof, different horizon remains independent", R6_REUSE, t => {
+  const tape = scene({ variant: "held" }), p = prepare(t, tape);
+  const terminal = tape.browser.find(row => row.event === "action" && row.phase === "end");
+  const run = (name, sequence, kind) => {
+    const result = p.cli(name, ["--cut-sequence", String(sequence), "--cut-kind", kind]);
+    assert.ok([0, 1].includes(result.status), JSON.stringify(result.report.diagnostics));
+    return { cut: rowsAt(join(p.dir, name), result.report.audit, "cuts")[0], counters: result.report.audit.counters };
+  };
+  const same = run("terminal", terminal.sequence, "terminal"), different = run("retained", retained.sequence, "evidence-change");
+  assertHeld(same.cut.facts.operations, tape); assertHeld(different.cut.facts.operations, tape);
+  assert.deepEqual(operation(same.cut.facts.operations), operation(different.cut.facts.operations));
+  assert.ok(same.counters.bindingExpansions + 50 < different.counters.bindingExpansions,
+    `same exact terminal view must avoid repeated lineage work; same=${same.counters.bindingExpansions}, distinct=${different.counters.bindingExpansions}`);
+  const changed = scene({ variant: "unknown" }), q = prepare(t, changed);
+  const before = selectedCut(q, retained.sequence), after = selectedCut(q, replacement.sequence);
+  assertHeld(before.facts.operations, changed); assert.ok(!cached(after.facts.operations));
+});
+
+function realCrossAction() {
+  const tape = scene({ variant: "held" });
+  const prior = "previous-open", origin = 6;
+  const renamed = row => row.scope?.revision === 1 ? { ...row, scope: { ...row.scope, action: prior } } :
+    row.revision === 1 && row.action ? { ...row, action: prior } : row;
+  const next = tape.browser.find(row => row.event === "action" && row.phase === "revise");
+  const gesture = { version: 2, producer: "browser", incarnation: selected.page, sequence: next.sequence,
+    at: origin, event: "input", phase: "begin", page: selected.page, input: "next-native-gesture", kind: "open", originAt: origin };
+  const begin = { ...next, sequence: next.sequence + 1, phase: "begin", kind: "open", originAt: origin };
+  const linked = { version: 2, producer: "browser", incarnation: selected.page, sequence: next.sequence + 2, at: origin,
+    event: "identity", page: selected.page, action: selected.action, revision: raw.scope.revision, input: gesture.input };
+  tape.browser = tape.browser.flatMap(row => {
+    if (row === next) return [gesture, begin, linked];
+    if (row.sequence < next.sequence) return [renamed(row)];
+    return [{ ...row, sequence: row.sequence + 2, ...(row.highWater === undefined ? {} : { highWater: row.highWater + 2 }),
+      ...(row.originAt === undefined ? {} : { originAt: origin }) }];
+  });
+  tape.proxy = tape.proxy.map(renamed);
+  for (const owner of tape.scenario.captures.proxy.owners) owner.end = { ...owner.end, line: owner.end.line + 2, sequence: owner.end.sequence + 2 };
+  for (const row of [...tape.browser, ...tape.proxy]) assert.equal(validateActualTrace(row), null, JSON.stringify(row));
+  return tape;
+}
+const r6Entries = tape => ["browser", "proxy"].flatMap(role => tape[role].map((record, i) => ({ record,
+  source: { role, line: i + 1, owner: record.incarnation, sequence: record.sequence } })));
+const r6Mode = { audit: true, playlistRetention: true, nativeCheckpoints: true, clockWitnesses: true, subtitleProvenance: true };
+test("R6 exact canonical parser from a different actual action stays unknown without a retrospective remote proof traversal", R6_REUSE, () => {
+  const tape = realCrossAction(), entries = r6Entries(tape);
+  const claim = tape.browser.find(row => row.kind === "playlist-retained"), past = tape.browser.find(row => row.sequence === claim.predecessor.sequence);
+  assert.notEqual(past.scope.action, claim.scope.action); assert.equal(past.kind, "parse-playlist");
+  const life = actionLifecycle(entries, selected), actualEnd = life.end;
+  assert.equal(life.diagnostics.length, 0); assert.ok(actualEnd);
+  const marker = { kind: "terminal", at: actualEnd.record.at, sequence: actualEnd.record.sequence, entry: actualEnd };
+  const oracleIndex = evidenceIndex(entries, r6Mode), view = admittedEvidence(oracleIndex, selected, marker, tape.scenario.captures, { audit: true });
+  assert.ok(view.entries.some(e => e.record.producer === "proxy"), "real native aperture could otherwise admit old peer");
+  const oracle = resolvePlaylistRetentions(view.entries.map(e => e.record), { scope: claim.scope, throughSequence: marker.sequence, originAt: life.originAt });
+  assert.deepEqual(oracle, [{ owner: claim.incarnation, sequence: claim.sequence, scope: claim.scope, state: "unknown", reason: "missing-predecessor", evidence: [{ owner: claim.incarnation, sequence: claim.sequence }] }]);
+  const index = evidenceIndex(entries, r6Mode), budget = createAuditBindingBudget();
+  const proof = retrospectivePlaylistProofs(index, selected, life, tape.scenario.captures, budget, true);
+  assert.deepEqual(proof.get(ref(claim)), { state: oracle[0].state, reason: oracle[0].reason,
+    evidence: [entries.find(e => e.record === claim).source] });
+  assert.equal(index.audit.used, 0, "impossible prior action identity must not trigger remote prefix proof work");
+});
+
+test("R6 shared resolver skips already-monotone owner sorts with exact fallback parity", R6_REUSE, () => {
+  const tape = scene({ variant: "held" }), entries = r6Entries(tape), index = evidenceIndex(entries, r6Mode);
+  const target = entries.find(e => e.record.sequence === retained.sequence && e.record.incarnation === selected.page);
+  const view = admittedEvidence(index, selected, { kind: "evidence-change", sequence: retained.sequence, at: retained.at, entry: target }, tape.scenario.captures, { audit: true });
+  const { starts, prefixes } = view.playlistApertures;
+  const proxy = starts.get("proxy-observer"), worker = starts.get("playlist-worker-owner");
+  const verifiedPrefixes = [proxy, worker].map(start => {
+    const records = prefixes.get(start.startMarker.record.incarnation).map(e => e.record);
+    return { owner: records[0].incarnation, fromSequence: records[0].sequence, throughSequence: records.at(-1).sequence,
+      at: retained.at, records, startReceipt: start.startReceipt.record, proxyStart: proxy.startMarker.record, workerStart: worker.startMarker.record };
+  });
+  const records = view.entries.map(e => e.record);
+  const run = value => {
+    let comparisons = 0;
+    const proof = resolvePlaylistRetentions(value, { scope: raw.scope, throughSequence: retained.sequence,
+      originAt: raw.originAt, verifiedPrefixes, charge: n => { comparisons += n; } });
+    return { proof, comparisons };
+  };
+  const ordered = run(records), reversed = run(records.toReversed());
+  assert.deepEqual(ordered.proof, raw.referenceProof); assert.deepEqual(reversed.proof, ordered.proof);
+  const duplicate = records.find(row => ref(row) === ref(retained));
+  assert.deepEqual(run([...records, { ...duplicate }]).proof, ordered.proof, "identical late duplicate must preserve canonical result");
+  const conflict = { ...duplicate, item: "contradictory-native-item" };
+  const disputed = run([...records, conflict]); assert.ok(!disputed.proof.some(row => row.state === "held"));
+  const minimumSortWork = records.length - new Set(records.map(row => row.incarnation)).size;
+  assert.ok(reversed.comparisons - ordered.comparisons >= minimumSortWork,
+    `sorted owner streams should avoid actual fallback sort comparisons; ordered=${ordered.comparisons}, reversed=${reversed.comparisons}, native slots=${records.length}`);
+});
+
+function scaledR6Source(size, tape = scene({ variant: "held" })) {
+  const browser = tape.browser.filter(row => row.sequence <= retained.sequence);
+  const proxy = tape.proxy.filter(row => row.incarnation === "proxy-observer" && row.sequence <= 38);
+  const worker = tape.proxy.filter(row => row.incarnation === "playlist-worker-owner" && row.sequence <= 18);
+  const startReceipt = browser.find(row => row.event === "capture-checkpoint" && row.phase === "start");
+  const oldReceipt = browser.find(row => row.event === "capture-checkpoint" && row.phase === "sample");
+  const sample = proxy.at(-1), before = proxy.at(-2);
+  const padding = Array.from({ length: size }, (_, i) => ({ version: 2, producer: "proxy", incarnation: sample.incarnation,
+    sequence: sample.sequence + i, at: before.at, event: "job", job: `irrelevant-job-${i}`, process: "Open", resource: "irrelevant-resource", phase: "start" }));
+  const newSample = { ...sample, sequence: sample.sequence + size, highWater: sample.highWater + size };
+  const receipt = { ...oldReceipt, proxy: { ...oldReceipt.proxy, sequence: newSample.sequence } };
+  const proxyRaw = [...proxy.slice(0, -1), ...padding, newSample];
+  const admittedBrowser = browser.map(row => row === oldReceipt ? receipt : row);
+  const logical = [...admittedBrowser, ...proxyRaw.filter(row => ref(row) !== ref(raw.filtered)), ...worker];
+  const verifiedPrefixes = [proxyRaw, worker].map(records => ({ owner: records[0].incarnation, fromSequence: records[0].sequence,
+    throughSequence: records.at(-1).sequence, at: retained.at, records, startReceipt, proxyStart: proxyRaw[0], workerStart: worker[0] }));
+  for (const row of [...admittedBrowser, ...proxyRaw, ...worker]) assert.equal(validateActualTrace(row), null, JSON.stringify(row));
+  const want = structuredClone(raw.referenceProof);
+  for (const loc of want[0].evidence) if (ref(loc) === ref(sample)) loc.sequence = newSample.sequence;
+  return { logical, verifiedPrefixes, want, padding, newSample, proxyRaw };
+}
+
+test("R6 same-action retention visits added irrelevant native slots once for canonical intake and once for raw continuity, retaining exact logical equality", R6_REUSE, () => {
+  const run = (fixture, logical = fixture.logical, verifiedPrefixes = fixture.verifiedPrefixes) => {
+    let charged = 0;
+    const proof = resolvePlaylistRetentions(logical, { scope: raw.scope, throughSequence: retained.sequence,
+      originAt: raw.originAt, verifiedPrefixes, charge: n => { charged += n; } });
+    return { proof, charged };
+  };
+  const small = scaledR6Source(0), added = 500, large = scaledR6Source(added);
+  const smallRun = run(small), largeRun = run(large);
+  assert.deepEqual(smallRun.proof, small.want); assert.deepEqual(largeRun.proof, large.want);
+  assert.deepEqual(run(large, large.logical.toReversed()).proof, large.want, "unsorted input retains exact fallback parity");
+  const job = large.padding[0], conflict = { ...job, job: "different-logical-native-job" };
+  const extra = { ...job, sequence: large.newSample.sequence + 1, at: large.newSample.at };
+  const oldPeer = large.proxyRaw.find(row => row.kind === "done-marker" && row.phase === "dispatch");
+  const replaceProxyRaw = rows => large.verifiedPrefixes.map(prefix => prefix.owner === job.incarnation ? { ...prefix, records: rows } : prefix);
+  for (const [label, rows, authority] of [
+    ["missing actual logical old peer despite raw continuity", large.logical.filter(row => ref(row) !== ref(oldPeer)), large.verifiedPrefixes],
+    ["logical extra outside verified raw aperture", [...large.logical, extra], large.verifiedPrefixes],
+    ["conflicting exact logical slot", [...large.logical, conflict], large.verifiedPrefixes],
+    ["changed canonical logical slot", large.logical.map(row => ref(row) === ref(job) ? conflict : row), large.verifiedPrefixes],
+    ["raw slot disagrees with logical canonical record", large.logical, replaceProxyRaw(large.proxyRaw.map(row => row === job ? conflict : row))],
+    ["raw continuity missing interior slot", large.logical, replaceProxyRaw(large.proxyRaw.filter(row => row !== job))]
+  ]) assert.ok(!run(large, rows, authority).proof.some(row => row.state === "held"), label);
+  // Each added slot is visited for canonical intake and checked raw continuity.
+  // Retain a modest fixed margin for index bookkeeping, not a second full
+  // historical cohort scan or separate full logical-equality pass.
+  assert.ok(largeRun.charged - smallRun.charged <= added * 2 + 40,
+    `added ${added} irrelevant native slots cost ${largeRun.charged - smallRun.charged}, not two redundant complete scans`);
+});
+
+test("R6 checker passes the actual scaled admitted entry view without duplicate logical and raw prefix traversal", R6_REUSE, () => {
+  const run = size => {
+    const tape = scene({ variant: "unknown" }), scaled = scaledR6Source(size, tape);
+    const priorReceipt = scaled.logical.find(row => row.incarnation === selected.page && row.event === "capture-checkpoint" && row.phase === "sample");
+    const proxyOwner = scaled.newSample.incarnation;
+    tape.browser = tape.browser.map(row => row.event === "capture-checkpoint" && row.phase === "sample" ? priorReceipt :
+      row.event === "capture-checkpoint" && row.phase === "end" ? { ...row, proxy: { ...row.proxy, sequence: row.proxy.sequence + size } } : row);
+    const proxyEnd = tape.proxy.find(row => row.incarnation === proxyOwner && row.event === "capture-checkpoint" && row.phase === "end");
+    tape.proxy = [...scaled.proxyRaw, { ...proxyEnd, sequence: proxyEnd.sequence + size, highWater: proxyEnd.highWater + size },
+      ...tape.proxy.filter(row => row.incarnation !== proxyOwner)];
+    tape.scenario.captures.proxy.owners.find(owner => owner.incarnation === proxyOwner).throughSequence += size;
+    for (const row of [...tape.browser, ...tape.proxy]) assert.equal(validateActualTrace(row), null, JSON.stringify(row));
+    const entries = r6Entries(tape), index = evidenceIndex(entries, r6Mode);
+    const at = row => {
+      const target = entries.find(entry => entry.record.incarnation === selected.page && entry.record.sequence === row.sequence);
+      const marker = { kind: "evidence-change", at: target.record.at, sequence: target.record.sequence, entry: target };
+      const view = admittedEvidence(index, selected, marker, tape.scenario.captures, { audit: true });
+      const life = spliceMarkerScope(actionLifecycle(view.entries, selected, { prospective: true }), marker, view.entries);
+      const budget = createAuditBindingBudget();
+      const proof = playlistRetentionProofs(index, view.entries, life, view.playlistApertures, budget, marker.sequence);
+      return { proof: proof.get(ref(retained)), charged: budget.used, view };
+    };
+    const held = at(retained), later = at(replacement), again = at(retained);
+    assert.equal(held.proof.state, "held"); assert.equal(held.proof.reason, "retained-page");
+    assert.deepEqual(held.proof.evidence.map(ref).sort(), scaled.want[0].evidence.map(ref).sort());
+    for (const loc of held.proof.evidence) assert.equal(ref(tape[loc.role][loc.line - 1]), ref(loc), "exact original source line");
+    assert.ok(!held.view.entries.some(entry => ref(entry.record) === ref(raw.filtered)));
+    assert.equal(later.proof.state, "unknown", "distinct selected horizon must evaluate actual unknown inventory");
+    assert.deepEqual(again.proof, held.proof, "different horizon does not rewrite earlier claim");
+    return held.charged;
+  };
+  const added = 500, small = run(0), large = run(added);
+  assert.ok(large - small <= added * 2 + 60,
+    `actual admitted checker entry view added ${added} native slots at charge ${large - small}; no duplicate record conversion scans`);
 });

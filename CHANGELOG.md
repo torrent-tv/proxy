@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.125.2
+
+### Patch Changes
+
+- Use the real source registry in route tests.
+
 ## 2.125.1
 
 ### Patch Changes

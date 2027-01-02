@@ -32,6 +32,9 @@ import { handleTranscodeAudioWarmGet } from "../../../routes/transcode/audio-war
 import { handleTranscodeSessionFileGet } from "../../../routes/transcode/session-file/get.js";
 import { handleTranscodeVariantFileGet } from "../../../routes/transcode/variant-file/get.js";
 import { handleTranscodeVariantWarmGet } from "../../../routes/transcode/variant-warm/get.js";
+import { BodyRoom } from "../../../services/transport/body-room.js";
+import { createSourceRegistry } from "../../../store/source-registry.js";
+import { logger } from "../../../utils/logger.js";
 import { answersProblems } from "../helpers/problem-answers.js";
 
 const FILE = "/api/sources/:sourceKey/files/:fileIndex";
@@ -69,11 +72,20 @@ export const ROUTES = [
 ].map(([method, path, handler, url, status, payload = method === "POST" ? "{}" : undefined]) =>
   ({ method, path, handler, status, request: { method, url, payload, headers: payload && { "content-type": "application/json" } } }));
 
+// Fixed inputs isolate host and V8 memory observations while retaining real admission.
+const OBSERVED_BYTES = 64 * 1024 * 1024;
+
 /** What the handlers are given: no source, no torrent, no session. */
 const nothingHeld = () => ({
   version: "0.0.0",
   getHealthReason: () => "the torrent worker has stopped",
-  sourceRegistry: { get: () => null },
+  sourceRegistry: createSourceRegistry(200, { bodyRoom: new BodyRoom({
+    freeBytes: () => OBSERVED_BYTES, heapBytes: () => OBSERVED_BYTES, logger
+  }) }),
+  // Existing broad pool stub, unchanged by A02; not certified as the smallest necessary.
+  // Default production wiring starts a worker; this fixture starts none. A narrower
+  // candidate would need exact parity across the stats, files/subtitles, and warm consumers.
+  // The stub preserves refusals and registered stats pending without a torrent or worker.
   torrentPool: { knownTorrent: () => null, wholeFiles: new Map() },
   viewers: {},
   playbackPlanner: {},

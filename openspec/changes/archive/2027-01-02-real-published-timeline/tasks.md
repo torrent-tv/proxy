@@ -1,0 +1,30 @@
+# PT01 test plan
+
+## 1. Scope and risk
+
+Only `test/no-torrent/published-timeline.test.js` changes executably. The four marked witness declarations below exercise the real serving owners, one output and its retained init, and actual byte files beneath a test-owned temporary root. PT01.1 removes one copied policy group (not five doubles); the subsequent deletion/unmark hunk retains all four witnesses exactly. PT01.2–4 are high-risk media placement, threshold and playlist/seek invariants: cover every specified positive, missing-value and boundary case. PT01.5 is evidence, safety and CI review. No production file, shared helper, encoder startup, scheduling policy, viewer, tracker/pool, HTTP transport, live playback, diagnostic wording or Home Assistant is changed or checked here. Existing format and serving suites remain in full CI.
+
+## 2. Level and command
+
+Integration at the direct public file-serving boundary, without a listening server: real OutputCatalog, Timeline, OutputTimes, SegmentStore, SegmentServing, fMP4, inactive EncodeOrchestrator/EncodeRuns, ColdStarts and CushionReport. The supported log sink observes actual warnings. Each case uses a fresh OutputTimes/session and observes only its first warning. The real warning predicate compares Date.now to a fresh map's zero default, and real time since the epoch exceeds 5000 ms; no repeated-warning timing, elapsed waiting or clock replacement is needed. The callback at the planning boundary observes the request; no production scheduler/encoder is connected.
+
+After exact static safety, pinned runtime/dependency and project guard verification, locally run only:
+```sh
+timeout 0.13s node --require ./test/no-torrent/support/refuse-torrent.cjs --test --test-name-pattern='^(serving preserves a self-contained piece with a nonzero decode origin|only a gap greater than half a second reports a playlist disagreement|missing piece position keeps own init translation or uses the nominal segment fallback|a corrected live cut leaves the published playlist and seek grid unchanged)$' test/no-torrent/published-timeline.test.js
+```
+Exact selectors are the four full names below. The first marked witness run used a 0.363 s cap based on a comparable serving run and completed in 0.13 s wall. After removing the unnecessary clock replacement, use that measured same-group wall (0.13 s) as the cap; if static safety fails or the process reaches its cap, leave execution to CI without a retry or enlarged cap. No full local npm test. The marked witnesses are expected to pass on unmutated current product. Full pass/fail command: `npm test` in project CI, plus normal required checks.
+
+## 3. Cases
+
+| Declaration | AC | Independent facts and failure witness |
+|---|---|---|
+| serving preserves a self-contained piece with a nonzero decode origin | PT01.2 | Published #1 10 s, own empty edit 10.125 s, raw decode ticks 12000/60000. Returned stripped body ticks 255000/303000, exact two literal payloads, no publication discrepancy, actual remembered 10.125; generic stamp branch gives 243000/291000; stripped-before-reading loses remembered time. |
+| only a gap greater than half a second reports a playlist disagreement | PT01.2 | Separate worlds at own 10.500 and 10.510 vs published 10.000, input 0/48000. Actual served 252000/300000 and 252240/300240, payload retained; only far case records exact segment and discrepancy facts, 0.510. Inclusive comparison or suppressed warning fails the corresponding assertion. |
+| missing piece position keeps own init translation or uses the nominal segment fallback | PT01.3 | Self-contained regular edit, no empty edit, [0,10,15], raw 0/48000, unchanged 0/48000. No invented time/disagreement. Fragment-only #2, no-grid, nominal 4 s, raw 12000/60000, normalize to literal 192000/240000, no remembered true start or disagreement. Fabricated start or dropped fallback fails the corresponding assertion. |
+| a corrected live cut leaves the published playlist and seek grid unchanged | PT01.4 | Actual retained playlist and copy picture #2 at 9.7 s. Before/after real published grid [0,4,8,12], literal #EXTINF:4.000000 and #2 line/end-list; actual live becomes [0,4,9.7,12], exact retained playlist bytes, seek 8.5→2, run start #2→8, file ticks 232800/280800, remembered 9.7. Suppressed correction, changed frozen grid, or live seek/run lookup fails independent facts. |
+
+All served bodies check kind/type/playlist flag, stripped length, literal tfdt offsets and both mdat sentinels. Fixture inputs explicitly vary raw start ticks, true header edit presence and duration, grid/no-grid and segment number. One real track at 24,000 ticks per second, movie time scale 1000, neutral shared init, no other family member/live run, no consumer, fresh per-session first-warning state. Those invariant inputs isolate placement and avoid unrelated scheduling. Additional formats, invalid BMFF, corrupt/missing files, fault/timeout and cancellation coverage are not expanded: the replacement concerns valid produced bytes and missing positioning evidence, not new error policy. Existing tests remain.
+
+## 4. Rules and exit
+
+Do not claim fabricated baseline red: the current production owner already provides the contract; the stale clone never exercised it. Keep five old declarations/helper unchanged at the witness commit, new declarations marked todo with AC. Record each named assertion failure of a separate controlled production mutant (generic own-init branch, ignored raw evidence, inclusive or suppressed warning, wrong fallback, live lookup or altered published snapshot, suppressed correction and invented true start). Restore and verify source, use no equivalent scalar-only mutation or startup error as a kill. The separate removal hunk eliminates the old helper and five obsolete declarations without editing witnesses, then applies marker-only unmark. Preserve hashes and exact outcomes, one reviewed atomic folded test-only release; full actual ordinary CI required. No real torrent/Mac product startup, encoder process, network, listener, real clock wait, full local suite or cap enlargement.

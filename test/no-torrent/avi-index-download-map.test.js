@@ -15,13 +15,14 @@ import { SegmentSourceRanges } from "../../services/media/SegmentSourceRanges.js
 import { segmentReading } from "../../services/media/segment-reading.js";
 import { MediaReadParams } from "../../services/server/MediaReadParams.js";
 import { PlaybackResolution } from "../../services/torrent/PlaybackResolution.js";
-import { rangesOfZone } from "../../services/torrent/map-zones.js";
+import { deadlineOfMapZone, levelOfMapZone, priorityOfMapZone, rangesOfZone } from "../../services/torrent/map-zones.js";
 import { DownloadMaps } from "../../services/viewer/DownloadMaps.js";
 import { nativeOriginalSourceMap } from "../../services/viewer/NativeSourceMap.js";
-import { mapForViewer, runsOf } from "../../services/viewer/PriorityMap.js";
+import { mapForViewer, mergeMaps, runsOf } from "../../services/viewer/PriorityMap.js";
 import { Viewers } from "../../services/viewer/Viewers.js";
 import { forwardLogsTo } from "../../utils/logger.js";
 import { FILM, outputOf } from "./helpers/avi-encode-inputs.js";
+import { fetchRounds } from "./helpers/fetch-rounds.js";
 import { recordingLogger } from "./helpers/logger.js";
 import { managerWithOwnStore } from "./helpers/manager.js";
 import { mediaStreams, minuteOfFilm, partsNeeded, partsOf, readerOf } from "./helpers/open-dml-avi.js";
@@ -70,10 +71,16 @@ function mapped(film, { missing, outputs = ["film:picture"] }) {
   /* test-double: {"collaborator":"the torrent thread that is told the map","reason":"unsafe-external","evidence":"the real thread runs a torrent client, which never runs on this machine (AGENTS.md, critical safety requirement)","preserves":"a map is acknowledged as applied, as the thread answers"} */
   const maps = new DownloadMaps({ publish: map => { published.push(map); return { appliedMs: 0 }; },
     resolvePlayback: map => { passes.push([]); return resolution.resolve(map); }, logger: recordingLogger() });
-  const viewerAt = async seconds => {
-    await maps.playback({ sourceKey: FILM, fileIndex: 0, durationSeconds: SECONDS, zones: runsOf(mapAt(seconds)) });
+  /** The instants between which the last map was taken: its film is due from then on. */
+  let shown = null;
+  const shows = async map => {
+    const before = Date.now();
+    const taken = maps.playback({ sourceKey: FILM, fileIndex: 0, durationSeconds: SECONDS, zones: runsOf(map) });
+    shown = [before, Date.now()];
+    await taken;
     await settle(5);
   };
+  const viewerAt = seconds => shows(mapAt(seconds));
   /** These bytes arrive, and the pass they start is over. */
   const arrive = async ranges => {
     reader.hold(ranges);
@@ -84,7 +91,7 @@ function mapped(film, { missing, outputs = ["film:picture"] }) {
   };
   /** The zones the torrent was told last that name all of a part. */
   const zonesOfPart = part => published.at(-1).zones.filter(zone => rangesOfZone(zone).some(([start, end]) => start <= part.start && end >= part.end));
-  return { reader, containers, params, published, passes, asked, learned, viewerAt, arrive, zonesOfPart };
+  return { reader, containers, params, published, passes, asked, learned, shows, viewerAt, arrive, zonesOfPart, shownAt: () => shown };
 }
 
 /** The pieces of 4 s an index of these parts covers, as their numbers. */
@@ -213,4 +220,174 @@ test("a picture of a file that may not be copied is re-encoded for that reason, 
   const reasons = lines.filter(line => line.startsWith("transcode: "));
   assert.ok(reasons.some(line => line.startsWith('transcode: the avi container states no presentation times for "film.avi"')), lines.join("\n"));
   assert.ok(!reasons.some(line => line.includes("no keyframe index")), reasons.join("\n"));
+});
+// torrent-tv/meta#503: the rest of the index stands as far ahead of the viewer as one of its parts covers.
+
+/** The part of each picture and sound stream that has this place in its index, from 0. */
+const partsAt = (film, at) => mediaStreams(film).map(stream => stream.parts[at]);
+/** What one part of `filmOfFourParts` covers, in every stream. */
+const PART_SECONDS = 18;
+
+/** With the first parts held, a viewer at a second. */
+async function asked(atSeconds) {
+  const film = filmOfFourParts();
+  const one = mapped(film, { missing: laterParts(film) });
+  await one.viewerAt(atSeconds);
+  return { film, one };
+}
+
+/** Of the zones that ask for a part, one of the highest level and priority, which decide its class; of those the one due first. */
+const priceOf = (one, part) => one.zonesOfPart(part).filter(zone => zone.requestId !== undefined)
+  .sort((left, right) => levelOfMapZone(left) - levelOfMapZone(right) || priorityOfMapZone(right) - priorityOfMapZone(left) ||
+    deadlineOfMapZone(left) - deadlineOfMapZone(right))[0];
+
+/**
+ * The first class by which the swarm has all of a part, and the film the map holds beside the index, by its priority against
+ * `priority`, that of the film at the distance: each stretch with the first class by which the swarm has all of it.
+ */
+function fetchedBeside(one, part, priority) {
+  const { zones } = one.published.at(-1);
+  const roundOf = fetchRounds(zones, PIECE);
+  const film = zones.filter(zone => zone.requestId === undefined)
+    .flatMap(zone => rangesOfZone(zone).map(range => ({ priority: zone.priority, round: roundOf(range) })));
+  return { index: roundOf([part.start, part.end]), higher: film.filter(zone => zone.priority > priority),
+    same: film.filter(zone => zone.priority === priority), lower: film.filter(zone => zone.priority < priority) };
+}
+
+/** A part asked for at `priority`, not urgent, and due `seconds` after the film the viewer is due first. */
+function assertAsked(one, part, priority, seconds, what = `the part at ${part.start}`) {
+  const zone = priceOf(one, part);
+  assert.deepEqual([zone?.priority, zone?.urgent], [priority, false], what);
+  const [before, after] = one.shownAt();
+  assert.ok(zone.deadlineAt >= before + seconds * 1000 && zone.deadlineAt <= after + seconds * 1000,
+    `${what}: due ${(zone.deadlineAt - after) / 1000} s ahead, not ${seconds}`);
+}
+
+test("a film opened 10 s before a part ends asks for that part at its segment's priority and the rest 18 s ahead, as parts arrive",
+  { ...LIMIT }, async () => {
+    const { film, one } = await asked(8);
+    assert.deepEqual([mapAt(8).at(12).priority, mapAt(8).at(8 + PART_SECONDS).priority], [99, 98]);
+    for (const part of partsAt(film, 1)) assertAsked(one, part, 99, 4);
+    for (const part of [2, 3].flatMap(at => partsAt(film, at))) assertAsked(one, part, 98, PART_SECONDS);
+    let arriving = partsAt(film, 1);
+    while (arriving.length > 0) {
+      const [arrived, ...rest] = arriving;
+      arriving = rest;
+      await one.arrive(spans([arrived]));
+      for (const part of arriving) assertAsked(one, part, 99, 4);
+      for (const part of partsAt(film, 3)) assertAsked(one, part, 98, PART_SECONDS);
+    }
+  });
+
+test("as further parts arrive one at a time, the parts after those the segment lacks stand 18 s ahead of the viewer",
+  { ...LIMIT }, async () => {
+    const { film, one } = await asked(0);
+    // The first segment not covered: at 12 s with the first parts, at 28 s once the second ones have come.
+    assert.deepEqual([mapAt(0).at(12).priority, mapAt(0).at(28).priority], [98, 97]);
+    for (const part of partsAt(film, 1)) assertAsked(one, part, 98, 12);
+    let missing = [1, 2, 3].flatMap(at => partsAt(film, at));
+    while (missing.length > 1) {
+      const [arrived, ...rest] = missing;
+      missing = rest;
+      await one.arrive(spans([arrived]));
+      const behind = [2, 3].flatMap(at => partsAt(film, at)).filter(part => missing.includes(part));
+      for (const part of behind) assertAsked(one, part, 98, PART_SECONDS, `the part at ${part.start} with ${missing.length} missing`);
+    }
+  });
+
+/** With the first two parts of each stream held and the viewer at the start, the last part of one and the film beside it. */
+async function beforeTheLastPart() {
+  const { film, one } = await asked(0);
+  await one.arrive(spans(partsAt(film, 1)));
+  await one.arrive(spans(partsAt(film, 2)));
+  const [part] = partsAt(film, 3);
+  return fetchedBeside(one, part, mapAt(0).at(PART_SECONDS).priority);
+}
+
+test("film of a higher priority than that at the distance is fetched before the rest of the index, film of a lower one after it",
+  { ...LIMIT }, async () => {
+    const { index, higher, lower } = await beforeTheLastPart();
+    assert.ok(higher.length > 0 && lower.length > 0);
+    assert.ok(higher.every(zone => zone.round < index), `the index in class ${index}, the film above it in ${higher.map(zone => zone.round)}`);
+    assert.ok(lower.every(zone => zone.round > index), `the index in class ${index}, the film below it in ${lower.map(zone => zone.round)}`);
+  });
+
+test("film of the priority of the film at the distance is in the same first class as the rest of the index", { ...LIMIT }, async () => {
+  const { index, same } = await beforeTheLastPart();
+  assert.ok(same.length > 0);
+  assert.deepEqual([...new Set(same.map(zone => zone.round))], [index]);
+});
+
+test("when the viewer plays on, the parts still missing move with them", { ...LIMIT }, async () => {
+  const { film, one } = await asked(0);
+  await one.arrive(spans(partsAt(film, 1)));
+  await one.arrive(spans(partsAt(film, 2)));
+  await one.viewerAt(8);
+  assert.equal(mapAt(8).at(8 + PART_SECONDS).priority, 98);
+  for (const part of partsAt(film, 3)) assertAsked(one, part, 98, PART_SECONDS);
+});
+
+test("after a seek past the parts held, the parts after the segment stand 18 s ahead of the new position",
+  { ...LIMIT }, async () => {
+    const { film, one } = await asked(8);
+    await one.viewerAt(16);
+    for (const part of partsAt(film, 1)) {
+      assert.ok(one.zonesOfPart(part).some(zone => zone.urgent === true && zone.priority === 100), "the part the segment on screen needs");
+    }
+    await one.arrive(spans(partsAt(film, 1)));
+    assert.equal(mapAt(16).at(16 + PART_SECONDS).priority, 98);
+    for (const part of partsAt(film, 3)) assertAsked(one, part, 98, PART_SECONDS);
+  });
+
+for (const [who, stays, distant] of [["the one ahead", 0, [98, 18]], ["the one behind", 20, [99, 4]]]) {
+  test(`film within 18 s of either viewer goes before the rest, and when ${who} leaves the price follows from the other`,
+    { ...LIMIT }, async () => {
+      const { film, one } = await asked(0);
+      await one.arrive(spans(partsAt(film, 1)));
+      await one.shows(mergeMaps([mapAt(0), mapAt(20)]));
+      // The segment at 24 s of the viewer at 20 s lacks the third part of the PCM stream.
+      const [, , lacked] = partsAt(film, 2);
+      assertAsked(one, lacked, 99, 4);
+      for (const part of partsAt(film, 3)) assertAsked(one, part, 98, PART_SECONDS);
+      const { index, higher } = fetchedBeside(one, partsAt(film, 3)[0], mapAt(0).at(PART_SECONDS).priority);
+      assert.ok(higher.length > 0);
+      assert.ok(higher.every(zone => zone.round < index), `the index in class ${index}, the film above it in ${higher.map(zone => zone.round)}`);
+      await one.viewerAt(stays);
+      assertAsked(one, lacked, ...distant);
+      for (const part of partsAt(film, 3)) assertAsked(one, part, 98, PART_SECONDS);
+    });
+}
+
+test("when the viewer nearest the missing part leaves, it is asked for at the other's price and the rest stays 18 s ahead",
+  { ...LIMIT }, async () => {
+    const film = filmOfFourParts();
+    const one = mapped(film, { missing: laterParts(film) });
+    await one.shows(mergeMaps([mapAt(0), mapAt(8)]));
+    for (const part of partsAt(film, 1)) assertAsked(one, part, 99, 4);
+    await one.viewerAt(0);
+    for (const part of partsAt(film, 1)) assertAsked(one, part, 98, 12);
+    for (const part of [2, 3].flatMap(at => partsAt(film, at))) assertAsked(one, part, 98, PART_SECONDS);
+  });
+
+test("while every viewer has yielded the rest has the segment's own priority, and stands 18 s ahead again when one plays",
+  { ...LIMIT }, async () => {
+    const { film, one } = await asked(0);
+    await one.arrive(spans(partsAt(film, 1)));
+    // A viewer who has long paused beside another: their whole map is yielded.
+    const paused = mapForViewer({ atSeconds: 0, durationSeconds: SECONDS, allowanceSeconds: 4, playing: false, viewerCount: 2, pauseSeconds: 600,
+      urgentReady: true });
+    assert.equal(paused.at(28).deferred, true);
+    await one.shows(paused);
+    for (const part of [2, 3].flatMap(at => partsAt(film, at))) assert.equal(priceOf(one, part)?.priority, paused.at(28).priority);
+    await one.viewerAt(0);
+    for (const part of [2, 3].flatMap(at => partsAt(film, at))) assertAsked(one, part, 98, PART_SECONDS);
+  });
+
+test("a film opened in its last parts asks for those before urgently, and for the last at its segment's priority", LIMIT, async () => {
+  const { film, one } = await asked(44);
+  for (const part of [1, 2].flatMap(at => partsAt(film, at))) {
+    assert.deepEqual([priceOf(one, part).priority, priceOf(one, part).urgent], [100, true]);
+  }
+  await one.arrive(spans([1, 2].flatMap(at => partsAt(film, at))));
+  for (const part of partsAt(film, 3)) assertAsked(one, part, mapAt(44).at(48).priority, 4);
 });

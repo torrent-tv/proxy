@@ -176,10 +176,19 @@ of parts the input holds, and 0 for a stream that is neither picture nor sound.
 `OriginalInput` writes them into the bytes it answers, from memory or from a file
 whole on disk; the stored bytes, which inputs with other counts share, stay as
 they are. The rest of the index is asked for by the download map: the first
-segment that is not urgent and not covered names all missing parts at its own
-priority, behind the film nearer to the viewer and before the film after it. An
-output whose reading lacks bytes is not asked again in the same pass, and the
-map of a native viewer leaves out what the index does not cover yet.
+segment that is not urgent and not covered names all missing parts. The parts it
+needs itself have its own priority. The rest stands a distance ahead of the
+nearest viewer, at the priority of the film there and never urgent: the seconds
+one part has covered so far in the stream whose parts are longest
+(`readAhead.partSeconds`). Film of a higher priority than that goes before the
+rest, film of the same priority is fetched together with it, and film of a lower
+one after it, wherever the film was opened and whatever parts have arrived.
+`DownloadMaps` works the place out from each map and keeps nothing. Where every
+viewer in front of the asking segment has yielded it, or no part states a
+distance, all parts have that segment's own priority. An output that lacks
+the index is not asked again in the same pass; an output that lacks bytes of the
+film is asked for every segment. The map of a native viewer leaves out what the
+index does not cover yet.
 AVI states no presentation time, so a picture whose codec may reorder is
 re-encoded rather than copied (`KeyframeTable.copyable`). Original-source input
 is enabled when every selected file can name its ranges this way, for fMP4 and

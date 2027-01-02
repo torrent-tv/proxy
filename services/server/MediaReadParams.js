@@ -105,6 +105,8 @@ export class MediaReadParams {
           await maps.metadata({ sourceKey, fileIndex, statement: metadataStatement, result,
             ...(statement === "chapters" ? { priority: 1, urgent: false, deadlineAt: null } : {}),
             ...(demand ? { priority: demand.priority, urgent: demand.urgent, deadlineAt: demand.deadlineAt, interval: demand, leadSeconds: demand.leadSeconds ?? 0 } : {}),
+            // The answer names all that is missing of the file's index, not only what the segment needs.
+            ...(result.readAhead ? { readAhead: result.readAhead } : {}),
             ...(readPriority?.requestId ? { priority: readPriority.rank, urgent: readPriority.urgent === true,
               deadlineAt: Number.isFinite(readPriority.deadlineAt) ? readPriority.deadlineAt : Number.POSITIVE_INFINITY,
               scope: "preparation" } : {}),

@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.125.5
+
+### Patch Changes
+
+- A large AVI film first gets what it needs to start and then the rest of its index, so a jump far ahead waits less.
+
 ## 2.125.4
 
 ### Patch Changes

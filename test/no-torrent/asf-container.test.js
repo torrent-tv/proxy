@@ -468,52 +468,63 @@ for (const [what, interval, number, streaming, through] of [
 
 const MAP_PIECE = 16 * 1024;
 
+/** The download map of an ASF film of which only what opening it reads is held, as a viewer at its start orders it. */
+async function mappedWithoutLaterPackets() {
+  const { bytes } = film();
+  const seconds = 30, each = 4;
+  let heldBelow = bytes.length, furthest = 0;
+  const readHeld = async (start, end) => {
+    furthest = Math.max(furthest, end);
+    return end < heldBelow ? bytes.subarray(start, end + 1) : null;
+  };
+  const containers = new ContainerOrchestrator();
+  // What opening the file reads: the header and the first picture. No packet after those is held.
+  const opening = { sourceKey: "asf", fileIndex: 0, fileSize: bytes.length, portionBytes: MAP_PIECE, readRange: readHeld };
+  assert.equal((await containers.inspect(opening, "tracks")).kind, "result");
+  assert.equal((await containers.inspect(opening, "media-info")).kind, "result");
+  heldBelow = furthest + 1;
+  assert.ok(heldBelow < bytes.length / 10, "only the start of the film is held");
+
+  const published = [], passes = [];
+  const reads = new MediaReadRequests({ read: (params, statement) => containers.inspect(params, statement),
+    failed: (_params, _statement, error) => { throw error; } });
+  const params = new MediaReadParams({
+    /* test-double: {"collaborator":"the torrent store: heldFile and the probes that read through it","reason":"unsafe-external","evidence":"the real store joins a swarm, which never runs on this machine (AGENTS.md, critical safety requirement)","preserves":"bytes that are not held are answered null and make the read need their range"} */
+    heldFile: () => ({ length: bytes.length, name: "film.wmv", offset: 0, portionBytes: MAP_PIECE, noteVideo() {}, readHeld }),
+    packetMemory: () => undefined, readProbe: async () => null, probePackets: async () => null, baseUrl: () => "http://127.0.0.1:9", observeWait() {},
+    reads, learnKeyframes() {}, formatOf: () => "asf", logger: recordingLogger(),
+    maps: { epoch: (...a) => maps.epoch(...a), wantsInterval: (...a) => maps.wantsInterval(...a), metadata: entry => maps.metadata(entry),
+      withdrawMetadata: (...a) => maps.withdrawMetadata(...a), refresh: (...a) => maps.refresh(...a) }
+  });
+  const timeline = new Timeline({ boundaries: Array.from({ length: Math.ceil(seconds / each) + 1 }, (_, at) => Math.min(seconds, at * each)),
+    cutGrid: "uniform" });
+  const played = [{ outputKey: "asf:picture", timeline, choices: [{ type: "video", index: 0, mode: "transcode" }], revision: 0,
+    sizes: () => new Map(), encodeSpeed: null, linkMbps: null, target: null }];
+  const resolution = new PlaybackResolution({
+    paramsFor: request => params.paramsFor(request), sourceRanges: new SegmentSourceRanges({ orchestrator: containers }), segmentReading,
+    playedOutputsOf: () => played, pieceLengthOf: () => MAP_PIECE, noteSegmentInput() {}, refresh: (...a) => maps.refresh(...a),
+    observeWait: (_source, _event, fields) => { if (fields.process === "P4.1" && fields.phase === "end") passes.at(-1)?.push(fields); },
+    logger: recordingLogger()
+  });
+  /* test-double: {"collaborator":"the torrent thread that is told the map","reason":"unsafe-external","evidence":"the real thread runs a torrent client, which never runs on this machine (AGENTS.md, critical safety requirement)","preserves":"a map is acknowledged as applied, as the thread answers"} */
+  const maps = new DownloadMaps({ publish: map => { published.push(map); return { appliedMs: 0 }; },
+    resolvePlayback: map => { passes.push([]); return resolution.resolve(map); }, logger: recordingLogger() });
+  const order = mapForViewer({ atSeconds: 0, durationSeconds: seconds, allowanceSeconds: 4, playing: true, viewerCount: 1, pauseSeconds: 0,
+    urgentReady: true });
+  await maps.playback({ sourceKey: "asf", fileIndex: 0, durationSeconds: seconds, zones: runsOf(order) });
+  await settle(20);
+  /** The same film's reads with all of it held, for an owner of its own. */
+  const withAllHeld = async read => {
+    const heldNow = heldBelow;
+    heldBelow = bytes.length;
+    try { return await read(); } finally { heldBelow = heldNow; }
+  };
+  return { published, passes, order, opening, timeline, seconds, each, withAllHeld };
+}
+
 test("one pass of the download map names the missing bytes of every segment of an ASF film none of whose later packets are held",
   { timeout: 30_000 }, async () => {
-    const { bytes } = film();
-    const seconds = 30, each = 4;
-    let heldBelow = bytes.length, furthest = 0;
-    const readHeld = async (start, end) => {
-      furthest = Math.max(furthest, end);
-      return end < heldBelow ? bytes.subarray(start, end + 1) : null;
-    };
-    const containers = new ContainerOrchestrator();
-    // What opening the file reads: the header and the first picture. No packet after those is held.
-    const opening = { sourceKey: "asf", fileIndex: 0, fileSize: bytes.length, portionBytes: MAP_PIECE, readRange: readHeld };
-    assert.equal((await containers.inspect(opening, "tracks")).kind, "result");
-    assert.equal((await containers.inspect(opening, "media-info")).kind, "result");
-    heldBelow = furthest + 1;
-    assert.ok(heldBelow < bytes.length / 10, "only the start of the film is held");
-
-    const published = [], passes = [];
-    const reads = new MediaReadRequests({ read: (params, statement) => containers.inspect(params, statement),
-      failed: (_params, _statement, error) => { throw error; } });
-    const params = new MediaReadParams({
-      /* test-double: {"collaborator":"the torrent store: heldFile and the probes that read through it","reason":"unsafe-external","evidence":"the real store joins a swarm, which never runs on this machine (AGENTS.md, critical safety requirement)","preserves":"bytes that are not held are answered null and make the read need their range"} */
-      heldFile: () => ({ length: bytes.length, name: "film.wmv", offset: 0, portionBytes: MAP_PIECE, noteVideo() {}, readHeld }),
-      packetMemory: () => undefined, readProbe: async () => null, probePackets: async () => null, baseUrl: () => "http://127.0.0.1:9", observeWait() {},
-      reads, learnKeyframes() {}, formatOf: () => "asf", logger: recordingLogger(),
-      maps: { epoch: (...a) => maps.epoch(...a), wantsInterval: (...a) => maps.wantsInterval(...a), metadata: entry => maps.metadata(entry),
-        withdrawMetadata: (...a) => maps.withdrawMetadata(...a), refresh: (...a) => maps.refresh(...a) }
-    });
-    const timeline = new Timeline({ boundaries: Array.from({ length: Math.ceil(seconds / each) + 1 }, (_, at) => Math.min(seconds, at * each)),
-      cutGrid: "uniform" });
-    const played = [{ outputKey: "asf:picture", timeline, choices: [{ type: "video", index: 0, mode: "transcode" }], revision: 0,
-      sizes: () => new Map(), encodeSpeed: null, linkMbps: null, target: null }];
-    const resolution = new PlaybackResolution({
-      paramsFor: request => params.paramsFor(request), sourceRanges: new SegmentSourceRanges({ orchestrator: containers }), segmentReading,
-      playedOutputsOf: () => played, pieceLengthOf: () => MAP_PIECE, noteSegmentInput() {}, refresh: (...a) => maps.refresh(...a),
-      observeWait: (_source, _event, fields) => { if (fields.process === "P4.1" && fields.phase === "end") passes.at(-1)?.push(fields); },
-      logger: recordingLogger()
-    });
-    /* test-double: {"collaborator":"the torrent thread that is told the map","reason":"unsafe-external","evidence":"the real thread runs a torrent client, which never runs on this machine (AGENTS.md, critical safety requirement)","preserves":"a map is acknowledged as applied, as the thread answers"} */
-    const maps = new DownloadMaps({ publish: map => { published.push(map); return { appliedMs: 0 }; },
-      resolvePlayback: map => { passes.push([]); return resolution.resolve(map); }, logger: recordingLogger() });
-    await maps.playback({ sourceKey: "asf", fileIndex: 0, durationSeconds: seconds,
-      zones: runsOf(mapForViewer({ atSeconds: 0, durationSeconds: seconds, allowanceSeconds: 4, playing: true, viewerCount: 1, pauseSeconds: 0,
-        urgentReady: true })) });
-    await settle(20);
-
+    const { published, passes, opening, timeline, seconds, each, withAllHeld } = await mappedWithoutLaterPackets();
     const segments = Array.from({ length: Math.ceil(seconds / each) }, (_, at) => at);
     assert.deepEqual(passes[0].map(pass => [pass.segment, pass.outcome]).sort(([a], [b]) => a - b),
       segments.map(segment => [segment, "source-packets-needs-ranges"]));
@@ -521,11 +532,10 @@ test("one pass of the download map names the missing bytes of every segment of a
     const named = published.at(-1).zones.filter(zone => zone.requestId !== undefined).flatMap(zone => rangesOfZone(zone));
     const distinct = new Set();
     const alone = new ContainerOrchestrator();
-    const heldNow = heldBelow;
-    heldBelow = bytes.length;
-    await alone.inspect(opening, "tracks");
-    const { value: info } = await alone.inspect(opening, "media-info");
-    heldBelow = heldNow;
+    const { value: info } = await withAllHeld(async () => {
+      await alone.inspect(opening, "tracks");
+      return alone.inspect(opening, "media-info");
+    });
     for (const segment of segments) {
       const source = timeline.sourceInterval(segment, segment, info.startTimeSeconds);
       const answer = await alone.inspect({ ...opening, packetInterval: { ...source, trackIds: [1] } }, "packets");
@@ -536,4 +546,13 @@ test("one pass of the download map names the missing bytes of every segment of a
       }
     }
     assert.ok(distinct.size > 1, "the segments lack different bytes");
+  });
+
+test("bytes of the film that a segment ahead lacks keep that segment's own priority, not the first asker's",
+  { timeout: 30_000 }, async () => {
+    const { published, order, seconds, each } = await mappedWithoutLaterPackets();
+    const asked = published.at(-1).zones.filter(zone => zone.requestId !== undefined).map(zone => zone.priority);
+    const last = order.at((Math.ceil(seconds / each) - 1) * each).priority;
+    assert.ok(last < order.at(each).priority, "the last segment is ordered after the first one ahead");
+    assert.equal(Math.min(...asked), last);
   });

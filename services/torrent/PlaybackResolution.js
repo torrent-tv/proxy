@@ -671,8 +671,9 @@ export class PlaybackResolution {
           whenBuilt: built => this.#refreshWhenBuilt(direct, built, map),
           intervalParams: () => {
             resolution.method = "container-index-fallback";
-            // The first segment that is not urgent and whose index is not here asks for all that is missing of the index, at its
-            // own priority (`AviIndex.cover`, torrent-tv/meta#503): behind the film near the viewer, before the film after it.
+            // The first segment that is not urgent and whose index is not here asks for all that is missing of the index
+            // (`AviIndex.cover`): what it needs itself at its own priority, the rest a fixed distance ahead of the viewer
+            // (`DownloadMaps`), together with the film of that priority (torrent-tv/meta#503).
             return this.#paramsFor({ ...address, ...intervalTrace,
               packetInterval: zone.urgent === false ? { ...interval, readAhead: true } : interval,
               requestId: `download:${map.sourceKey}:${map.fileIndex}:${zone.outputKey}:${zone.index}`,

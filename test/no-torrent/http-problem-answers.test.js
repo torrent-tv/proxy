@@ -16,6 +16,7 @@ import Fastify from "fastify";
 import { logger } from "../../utils/logger.js";
 import { PROBLEM_JSON, answersProblems, assertProblem, assertUnexpected, checkedReply } from "./helpers/problem-answers.js";
 import { codeOf, jsFilesUnder, sourceOf } from "./helpers/source-text.js";
+import { hashes, torrentFile } from "./helpers/torrent-file.js";
 import { ROUTES, appOfAllRoutes } from "./support/all-routes.js";
 
 const { takePlainErrors } = createRequire(import.meta.url)("./support/refuse-plain-errors.cjs");
@@ -43,6 +44,24 @@ test("the routes judged here are those the proxy registers", () => {
   const registered = [...sourceOf("server.js").matchAll(/\bapp\.(get|post|put|delete|patch|head|all|route)\(\s*"([^"]+)"/g)]
     .map(([, method, path]) => `${method.toUpperCase()} ${path}`);
   assert.deepEqual(ROUTES.map(({ method, path }) => `${method} ${path}`).sort(), registered.sort());
+});
+
+test("a registered synthetic source is visible only in its own route app", { timeout: 5000 }, async (t) => {
+  const fixture = torrentFile({ length: 100, pieceLength: 64, pieces: hashes(2) });
+  const sourceKey = `torrent:${fixture.infoHash}`;
+  const stats = `/api/sources/${encodeURIComponent(sourceKey)}/stats`;
+  const app = await appOfAllRoutes(t);
+  assertAnswer(await app.inject({ method: "POST", url: "/api/sources", payload: {} }), 400,
+    { detail: "sourceType and source are required." });
+  assertAnswer(await app.inject({ method: "GET", url: stats }), 404, { detail: "Source key was not found." });
+  const registered = await app.inject({ method: "POST", url: "/api/sources", payload: { sourceType: "torrent", source: fixture.source } });
+  assert.equal(registered.statusCode, 200, registered.payload);
+  assert.deepEqual(registered.json(), { sourceKey, playbackMapVersion: 1 });
+  const pending = await app.inject({ method: "GET", url: stats });
+  assert.equal(pending.statusCode, 202, pending.payload);
+  assert.deepEqual(pending.json(), { pending: true });
+  const other = await appOfAllRoutes(t);
+  assertAnswer(await other.inject({ method: "GET", url: stats }), 404, { detail: "Source key was not found." });
 });
 
 for (const { method, path, request, status } of ROUTES) {

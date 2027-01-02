@@ -20,7 +20,7 @@ const AT = 1_800_000_000_000;
  * The intents, and in `told` what was asked of the plan, the renditions and the quality budget, each with where the
  * viewer stood at that moment.
  */
-async function intentsOf(t) {
+async function intentsOf(t, { pieceOf = (seconds) => Math.floor(seconds / 4) } = {}) {
   t.mock.method(Date, "now", () => AT);
   const { createViewerIntents } = await import("../../services/server/viewer-intents.js");
   const outputs = new Map([PICTURE, STEP].map((id) => [id, { id }]));
@@ -40,7 +40,7 @@ async function intentsOf(t) {
     planSoon: () => { told.push(["plan"]); },
     invalidateWaits: (output) => { told.push(["wake", output]); },
     readsChapters: (sourceKey, fileIndex) => { read.push([sourceKey, fileIndex]); },
-    segmentAt: (output, seconds) => { assert.equal(output, outputs.get(PICTURE)); return Math.floor(seconds / 4); }
+    segmentAt: (output, seconds) => { assert.equal(output, outputs.get(PICTURE)); return pieceOf(seconds); }
   });
   /** A viewer on the picture, who stands at 8 s and plays, as their last report said. */
   const watching = (id = "one") => {
@@ -170,6 +170,16 @@ test("a seek that makes another file the selected one says so once the viewer is
   intents.subtitles("one", { fileIndex: 3, trackIndex: 1 });
   intents.subtitles("one", { off: true });
   assert.deepEqual(selected, []);
+});
+
+test("a report that puts a waiting viewer over a cut inside one second plans again (torrent-tv/meta#634, AC-F2.6)", async (t) => {
+  const { intents, told, watching } = await intentsOf(t, { pieceOf: (seconds) => (seconds < 10.385 ? 0 : 1) });
+  watching();
+  const waitsAt = (seconds) => intents.report("one", sessionReport(seconds, { playing: false, waiting: true }), AT);
+  waitsAt(10.2);
+  told.length = 0;
+  waitsAt(10.4);
+  assert.equal(told.filter(([name]) => name === "plan").length, 1);
 });
 
 test("the first report of a viewer who has no place yet plans the encoders (AC 3.2)", async (t) => {

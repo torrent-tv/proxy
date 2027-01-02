@@ -8,12 +8,13 @@ import assert from "node:assert/strict";
 import { PreparationReads } from "../../services/server/PreparationReads.js";
 import { SubtitleOrchestrator } from "../../services/media/SubtitleOrchestrator.js";
 import { PacketIndex } from "../../services/media/container/PacketIndex.js";
+import { preparationInterval } from "../../services/viewer/SourcePreparation.js";
 
 const viewer = (id, fileIndex, outputs = 0, position = 0) =>
   ({ id, source: { selectedFileIndex: fileIndex }, outputs: new Set(Array.from({ length: outputs }, (_, i) => i)), positionSeconds: () => position });
 
 function setup({ params = {}, accepts = () => true, viewers = [], answers = {}, nativeZones = ["zone"],
-  tracks = [{ type: "video", trackNumber: 1 }] } = {}) {
+  tracks = [{ type: "video", trackNumber: 1 }], intervalOf = null } = {}) {
   const calls = { params: null, maps: [], native: [], record: [], inspected: [], result: [], bytes: [], planned: 0, interval: [], nativeIn: [] };
   const preparation = {
     accepts: work => accepts(work),
@@ -36,7 +37,7 @@ function setup({ params = {}, accepts = () => true, viewers = [], answers = {}, 
     fileLengthOf: () => 5000,
     viewersOf: () => viewers,
     segmentSeconds: 6,
-    preparationInterval: (role, from, seconds) => { calls.interval.push([role, from, seconds]); return { from, to: from + seconds }; },
+    preparationInterval: intervalOf ?? ((role, from, seconds) => { calls.interval.push([role, from, seconds]); return { from, to: from + seconds }; }),
     segmentInputs: () => ({ forInterval: interval => ({ kind: "result", ranges: [[interval.from, interval.to]] }) }),
     nativeMaps: {
       packets: async input => { calls.nativeIn.push(["packets", input]); return nativeZones; },
@@ -114,6 +115,13 @@ test("a packet read asks the media info and sets the interval from the least adv
   assert.deepEqual(calls.interval, [["source-first", 13, 6]]);
 });
 
+test("a packet read made for one viewer sets the interval from that viewer's place", async () => {
+  const viewers = [viewer("a", 0, 0, 30), viewer("b", 0, 0, 12)];
+  const { calls, reads, preparation } = setup({ viewers, answers: { "source-navigation": { kind: "result", value: false } } });
+  await reads.inspect(work({ statement: "packets", role: "source-first", ownerId: "a" }), preparation);
+  assert.deepEqual(calls.interval, [["source-first", 31, 6]]);
+});
+
 test("a work with no native input publishes nothing", async () => {
   const { calls, reads, preparation } = setup();
   assert.equal(await reads.publishNative(work(), preparation), undefined);
@@ -150,9 +158,11 @@ test("a work withdrawn while the zones were computed publishes nothing", async (
 
 /** A packet read of the subtitle a viewer at 0 s chose, answered with `index`: the stretch read is 1 to 7 s on the file's clock. */
 async function subtitlePacketRead(index, accepts) {
-  const { calls, reads, preparation } = setup({ accepts, viewers: [viewer("a", 0)],
+  const { calls, reads, preparation } = setup({ accepts, viewers: [viewer("a", 0)], intervalOf: preparationInterval,
     tracks: [{ type: "subtitle", trackNumber: 5, declaredIndex: 2, isTextBased: () => true }] });
-  const one = work({ statement: "packets", role: "subtitle-embedded", selected: undefined, ownerId: "a", ownerFileIndex: 0, trackIndex: 2 });
+  // Two segments of 3 s from 0 s, on the viewer's clock.
+  const one = work({ statement: "packets", role: "subtitle-embedded", selected: undefined, ownerId: "a", ownerFileIndex: 0, trackIndex: 2,
+    window: preparationInterval("subtitle-embedded", 0, 3) });
   await reads.inspect(one, preparation);
   return { calls, one, answer: () => calls.params.onReadResult("packets", { kind: "result", value: index }, {}) };
 }

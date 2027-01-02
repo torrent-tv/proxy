@@ -1,3 +1,5 @@
+import { PLAYER_SEEK_TOLERANCE_SECONDS } from "./playback-readiness.js";
+
 /**
  * How many segments ahead of the viewer a chosen embedded subtitle is read at least.
  *
@@ -127,7 +129,7 @@ export class SourcePreparation {
     if (work.selected && work.statement === "packets" &&
       work.positions !== this.#positionsFor(work.sourceKey, work.fileIndex, work.ownerId, opening)) return null;
     if (work.role === "subtitle-embedded" && ["packets", "subtitle-cues"].includes(work.statement) &&
-      work.positions !== this.#subtitlePlaceOf(work.sourceKey, work.fileIndex, work.ownerId).positions) return null;
+      !this.#windowHoldsViewer(work)) return null;
     const owners = this.#viewers.forSource(work.sourceKey).filter(viewer => {
       if (work.ownerId !== undefined && viewer.id !== work.ownerId) return false;
       if (work.role === "subtitle-embedded" && (viewer.subtitle?.fileIndex !== work.fileIndex ||
@@ -172,7 +174,7 @@ export class SourcePreparation {
   }
 
   /**
-   * Whether the subtitle this viewer chose has been read where they stand.
+   * Whether the subtitle this viewer chose has been read in a window that holds them.
    *
    * Playback readiness waits on this (`subtitle-readiness.js`), so every way
    * the read can END must answer it, and a refusal is one of them. The cues
@@ -188,12 +190,11 @@ export class SourcePreparation {
   subtitleReadyFor(viewer) {
     const selection = viewer.subtitle;
     if (!selection || this.#isRefusedSubtitle(viewer)) return true;
-    const positions = () => this.#subtitlePlaceOf(selection.sourceKey, selection.fileIndex, viewer.id).positions;
     return [...this.#worksOf(selection.sourceKey, selection.fileIndex)].some(work =>
       ["result", "terminal"].includes(work.result) &&
       (selection.trackIndex === null ? work.statement === "subtitle-file" && work.ownerFileIndex === viewer.source.selectedFileIndex
         : work.role === "subtitle-embedded" && work.ownerId === viewer.id && work.trackIndex === selection.trackIndex &&
-          (work.positions === undefined || work.positions === positions()) &&
+          (work.positions === undefined || this.#windowHoldsViewer(work)) &&
           (work.statement === "subtitle-cues" || work.result === "terminal")));
   }
 
@@ -310,24 +311,53 @@ export class SourcePreparation {
       .map(viewer => [viewer.id, viewer.position?.seconds ?? 0]).sort((left, right) => left[0].localeCompare(right[0])));
   }
 
+  #viewerOf(sourceKey, fileIndex, viewerId) {
+    return this.#viewers.forSource(sourceKey)
+      .find(person => person.id === viewerId && person.source.selectedFileIndex === fileIndex);
+  }
+
   /**
-   * Where the viewer of a chosen embedded subtitle stands, as the identity of its reads.
+   * Where the viewer of a chosen embedded subtitle stands: the identity of a read made now,
+   * and the window it covers. The packet read asks once, when it is made, and the cue read
+   * takes the answer from it, so that both are read in one window.
    *
-   * The end of their piece is asked for at every call and is part of the identity only when
-   * more than one segment of the piece is left, which is when it makes the window longer: an
-   * output that appears then asks for a new read of a viewer who has not moved, and one
-   * whose pieces are a segment long does not.
+   * The end of their piece is part of the identity only when more than one segment of the
+   * piece is left, which is when it makes the window longer. Whether a read still counts is
+   * not asked of the identity but of the window (`#windowHoldsViewer`).
    *
-   * @returns {{ positions: string, pieceEnd: number | null }}
+   * @returns {{ positions: string, pieceEnd: number | null, window?: { from: number, to: number } }}
    */
   #subtitlePlaceOf(sourceKey, fileIndex, viewerId) {
-    const viewer = this.#viewers.forSource(sourceKey)
-      .find(person => person.id === viewerId && person.source.selectedFileIndex === fileIndex);
+    const viewer = this.#viewerOf(sourceKey, fileIndex, viewerId);
     if (!viewer) return { positions: "[]", pieceEnd: null };
     const seconds = viewer.position?.seconds ?? 0;
     const end = this.#pieceEndFor(viewer, fileIndex, seconds);
     const pieceEnd = end !== null && end - seconds > this.#segmentSeconds ? end : null;
-    return { positions: JSON.stringify(pieceEnd === null ? [viewer.id, seconds] : [viewer.id, seconds, pieceEnd]), pieceEnd };
+    return { positions: JSON.stringify(pieceEnd === null ? [viewer.id, seconds] : [viewer.id, seconds, pieceEnd]), pieceEnd,
+      window: preparationInterval("subtitle-embedded", seconds, this.#segmentSeconds, end) };
+  }
+
+  /**
+   * Whether the viewer of a read of a chosen embedded subtitle stands in its window and the
+   * window reaches a segment past the end of the piece they are in, or past them where no
+   * piece is known. The page reports the place of a seek again in microseconds, so the
+   * position a read was made for is not compared exactly (torrent-tv/meta#634). An output
+   * with long pieces that appears later can end the piece past the window, which then asks
+   * for a new read of a viewer who has not moved.
+   */
+  #windowHoldsViewer({ sourceKey, fileIndex, ownerId, window }) {
+    const viewer = this.#viewerOf(sourceKey, fileIndex, ownerId);
+    if (!viewer || !window) return false;
+    const seconds = viewer.position?.seconds ?? 0;
+    return seconds >= window.from - PLAYER_SEEK_TOLERANCE_SECONDS &&
+      window.to >= (this.#pieceEndFor(viewer, fileIndex, seconds) ?? seconds) + this.#segmentSeconds;
+  }
+
+  /** The kept read of this statement for the same viewer and track whose window still holds them. */
+  #heldSubtitleRead({ sourceKey, fileIndex, statement, ownerId, trackIndex }) {
+    return [...this.#worksOf(sourceKey, fileIndex)].find(work => work.role === "subtitle-embedded" &&
+      work.statement === statement && work.ownerId === ownerId && work.trackIndex === trackIndex &&
+      this.#windowHoldsViewer(work));
   }
 
   result(work, result) {
@@ -420,7 +450,9 @@ export class SourcePreparation {
           const packets = this.#request({ sourceKey, ...file, statement: "packets", order: files.length + order });
           await this.#read(packets);
           if (file.role === "subtitle-embedded" && packets.result === "result") {
-            await this.#read(this.#request({ sourceKey, ...file, statement: "subtitle-cues", order: files.length + order }));
+            const { positions, window } = packets;
+            await this.#read(this.#request({ sourceKey, ...file, statement: "subtitle-cues", order: files.length + order,
+              positions, window }));
           }
         }
       }
@@ -432,12 +464,14 @@ export class SourcePreparation {
     if (address.selected && address.statement === "packets") {
       address = { ...address, positions: this.#positionsFor(address.sourceKey, address.fileIndex, address.ownerId) };
     }
-    if (address.role === "subtitle-embedded" && ["packets", "subtitle-cues"].includes(address.statement)) {
+    const windowed = address.role === "subtitle-embedded" && ["packets", "subtitle-cues"].includes(address.statement);
+    // The cue read states the place of the packet read it follows; a packet read states none and gets one here.
+    if (windowed && !address.window) {
       address = { ...address, ...this.#subtitlePlaceOf(address.sourceKey, address.fileIndex, address.ownerId) };
     }
     const key = JSON.stringify([address.sourceKey, address.fileIndex, address.statement, address.selected ?? null,
       address.ownerFileIndex ?? null, address.role ?? null, address.positions ?? null, address.ownerId ?? null, address.trackIndex ?? null]);
-    let work = this.#work.get(key);
+    let work = this.#work.get(key) ?? (windowed ? this.#heldSubtitleRead(address) : undefined);
     if (work && work.order !== address.order) {
       work.order = address.order;
       const demand = this.demandFor(work);

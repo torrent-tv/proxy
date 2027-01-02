@@ -123,21 +123,25 @@ export class PreparationReads {
     if ((work.statement === "packets" && (work.role !== "source-rest" || originalRanges)) || work.role === "subtitle-embedded" && work.statement === "subtitle-cues") {
       const info = await this.#containers.inspect({ ...params, onReadResult: undefined }, "media-info");
       if (info.kind !== "result") return info;
-      const positions = this.#viewersOf(work.sourceKey)
-        .filter(viewer => viewer.source.selectedFileIndex === work.fileIndex &&
-          (work.ownerId === undefined || viewer.id === work.ownerId))
-        .map(viewer => viewer.positionSeconds() ?? 0);
       const start = Number(info.value?.startTimeSeconds) || 0;
-      const from = (positions.length ? Math.min(...positions) : 0) + start;
-      const pieceEnd = typeof work.pieceEnd === "number" ? work.pieceEnd + start : null;
-      params.packetInterval = this.#preparationInterval(work.role, from, this.#segmentSeconds, pieceEnd);
       if (work.role === "subtitle-embedded") {
+        // The window is the one the work was made with: the viewer has played on since their last report.
+        params.packetInterval = { from: work.window.from + start, to: work.window.to + start };
         const tracks = await this.#containers.containerFor(params).then(container => container.readTracks());
         const track = tracks.find(track => track.type === "subtitle" && track.declaredIndex === work.trackIndex);
         if (!track || track.isTextBased?.() !== true) return { kind: "terminal", reason: "subtitle-track-not-supported" };
-        if (pieceEnd !== null && work.statement === "packets") this.#noteWindow(work, params.packetInterval, start);
+        if (typeof work.pieceEnd === "number" && work.statement === "packets") {
+          this.#noteWindow(work, params.packetInterval, start);
+        }
         params.packetInterval.trackIds = [track.trackNumber];
         params.subtitleTrackIndex = work.trackIndex;
+      } else {
+        const positions = this.#viewersOf(work.sourceKey)
+          .filter(viewer => viewer.source.selectedFileIndex === work.fileIndex &&
+            (work.ownerId === undefined || viewer.id === work.ownerId))
+          .map(viewer => viewer.positionSeconds() ?? 0);
+        const from = (positions.length ? Math.min(...positions) : 0) + start;
+        params.packetInterval = this.#preparationInterval(work.role, from, this.#segmentSeconds);
       }
     }
     params.onReadResult = async (statement, result, revision) => {

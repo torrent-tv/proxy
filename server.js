@@ -927,7 +927,11 @@ export async function startProxyServer({
 
   // What each viewer's page says of its viewing and what it is answered: the data channel brings the events.
   const viewerIntents = createViewerIntents({ outputs, viewers, renditions, quality, viewerRequests,
-    planSoon: () => encodeRuns.planEncodersSoon(),
+    planSoon: () => {
+      encodeRuns.planEncodersSoon();
+      // A report can put a viewer in another piece and leave the map, and so the preparation, as it was.
+      void sourcePreparation.refresh();
+    },
     segmentAt: (output, seconds) => {
       // A cut table not built yet has no pieces to move between.
       try { return outputTimes.segmentIndexForTime(output, seconds); } catch { return null; }

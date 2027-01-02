@@ -782,6 +782,117 @@
       "reason": "unsafe-external",
       "evidence": "Real boundWebAddresses and DescriptionRoom over synthetic description bytes, completion routed to promise rather than real torrent owner.",
       "preserves": "Published metadata identity/acceptance and bounded memory for parts."
+    },
+    {
+      "id": "proxy-subtitle-window-clock",
+      "status": "verified-retain",
+      "owner": [
+        {
+          "path": "test/no-torrent/subtitle-window-pieces.test.js",
+          "anchor": "test(`windows of a film of ${durationSeconds} s, cut at 4 s",
+          "bytes": 170,
+          "sha256": "a1b75c285d6c65db90f43cdf387479aff6b8f74363373915439be8c68b3b1d10"
+        },
+        {
+          "path": "test/no-torrent/subtitle-window-pieces.test.js",
+          "anchor": "test(`no second played is missed: ${pieces}`",
+          "bytes": 120,
+          "sha256": "c27656aa5256f3b9a29f160d76d506526b4b18a86133f2dc8421857e275ea109"
+        },
+        {
+          "path": "test/no-torrent/subtitle-window-pieces.test.js",
+          "anchor": "test(\"a pass between two reports asks for nothing again while the picture plays on\"",
+          "bytes": 157,
+          "sha256": "a9108c53b7627b7d1ee148d65a48dc3dbcb43e730e48e9dc48e9bb4c05ca2a13"
+        },
+        {
+          "path": "test/no-torrent/subtitle-window-pieces.test.js",
+          "anchor": "t.mock.timers.enable({ apis: [\"Date\"], now: 1_000_000 });\n    const film = openFilm();\n    const viewer = film.opens(\"viewer\", 5);\n    await film.reports(viewer, film.outputAppears(\"viewer\", []), 5, 30);\n    t.mock.timers.tick(played);",
+          "bytes": 235,
+          "sha256": "ae6804ff4abd2667d4664d3963d95d102374f3a9f30545c6c65e77cf83f82214"
+        },
+        {
+          "path": "test/no-torrent/subtitle-window-pieces.test.js",
+          "anchor": "t.mock.timers.enable({ apis: [\"Date\"], now: 1_000_000 });\n      const film = openFilm({ startSeconds });",
+          "bytes": 104,
+          "sha256": "6e25dfdfd744c512a0f802807f6053add29da74aac5deea818a8bb7f4406b3ec"
+        },
+        {
+          "path": "test/no-torrent/subtitle-window-pieces.test.js",
+          "anchor": "t.mock.timers.enable({ apis: [\"Date\"], now: 1_000_000 });\n    const index = new PacketIndex();",
+          "bytes": 94,
+          "sha256": "620c365f023a435a98e653b232c8138b3766c0a6cf7d73d490fc9656a98980da"
+        }
+      ],
+      "components": [
+        {
+          "path": "services/viewer/Viewer.js",
+          "anchor": "  positionSeconds(now = Date.now()) {",
+          "bytes": 383,
+          "sha256": "58874f5350e8b12e7f1740ebb70b0a76ab6fd80e8dbd0f7244a9e7d36013b6d3"
+        }
+      ],
+      "sites": [
+        {
+          "owner": 0,
+          "fingerprint": "7536240ebb1c9e1a492ecdef757f096d95365dc1c19f30a3ca253dfb67fb1143",
+          "count": 1
+        },
+        {
+          "owner": 1,
+          "fingerprint": "7536240ebb1c9e1a492ecdef757f096d95365dc1c19f30a3ca253dfb67fb1143",
+          "count": 1
+        },
+        {
+          "owner": 2,
+          "fingerprint": "7536240ebb1c9e1a492ecdef757f096d95365dc1c19f30a3ca253dfb67fb1143",
+          "count": 1
+        },
+        {
+          "owner": 3,
+          "fingerprint": "7536240ebb1c9e1a492ecdef757f096d95365dc1c19f30a3ca253dfb67fb1143",
+          "count": 1
+        },
+        {
+          "owner": 4,
+          "fingerprint": "7536240ebb1c9e1a492ecdef757f096d95365dc1c19f30a3ca253dfb67fb1143",
+          "count": 1
+        },
+        {
+          "owner": 5,
+          "fingerprint": "7536240ebb1c9e1a492ecdef757f096d95365dc1c19f30a3ca253dfb67fb1143",
+          "count": 1
+        }
+      ],
+      "collaborator": "the wall clock (Date)",
+      "reason": "uncontrolled-nondeterminism",
+      "evidence": "Viewer.positionSeconds() reads Date.now() unless a time is passed, and the cases state what is read a given time after a report, while the picture has played on.",
+      "preserves": "Real report intake, position extrapolation, preparation and reads, over a clock that moves only where the case moves it."
+    },
+    {
+      "id": "proxy-viewer-intents-clock",
+      "status": "verified-retain",
+      "owner": [
+        {
+          "path": "test/no-torrent/viewer-intents.test.js",
+          "anchor": "  t.mock.method(Date, \"now\", () => AT);",
+          "bytes": 39,
+          "sha256": "8abf5bef090e6df0267b649fb64242066c8edd871a373025cb09a606b402b996"
+        }
+      ],
+      "components": [
+        {
+          "path": "services/server/viewer-intents.js",
+          "anchor": "    report(viewerId, report, receivedAt, evidence) {",
+          "bytes": 221,
+          "sha256": "8545c7092f16fb030f2df9bd98f32e444fbaf8ded9ddf7939ae89cc0b73ebd29"
+        }
+      ],
+      "sites": [],
+      "collaborator": "the wall clock (Date.now)",
+      "reason": "uncontrolled-nondeterminism",
+      "evidence": "createViewerIntents takes no clock and report() reads Date.now(); the cases assert a pause dated by that reading.",
+      "preserves": "The real viewer intents and registry of viewers date what a report changes."
     }
   ],
   "pendingFiles": [
@@ -8929,15 +9040,9 @@
     },
     {
       "path": "test/no-torrent/mp4-cue-work.test.js",
-      "blob": "09ccffdbc15899d73dbb93b74eda00adb241d8b5",
+      "blob": "49cdbdfeee22e922e7d9fe431383e33f151b113a",
       "mode": "100644",
-      "direct": [
-        {
-          "classification": "unmapped",
-          "fingerprint": "633b77ae1648a9bc183b2a95cb731dc8a32ff3f4ea8f18e84f441c8bb73b156b",
-          "count": 4
-        }
-      ],
+      "direct": [],
       "leads": [
         {
           "id": "lead-1878a7be42472aacf841452c078b6ad1",
@@ -8958,7 +9063,43 @@
             ]
           },
           "owners": [],
-          "disposition": null
+          "disposition": {
+            "blob": "49cdbdfeee22e922e7d9fe431383e33f151b113a",
+            "items": [
+              {
+                "id": "torrent-ports",
+                "kind": "retained-manual",
+                "evidence": "packetsOf answers paramsFor, fileLengthOf and maps; server.js answers each from a torrent of the torrent pool, and no torrent is started on this machine.",
+                "collaborator": "MediaReadParams, file lengths, DownloadMaps",
+                "preserves": "The real reads keep the packets of the real packet index, read by the real container.",
+                "reason": "unsafe-external",
+                "source": {
+                  "path": "test/no-torrent/mp4-cue-work.test.js",
+                  "blob": "49cdbdfeee22e922e7d9fe431383e33f151b113a",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/mp4-cue-work.test.js",
+                      "anchor": "paramsFor: async () => (params = {}),",
+                      "bytes": 37,
+                      "sha256": "9c9c296237c2c9b5d5e7ca4898362ee9972d5d34ab51020f97cebd7ecbaaf536"
+                    },
+                    {
+                      "path": "test/no-torrent/mp4-cue-work.test.js",
+                      "anchor": "fileLengthOf: () => end,",
+                      "bytes": 24,
+                      "sha256": "44ed1c7af53b6baa951f92733ffaa5153ff826686a36d57457b8d47f9080f21b"
+                    },
+                    {
+                      "path": "test/no-torrent/mp4-cue-work.test.js",
+                      "anchor": "maps: { metadata: async () => {} }",
+                      "bytes": 34,
+                      "sha256": "d7827078aa30759f374e05e1a5fa62f4f5c34ad52f207b4aceaebcaecb593431"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
         },
         {
           "id": "lead-c1e5d26e1a0280ecc25468043aa9450c",
@@ -8979,7 +9120,43 @@
             ]
           },
           "owners": [],
-          "disposition": null
+          "disposition": {
+            "blob": "49cdbdfeee22e922e7d9fe431383e33f151b113a",
+            "items": [
+              {
+                "id": "torrent-ports",
+                "kind": "retained-manual",
+                "evidence": "packetsOf answers paramsFor, fileLengthOf and maps; server.js answers each from a torrent of the torrent pool, and no torrent is started on this machine.",
+                "collaborator": "MediaReadParams, file lengths, DownloadMaps",
+                "preserves": "The real reads keep the packets of the real packet index, read by the real container.",
+                "reason": "unsafe-external",
+                "source": {
+                  "path": "test/no-torrent/mp4-cue-work.test.js",
+                  "blob": "49cdbdfeee22e922e7d9fe431383e33f151b113a",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/mp4-cue-work.test.js",
+                      "anchor": "paramsFor: async () => (params = {}),",
+                      "bytes": 37,
+                      "sha256": "9c9c296237c2c9b5d5e7ca4898362ee9972d5d34ab51020f97cebd7ecbaaf536"
+                    },
+                    {
+                      "path": "test/no-torrent/mp4-cue-work.test.js",
+                      "anchor": "fileLengthOf: () => end,",
+                      "bytes": 24,
+                      "sha256": "44ed1c7af53b6baa951f92733ffaa5153ff826686a36d57457b8d47f9080f21b"
+                    },
+                    {
+                      "path": "test/no-torrent/mp4-cue-work.test.js",
+                      "anchor": "maps: { metadata: async () => {} }",
+                      "bytes": 34,
+                      "sha256": "d7827078aa30759f374e05e1a5fa62f4f5c34ad52f207b4aceaebcaecb593431"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
         }
       ]
     },
@@ -12257,7 +12434,7 @@
     },
     {
       "path": "test/no-torrent/preparation-reads.test.js",
-      "blob": "63348703791d7b27b678cf8e3fa206fc7dfb9d47",
+      "blob": "8519ccabaae5465ea2463b0a8ee49b17adf2a2d4",
       "mode": "100644",
       "direct": [],
       "leads": [
@@ -12280,7 +12457,43 @@
             ]
           },
           "owners": [],
-          "disposition": null
+          "disposition": {
+            "blob": "8519ccabaae5465ea2463b0a8ee49b17adf2a2d4",
+            "items": [
+              {
+                "id": "torrent-ports",
+                "kind": "retained-manual",
+                "evidence": "setup answers paramsFor, fileLengthOf and maps; server.js answers each from a torrent of the torrent pool, and no torrent is started on this machine.",
+                "collaborator": "MediaReadParams, file lengths, DownloadMaps",
+                "preserves": "The real PreparationReads decides what is read, over which window, and what it publishes.",
+                "reason": "unsafe-external",
+                "source": {
+                  "path": "test/no-torrent/preparation-reads.test.js",
+                  "blob": "8519ccabaae5465ea2463b0a8ee49b17adf2a2d4",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/preparation-reads.test.js",
+                      "anchor": "paramsFor: async () => (params === null ? null :",
+                      "bytes": 48,
+                      "sha256": "ea6b97bf559a4ae03a14d098240d7fab17fb36b25dd94ebd67c7fecda02900e6"
+                    },
+                    {
+                      "path": "test/no-torrent/preparation-reads.test.js",
+                      "anchor": "fileLengthOf: () => 5000,",
+                      "bytes": 25,
+                      "sha256": "9d0d04f66c0560095a8f0edf413678aef342a424cce8b11bc5d1342d5f9b930b"
+                    },
+                    {
+                      "path": "test/no-torrent/preparation-reads.test.js",
+                      "anchor": "maps: { metadata: async entry => { calls.maps.push(entry); }",
+                      "bytes": 60,
+                      "sha256": "43dd522401df1827f4d526ad0375b5c24290e337e6dba820808a1ddff758d5c2"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
         },
         {
           "id": "lead-ad6a942fdb06f78adeeee7e8843e4e5f",
@@ -12301,7 +12514,43 @@
             ]
           },
           "owners": [],
-          "disposition": null
+          "disposition": {
+            "blob": "8519ccabaae5465ea2463b0a8ee49b17adf2a2d4",
+            "items": [
+              {
+                "id": "torrent-ports",
+                "kind": "retained-manual",
+                "evidence": "setup answers paramsFor, fileLengthOf and maps; server.js answers each from a torrent of the torrent pool, and no torrent is started on this machine.",
+                "collaborator": "MediaReadParams, file lengths, DownloadMaps",
+                "preserves": "The real PreparationReads decides what is read, over which window, and what it publishes.",
+                "reason": "unsafe-external",
+                "source": {
+                  "path": "test/no-torrent/preparation-reads.test.js",
+                  "blob": "8519ccabaae5465ea2463b0a8ee49b17adf2a2d4",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/preparation-reads.test.js",
+                      "anchor": "paramsFor: async () => (params === null ? null :",
+                      "bytes": 48,
+                      "sha256": "ea6b97bf559a4ae03a14d098240d7fab17fb36b25dd94ebd67c7fecda02900e6"
+                    },
+                    {
+                      "path": "test/no-torrent/preparation-reads.test.js",
+                      "anchor": "fileLengthOf: () => 5000,",
+                      "bytes": 25,
+                      "sha256": "9d0d04f66c0560095a8f0edf413678aef342a424cce8b11bc5d1342d5f9b930b"
+                    },
+                    {
+                      "path": "test/no-torrent/preparation-reads.test.js",
+                      "anchor": "maps: { metadata: async entry => { calls.maps.push(entry); }",
+                      "bytes": 60,
+                      "sha256": "43dd522401df1827f4d526ad0375b5c24290e337e6dba820808a1ddff758d5c2"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
         }
       ]
     },
@@ -12798,7 +13047,7 @@
     },
     {
       "path": "test/no-torrent/progress-subtitle-prerequisite.test.js",
-      "blob": "2b65c957874b5ba92391abe28e3556085e2d873c",
+      "blob": "76fd1290b7363215401c870f1d7174b651e1cdfb",
       "mode": "100644",
       "direct": [],
       "leads": [
@@ -12821,7 +13070,88 @@
             ]
           },
           "owners": [],
-          "disposition": null
+          "disposition": {
+            "blob": "76fd1290b7363215401c870f1d7174b651e1cdfb",
+            "items": [
+              {
+                "id": "preparation-interval",
+                "kind": "removed",
+                "evidence": "The traced preparation takes the real preparationInterval in place of one segment from the viewer.",
+                "collaborator": "preparationInterval",
+                "preserves": "The real window of a chosen subtitle decides which lines the traced read hands on.",
+                "source": {
+                  "path": "test/no-torrent/progress-subtitle-prerequisite.test.js",
+                  "blob": "2b65c957874b5ba92391abe28e3556085e2d873c",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/progress-subtitle-prerequisite.test.js",
+                      "anchor": "preparationInterval: (_role, from, seconds) => ({ from, to: from + seconds }),",
+                      "bytes": 78,
+                      "sha256": "8447c1779fef5c869569879ab6864c25f0aca02dfa99b084a0d1e7c8edffe94b"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "torrent-ports",
+                "kind": "retained-manual",
+                "evidence": "tracedPreparation answers paramsFor, fileLengthOf, candidatesFor and maps; server.js answers each from a torrent of the torrent pool, and no torrent is started on this machine.",
+                "collaborator": "MediaReadParams, the torrent content list and file lengths, DownloadMaps",
+                "preserves": "The real preparation, reads, viewers and cue read make the traced rows.",
+                "reason": "unsafe-external",
+                "source": {
+                  "path": "test/no-torrent/progress-subtitle-prerequisite.test.js",
+                  "blob": "76fd1290b7363215401c870f1d7174b651e1cdfb",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/progress-subtitle-prerequisite.test.js",
+                      "anchor": "paramsFor: async ({ fileIndex }) => ({ sourceKey: SOURCE, fileIndex,",
+                      "bytes": 68,
+                      "sha256": "c38b59a05a86a39f89916a4468e878e9ab2cad8e6e0c6c157d8dba2624d5eb22"
+                    },
+                    {
+                      "path": "test/no-torrent/progress-subtitle-prerequisite.test.js",
+                      "anchor": "fileLengthOf: () => 100_000_000,",
+                      "bytes": 32,
+                      "sha256": "0ba8d5caf9d3a8b43b2ddaeeb1172530d8552db16c240683ee353a4f3420c125"
+                    },
+                    {
+                      "path": "test/no-torrent/progress-subtitle-prerequisite.test.js",
+                      "anchor": "    candidatesFor: async () => [0],\n    segmentSeconds: 4,",
+                      "bytes": 58,
+                      "sha256": "a976f9bbccfaf724f444c9d83a0ecae24175286a24e20ce1bc5cdaabe256d39b"
+                    },
+                    {
+                      "path": "test/no-torrent/progress-subtitle-prerequisite.test.js",
+                      "anchor": "maps: { metadata: async () => {}, native: async () => {} },",
+                      "bytes": 59,
+                      "sha256": "c86d9d5ce3bb15eea242d846c070759793a95377e8b498dc811f7b23dfcb012c"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "service-clock",
+                "kind": "retained-manual",
+                "evidence": "The cue read times itself with performance.now(), and the cases assert its service time at a stated cost a packet.",
+                "collaborator": "performance.now",
+                "preserves": "The real cue read measures a time that moves only by the stated cost of each packet.",
+                "reason": "uncontrolled-nondeterminism",
+                "source": {
+                  "path": "test/no-torrent/progress-subtitle-prerequisite.test.js",
+                  "blob": "76fd1290b7363215401c870f1d7174b651e1cdfb",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/progress-subtitle-prerequisite.test.js",
+                      "anchor": "t.mock.method(performance, \"now\", () => now);",
+                      "bytes": 45,
+                      "sha256": "09299e76f47b02f0094a80a96abf6eaa0d32ae9c18423bceb8e876c979ec44a7"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
         },
         {
           "id": "lead-9f32ed59a0c009b7055ab8c7f94e31b8",
@@ -12842,7 +13172,88 @@
             ]
           },
           "owners": [],
-          "disposition": null
+          "disposition": {
+            "blob": "76fd1290b7363215401c870f1d7174b651e1cdfb",
+            "items": [
+              {
+                "id": "preparation-interval",
+                "kind": "removed",
+                "evidence": "The traced preparation takes the real preparationInterval in place of one segment from the viewer.",
+                "collaborator": "preparationInterval",
+                "preserves": "The real window of a chosen subtitle decides which lines the traced read hands on.",
+                "source": {
+                  "path": "test/no-torrent/progress-subtitle-prerequisite.test.js",
+                  "blob": "2b65c957874b5ba92391abe28e3556085e2d873c",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/progress-subtitle-prerequisite.test.js",
+                      "anchor": "preparationInterval: (_role, from, seconds) => ({ from, to: from + seconds }),",
+                      "bytes": 78,
+                      "sha256": "8447c1779fef5c869569879ab6864c25f0aca02dfa99b084a0d1e7c8edffe94b"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "torrent-ports",
+                "kind": "retained-manual",
+                "evidence": "tracedPreparation answers paramsFor, fileLengthOf, candidatesFor and maps; server.js answers each from a torrent of the torrent pool, and no torrent is started on this machine.",
+                "collaborator": "MediaReadParams, the torrent content list and file lengths, DownloadMaps",
+                "preserves": "The real preparation, reads, viewers and cue read make the traced rows.",
+                "reason": "unsafe-external",
+                "source": {
+                  "path": "test/no-torrent/progress-subtitle-prerequisite.test.js",
+                  "blob": "76fd1290b7363215401c870f1d7174b651e1cdfb",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/progress-subtitle-prerequisite.test.js",
+                      "anchor": "paramsFor: async ({ fileIndex }) => ({ sourceKey: SOURCE, fileIndex,",
+                      "bytes": 68,
+                      "sha256": "c38b59a05a86a39f89916a4468e878e9ab2cad8e6e0c6c157d8dba2624d5eb22"
+                    },
+                    {
+                      "path": "test/no-torrent/progress-subtitle-prerequisite.test.js",
+                      "anchor": "fileLengthOf: () => 100_000_000,",
+                      "bytes": 32,
+                      "sha256": "0ba8d5caf9d3a8b43b2ddaeeb1172530d8552db16c240683ee353a4f3420c125"
+                    },
+                    {
+                      "path": "test/no-torrent/progress-subtitle-prerequisite.test.js",
+                      "anchor": "    candidatesFor: async () => [0],\n    segmentSeconds: 4,",
+                      "bytes": 58,
+                      "sha256": "a976f9bbccfaf724f444c9d83a0ecae24175286a24e20ce1bc5cdaabe256d39b"
+                    },
+                    {
+                      "path": "test/no-torrent/progress-subtitle-prerequisite.test.js",
+                      "anchor": "maps: { metadata: async () => {}, native: async () => {} },",
+                      "bytes": 59,
+                      "sha256": "c86d9d5ce3bb15eea242d846c070759793a95377e8b498dc811f7b23dfcb012c"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "service-clock",
+                "kind": "retained-manual",
+                "evidence": "The cue read times itself with performance.now(), and the cases assert its service time at a stated cost a packet.",
+                "collaborator": "performance.now",
+                "preserves": "The real cue read measures a time that moves only by the stated cost of each packet.",
+                "reason": "uncontrolled-nondeterminism",
+                "source": {
+                  "path": "test/no-torrent/progress-subtitle-prerequisite.test.js",
+                  "blob": "76fd1290b7363215401c870f1d7174b651e1cdfb",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/progress-subtitle-prerequisite.test.js",
+                      "anchor": "t.mock.method(performance, \"now\", () => now);",
+                      "bytes": 45,
+                      "sha256": "09299e76f47b02f0094a80a96abf6eaa0d32ae9c18423bceb8e876c979ec44a7"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
         }
       ]
     },
@@ -16299,13 +16710,13 @@
     },
     {
       "path": "test/no-torrent/subtitle-window-pieces.test.js",
-      "blob": "cc0b1cdc1893c7cf24923f723d8345999bfef8ae",
+      "blob": "664583214f11d1f38662fa2b9555cff9f020a0a4",
       "mode": "100644",
       "direct": [
         {
-          "classification": "unmapped",
+          "classification": "registered-verified",
           "fingerprint": "7536240ebb1c9e1a492ecdef757f096d95365dc1c19f30a3ca253dfb67fb1143",
-          "count": 4
+          "count": 6
         }
       ],
       "leads": [
@@ -16328,7 +16739,56 @@
             ]
           },
           "owners": [],
-          "disposition": null
+          "disposition": {
+            "blob": "664583214f11d1f38662fa2b9555cff9f020a0a4",
+            "items": [
+              {
+                "id": "clock",
+                "kind": "mapped",
+                "owners": [
+                  "proxy-subtitle-window-clock"
+                ]
+              },
+              {
+                "id": "torrent-ports",
+                "kind": "retained-manual",
+                "evidence": "openFilm answers paramsFor, fileLengthOf, candidatesFor and maps; server.js answers each from a torrent of the torrent pool, and no torrent is started on this machine.",
+                "collaborator": "MediaReadParams, the torrent content list and file lengths, DownloadMaps",
+                "preserves": "The real preparation, reads, viewers, pieces and report intake decide which reads are made and accepted.",
+                "reason": "unsafe-external",
+                "source": {
+                  "path": "test/no-torrent/subtitle-window-pieces.test.js",
+                  "blob": "664583214f11d1f38662fa2b9555cff9f020a0a4",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/subtitle-window-pieces.test.js",
+                      "anchor": "    paramsFor: async work => ({ work }),",
+                      "bytes": 40,
+                      "sha256": "eb9a43a6d1cb7d5bf4f488a659371cd47fbff925c3ad3e13a8e7303ac1d5abe9"
+                    },
+                    {
+                      "path": "test/no-torrent/subtitle-window-pieces.test.js",
+                      "anchor": "    fileLengthOf: () => 0,",
+                      "bytes": 26,
+                      "sha256": "a34d277b25b84e56d3e94c2e6fa9007ae5d146ce8cadd990c3f12c022d84df9d"
+                    },
+                    {
+                      "path": "test/no-torrent/subtitle-window-pieces.test.js",
+                      "anchor": "    maps: { metadata: async () => {}, native: async () => {} },",
+                      "bytes": 63,
+                      "sha256": "e305166550a2e10d8eb58cbd88329f370adc3456e0bb1657162c1bd0e9e2aae5"
+                    },
+                    {
+                      "path": "test/no-torrent/subtitle-window-pieces.test.js",
+                      "anchor": "    candidatesFor: async () => [0],",
+                      "bytes": 35,
+                      "sha256": "108541196972db2c07c55f2e478c9b5a7e54a096bbebc7fffd1fbfc22d75fa5e"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
         },
         {
           "id": "lead-fd97e062e81b7b9cf17fab57d4a4225c",
@@ -16349,7 +16809,56 @@
             ]
           },
           "owners": [],
-          "disposition": null
+          "disposition": {
+            "blob": "664583214f11d1f38662fa2b9555cff9f020a0a4",
+            "items": [
+              {
+                "id": "clock",
+                "kind": "mapped",
+                "owners": [
+                  "proxy-subtitle-window-clock"
+                ]
+              },
+              {
+                "id": "torrent-ports",
+                "kind": "retained-manual",
+                "evidence": "openFilm answers paramsFor, fileLengthOf, candidatesFor and maps; server.js answers each from a torrent of the torrent pool, and no torrent is started on this machine.",
+                "collaborator": "MediaReadParams, the torrent content list and file lengths, DownloadMaps",
+                "preserves": "The real preparation, reads, viewers, pieces and report intake decide which reads are made and accepted.",
+                "reason": "unsafe-external",
+                "source": {
+                  "path": "test/no-torrent/subtitle-window-pieces.test.js",
+                  "blob": "664583214f11d1f38662fa2b9555cff9f020a0a4",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/subtitle-window-pieces.test.js",
+                      "anchor": "    paramsFor: async work => ({ work }),",
+                      "bytes": 40,
+                      "sha256": "eb9a43a6d1cb7d5bf4f488a659371cd47fbff925c3ad3e13a8e7303ac1d5abe9"
+                    },
+                    {
+                      "path": "test/no-torrent/subtitle-window-pieces.test.js",
+                      "anchor": "    fileLengthOf: () => 0,",
+                      "bytes": 26,
+                      "sha256": "a34d277b25b84e56d3e94c2e6fa9007ae5d146ce8cadd990c3f12c022d84df9d"
+                    },
+                    {
+                      "path": "test/no-torrent/subtitle-window-pieces.test.js",
+                      "anchor": "    maps: { metadata: async () => {}, native: async () => {} },",
+                      "bytes": 63,
+                      "sha256": "e305166550a2e10d8eb58cbd88329f370adc3456e0bb1657162c1bd0e9e2aae5"
+                    },
+                    {
+                      "path": "test/no-torrent/subtitle-window-pieces.test.js",
+                      "anchor": "    candidatesFor: async () => [0],",
+                      "bytes": 35,
+                      "sha256": "108541196972db2c07c55f2e478c9b5a7e54a096bbebc7fffd1fbfc22d75fa5e"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
         }
       ]
     },
@@ -18713,7 +19222,7 @@
     },
     {
       "path": "test/no-torrent/viewer-intents.test.js",
-      "blob": "4f34f8149a786cbcf25223cefb9cc96ec4a8b780",
+      "blob": "e9e9516f6504530a8a4d467ec78b81590d83fe1e",
       "mode": "100644",
       "direct": [],
       "leads": [
@@ -18736,7 +19245,38 @@
             ]
           },
           "owners": [],
-          "disposition": null
+          "disposition": {
+            "blob": "e9e9516f6504530a8a4d467ec78b81590d83fe1e",
+            "items": [
+              {
+                "id": "clock",
+                "kind": "mapped",
+                "owners": [
+                  "proxy-viewer-intents-clock"
+                ]
+              },
+              {
+                "id": "chapter-read",
+                "kind": "retained-manual",
+                "evidence": "the real read asks the torrent pool for the file and publishes its download demand (server.js, the ChapterOrchestrator ports fileFor and withdraw); no torrent is started on this machine.",
+                "collaborator": "ChapterOrchestrator.read behind readsChapters",
+                "preserves": "The real createViewerIntents decides when, and for which file, chapters are asked for.",
+                "reason": "unsafe-external",
+                "source": {
+                  "path": "test/no-torrent/viewer-intents.test.js",
+                  "blob": "e9e9516f6504530a8a4d467ec78b81590d83fe1e",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/viewer-intents.test.js",
+                      "anchor": "    readsChapters: (sourceKey, fileIndex) => { read.push([sourceKey, fileIndex]); },",
+                      "bytes": 84,
+                      "sha256": "7e4e9b3764eb208f20ab472bdd635f593d37622700eb59cc64897e016ee87203"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
         },
         {
           "id": "lead-98a9a01d173ac3f0aaac7e3d8c1a5b7c",
@@ -18757,7 +19297,38 @@
             ]
           },
           "owners": [],
-          "disposition": null
+          "disposition": {
+            "blob": "e9e9516f6504530a8a4d467ec78b81590d83fe1e",
+            "items": [
+              {
+                "id": "clock",
+                "kind": "mapped",
+                "owners": [
+                  "proxy-viewer-intents-clock"
+                ]
+              },
+              {
+                "id": "chapter-read",
+                "kind": "retained-manual",
+                "evidence": "the real read asks the torrent pool for the file and publishes its download demand (server.js, the ChapterOrchestrator ports fileFor and withdraw); no torrent is started on this machine.",
+                "collaborator": "ChapterOrchestrator.read behind readsChapters",
+                "preserves": "The real createViewerIntents decides when, and for which file, chapters are asked for.",
+                "reason": "unsafe-external",
+                "source": {
+                  "path": "test/no-torrent/viewer-intents.test.js",
+                  "blob": "e9e9516f6504530a8a4d467ec78b81590d83fe1e",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/viewer-intents.test.js",
+                      "anchor": "    readsChapters: (sourceKey, fileIndex) => { read.push([sourceKey, fileIndex]); },",
+                      "bytes": 84,
+                      "sha256": "7e4e9b3764eb208f20ab472bdd635f593d37622700eb59cc64897e016ee87203"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
         }
       ]
     },

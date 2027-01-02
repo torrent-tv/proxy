@@ -59,10 +59,10 @@ unknown.
    memory release) through time, sharing the processor and each copy service
    between the stages active at once and admitting runs against the memory
    left. The near window and the tail of every track go through it.
-2. Processor service in an interval is either the effective rate measured in
-   exactly that set of running encoders (scope equal), or, otherwise, the
-   intrinsic costs shared under the measured capacity and penalty, with the
-   machine's use never above its capacity. The two are never combined.
+2. Processor service of a track in an interval is either the effective rate
+   measured in a set of running encoders that contains the interval's, or,
+   otherwise, the intrinsic costs shared under the measured capacity and
+   penalty. The two are never combined for one track.
 3. Speed readings carry their scope (the running encoders while the reading
    was taken); a reading taken while that set changed has none.
 4. `EncodeCost` learns a soundtrack's own cost with the penalty removed and no

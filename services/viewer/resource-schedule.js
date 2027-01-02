@@ -16,19 +16,23 @@
  * owner (`EncodeInputs.memoryOf`, its ledger and rule): the schedule keeps the
  * ledger the rule answers and never reads inside it.
  *
- * The processor serves an interval in one of two ways, never both:
+ * The processor serves each active job of an interval in one of two ways:
  *
- * 1. Effective: the rate a chain's readings measured in the running set of
- *    the interval (its outputs and the background runs, as a multiset). Used
- *    unchanged: it already contains the penalty, the machine's share and the
- *    other jobs.
- * 2. Intrinsic: every active job and background run progresses at
+ * 1. Effective: the rate the job's readings measured, where they cover the
+ *    interval, that is where the interval's running set (the outputs of the
+ *    active jobs and the background runs, one entry per run) is contained in
+ *    the set they were taken in, both as multisets. Used unchanged: it already
+ *    contains the penalty, the machine's share and the other jobs. A rate
+ *    reached beside more encoders is a lower bound of the rate beside fewer of
+ *    the same ones, so it cannot promise too much.
+ * 2. Intrinsic: a job whose readings do not cover the interval progresses at
  *    `C / (p × (Σc + B))` film seconds per second, with `C` the share of the
  *    machine encoders get, `p` the measured penalty for the other running
- *    jobs, `c` each job's price in seconds of the whole machine per second of
- *    film on a quiet host and `B` the background runs' price. The machine's
- *    use, `s × p × (Σc + B)`, is then `C` and never more. The same arithmetic
- *    as `EncodeCost`'s prediction for jobs running together.
+ *    jobs, `c` each active job's price in seconds of the whole machine per
+ *    second of film on a quiet host, the measured jobs' too, since they take
+ *    their part of the machine, and `B` the background runs' price. The same
+ *    arithmetic as `EncodeCost`'s prediction for jobs running together. A
+ *    cost, a penalty or a capacity is needed only where a job is priced.
  *
  * Copies on one copy resource share its capacity equally; stages on
  * different resources overlap. A point or a join adds no work. A cost, a
@@ -106,11 +110,13 @@ export function runningSetKey(outputs) {
  * @param {Map<string, number>} params.copyCapacity - Bytes per second of each copy resource.
  * @returns {{ unavailable: { reason: string, resource: string, term: string, chainId?: string, outputs?: string[] } | null,
  *   summary: { intervals: number, effectiveIntervals: number, intrinsicIntervals: number, effectiveSeconds: number,
- *     intrinsicSeconds: number, maxMachineShare: number | null },
+ *     intrinsicSeconds: number, maxMachineShare: number | null }, An interval is counted effective when every
+ *     job in it is served at its measured rate, and intrinsic when any is priced.
  *   penaltyMeasured: boolean,
  *   firstServed: { chains: Map<string, { effective: number | null, intrinsic: number | null, delay: number | null }>,
  *     copy: number | null } }} `penaltyMeasured`: every penalty an interval used was measured. `firstServed`: in
- *   seconds from the snapshot, when each chain was first served by its measured rate and by its price and first came
+ *   seconds from the snapshot, when each chain was first served by its measured rate, when its price was first used
+ *   (for itself or for a job beside it) and first came
  *   to an opening (a measured one, or what remains of a live run's, also one already over), and when the first copy of
  *   any chain was served; null for never (torrent-tv/meta#263).
  */
@@ -267,7 +273,12 @@ export function scheduleResources({ chains, processor, service, memory, copyCapa
     for (const node of leaves) {
       if (node.kind === "delay") firstServed.chains.get(node.chain.id).delay ??= t;
       else if (node.kind === "work" && node.resource === "copy") firstServed.copy ??= t;
-      else if (node.kind === "work") firstServed.chains.get(node.chain.id)[rates.model] ??= t;
+      else if (node.kind === "work") {
+        const served = firstServed.chains.get(node.chain.id);
+        if (rates.measured.has(node.chain)) served.effective ??= t;
+        // Where any job is priced, every active job's price is part of that rate.
+        if (rates.model === "intrinsic") served.intrinsic ??= t;
+      }
     }
     let next = Number.POSITIVE_INFINITY;
     for (const node of leaves) {
@@ -315,15 +326,18 @@ export function scheduleResources({ chains, processor, service, memory, copyCapa
   return { unavailable, summary, penaltyMeasured, firstServed };
 
   /**
-   * The rate of each active work stage in the interval from `t`, with how the
-   * processor served it and the machine's use. Names a missing fact.
+   * The rate of each active work stage in the interval from `t`, with the
+   * chains served at their measured rate, how the interval counts in the
+   * summary and the machine's use where a job is priced. Names a missing fact.
    *
    * @param {object[]} work
-   * @returns {Map<object, number> & { model?: "effective" | "intrinsic" | null, machineShare?: number }}
+   * @returns {Map<object, number> & { measured?: Set<object>, model?: "effective" | "intrinsic" | null,
+   *   machineShare?: number }}
    */
   function ratesOf(work) {
     const rates = new Map();
     rates.model = null;
+    rates.measured = new Set();
     const copies = work.filter(node => node.resource === "copy");
     if (copies.length > 1) {
       const nameless = copies.find(node => node.key === undefined || node.key === null);
@@ -351,20 +365,25 @@ export function scheduleResources({ chains, processor, service, memory, copyCapa
     const active = [...new Set(computing.map(node => node.chain))];
     const background = processor.background ?? { outputs: [], costSecondsPerSecond: 0 };
     const outputs = Array.isArray(background.outputs) ? background.outputs : [];
-    const key = runningSetKey([...outputs, ...active.map(chain => chain.output)]);
-    const running = outputs.length + active.length;
+    const set = [...outputs, ...active.map(chain => chain.output)].map(String);
+    const running = set.length;
     for (const node of computing) node.running = running;
-    // EFFECTIVE: measured in exactly this set, so it is used as it was measured.
-    if (active.every(chain => { const own = service?.get(chain.id);
-      return own?.scopeKey === key && Number.isFinite(own.effective) && own.effective >= 0; })) {
-      for (const node of computing) {
-        rates.set(node, service.get(node.chain.id).effective);
-        node.models.add("effective");
-      }
+    // EFFECTIVE: measured beside at least these, so it is used as it was measured.
+    for (const chain of active) {
+      const own = service?.get(chain.id);
+      if (Number.isFinite(own?.effective) && own.effective >= 0 && covers(own.scopeKey, set)) rates.measured.add(chain);
+    }
+    for (const node of computing) {
+      if (!rates.measured.has(node.chain)) continue;
+      rates.set(node, service.get(node.chain.id).effective);
+      node.models.add("effective");
+    }
+    if (rates.measured.size === active.length) {
       rates.model = "effective";
       return rates;
     }
-    // INTRINSIC: the prices shared under the capacity and the penalty.
+    // INTRINSIC: the prices shared under the capacity and the penalty, of every
+    // active job; the rate they give serves the jobs no reading covers.
     let costs = 0;
     for (const chain of active) {
       const cost = service?.get(chain.id)?.cost;
@@ -392,6 +411,7 @@ export function scheduleResources({ chains, processor, service, memory, copyCapa
     penaltyMeasured &&= penalty.measured === true;
     const speed = capacity / (penalty.penalty * (costs + backgroundCost));
     for (const node of computing) {
+      if (rates.measured.has(node.chain)) continue;
       rates.set(node, speed);
       node.models.add("intrinsic");
     }
@@ -399,6 +419,25 @@ export function scheduleResources({ chains, processor, service, memory, copyCapa
     rates.machineShare = speed * penalty.penalty * (costs + backgroundCost);
     return rates;
   }
+}
+
+/**
+ * Whether a reading taken in the set `scopeKey` names ({@link runningSetKey})
+ * covers a running set: every entry of `set` is in it, as many times.
+ *
+ * @param {string | null | undefined} scopeKey
+ * @param {string[]} set
+ * @returns {boolean}
+ */
+function covers(scopeKey, set) {
+  if (typeof scopeKey !== "string") return false;
+  const left = scopeKey.split("\n");
+  return set.every(output => {
+    const at = left.indexOf(output);
+    if (at < 0) return false;
+    left.splice(at, 1);
+    return true;
+  });
 }
 
 /** How the processor served a stage over its intervals. */

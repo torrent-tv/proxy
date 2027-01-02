@@ -28,6 +28,7 @@ import { predictPlaybackReadiness as predict } from "../../services/viewer/playb
 import { releasedDemandOf } from "./support/request-demand.js";
 import { packetRunFacts } from "./support/run-facts.js";
 import { fixtureClaimOf, realMemory, sharedClaimOf, unboundedMemory } from "./support/memory-facts.js";
+import { copySplitOver, unresolvedAdmission } from "./support/copy-layout.js";
 
 const MB = 1_000_000;
 const NOW = 10_000;
@@ -38,13 +39,11 @@ const near = (actual, expected, message) =>
 
 /**
  * What `admissionOf` says of an output whose runs copy the original: the claim of a stretch is its own range joined
- * with the container's `common` ranges (none unless stated).
+ * with the container's `common` ranges (none unless stated), and its split is a real `EncodeInputs`' for those ranges.
  */
-function copied({ rate, stretchBytes = 100 * MB, headerBytes = 0, resource = COPY, prepared = [], pendingMemory = [], common = [] }) {
+function copied({ rate, stretchBytes = 100 * MB, resource = COPY, prepared = [], pendingMemory = [], common = [] }) {
   return { ...packetRunFacts().input, path: "original-copy", copyBytesPerSecond: rate, stretchBytes, copyResource: resource,
-    copySplitAt: stretch => ({ headerBytes,
-      deferredBytes: stretch.reduce((sum, { first, last }) => sum + last - first + 1, 0) - headerBytes, singleRange: false }),
-    claimOf: sharedClaimOf(common), prepared, pendingMemory };
+    copySplitAt: SPLITS.get(JSON.stringify(common)), claimOf: sharedClaimOf(common), prepared, pendingMemory };
 }
 
 /**
@@ -54,6 +53,10 @@ function copied({ rate, stretchBytes = 100 * MB, headerBytes = 0, resource = COP
  * so the held and free figures of a scenario are the stated ones.
  */
 const COMMON = [[900 * MB, 900 * MB + 999]];
+
+/** The real split for each set of common ranges the scenarios state. */
+const SPLITS = new Map();
+for (const common of [[], COMMON, [[0, 2 * MB - 1]]]) SPLITS.set(JSON.stringify(common), await copySplitOver(common));
 
 /** The real rule over a ledger that also holds the common part of each of `files`, owned, its 1000 bytes added to the allowance. */
 function memoryWithHeld(files, { allowedBytes, wholes = [], parts = [], ownedFiles = [] }) {
@@ -172,7 +175,7 @@ test("a background encoder of another output takes its share: the picture's 2 s 
 test("a picture encoding while the soundtrack copies keeps the whole machine: 1 s, and the soundtrack starts at 2 s and ends at 2.5 s", () => {
   const video = picture({ cost: 0.5, runs: [producing(0, 2)] });
   const audio = soundtrack({ pieces: [1], pieceBytes: 2 * MB, cost: 0.5,
-    input: copied({ rate: MB, headerBytes: 2 * MB }) });
+    input: copied({ rate: MB }) });
   const forecast = forecastOf(scene([video, audio], { filmSeconds: 2 }));
   near(stageOf(forecast, "video").productionCompleteSeconds, 1);
   assert.deepEqual(timesOf(forecast, "audio").map(value => Math.round(value * 1000) / 1000), [2, 2.5]);
@@ -399,7 +402,7 @@ test("a prepared packets input is given back with its piece, not at the chain's 
 
 // A claim that cannot be stated is named, never taken for 0 (design 4.2.3, item 5).
 test("a claim the input cannot state is named with its term: a packets input not resolved yet", () => {
-  const unresolved = { ...packetRunFacts().input, claimOf: () => ({ unavailable: "input-path" }) };
+  const unresolved = { ...packetRunFacts().input, claimOf: unresolvedAdmission().claimOf };
   const forecast = forecastOf(scene([picture({ pieces: [1], cost: 0.5, input: unresolved })]));
   assert.equal(forecast.reason, "encoder-memory-charge-unavailable");
   assert.equal(forecast.delaySeconds, null);
@@ -437,18 +440,35 @@ function measuredScene({ scope, rate = 1.28, ...resources }) {
     { resources: { ...TOGETHER, ...resources } });
 }
 
-test("a rate measured with both running is used unchanged while both run, then the picture's cost takes over: 1 s and 1.64 s", () => {
+test("a rate measured with both running is used unchanged, and for the picture once it runs alone: 1 s and 2 s", () => {
   const forecast = forecastOf(measuredScene({ scope: ["audio", "video"] }));
   near(stageOf(forecast, "audio").productionCompleteSeconds, 1, "1.28 s at 1.28x: no second penalty on a measured rate");
-  near(stageOf(forecast, "video").productionCompleteSeconds, 1.64, "1.28 s at 1.28x, then 1.28 s alone at 1 / 0.5 = 2x");
-  assert.equal(forecast.resourceAllocation.effectiveIntervals, 1);
-  assert.equal(forecast.resourceAllocation.intrinsicIntervals, 1);
+  near(stageOf(forecast, "video").productionCompleteSeconds, 2, "2.56 s at 1.28x: the reading beside the soundtrack covers the picture alone");
+  assert.equal(forecast.resourceAllocation.effectiveIntervals, 2);
+  assert.equal(forecast.resourceAllocation.intrinsicIntervals, 0);
+});
+
+/**
+ * The picture measured alone at 2x, 3.28 s of it, and 1.28 s of soundtrack whose source arrives at 1 s, by when the
+ * picture has made 2 s: from then on the two run together, which no reading covers.
+ */
+function lateSoundScene({ scope = ["video"], ...resources } = {}) {
+  return scene([picture({ pieces: [3.28], cost: 0.5, rate: 2, scope }), soundtrack({ pieces: [1.28], cost: 0.125, rate: 2, scope })],
+    { resources: { ...TOGETHER, ...resources }, arrivals: { audio: 1 } });
+}
+
+test("a rate measured with the picture alone serves it until the soundtrack starts, then costs take over: 2 s and 2 s", () => {
+  const forecast = forecastOf(lateSoundScene());
+  near(stageOf(forecast, "video").productionCompleteSeconds, 2, "2 s of work at 2x, then 1.28 s at 1 / (1.25 x 0.625) = 1.28x");
+  near(stageOf(forecast, "audio").productionCompleteSeconds, 2);
+  near(forecast.resourceAllocation.effectiveSeconds, 1);
+  near(forecast.resourceAllocation.intrinsicSeconds, 1);
 });
 
 test("the order a scope is stated in does not matter", () => {
   const forecast = forecastOf(measuredScene({ scope: ["video", "audio"] }));
   near(stageOf(forecast, "audio").productionCompleteSeconds, 1);
-  near(stageOf(forecast, "video").productionCompleteSeconds, 1.64);
+  near(stageOf(forecast, "video").productionCompleteSeconds, 2);
 });
 
 test("a rate measured with the picture alone is not used while the soundtrack runs too, and is used once the picture runs alone: 1 s and 1.4267 s", () => {
@@ -459,12 +479,20 @@ test("a rate measured with the picture alone is not used while the soundtrack ru
   assert.equal(forecast.resourceAllocation.effectiveIntervals, 1);
 });
 
-test("a rate measured beside a background run is used while that run is the background, and the cost takes over after", () => {
+test("a rate measured beside a background run and the soundtrack serves the picture after the soundtrack ends: 1 s and 2 s", () => {
   const forecast = forecastOf(measuredScene({ scope: ["audio", "other", "video"],
     background: { outputs: ["other"], costSecondsPerSecond: 0.1 },
     by: { 1: { penalty: 1.25, measured: true }, 2: { penalty: 1.5, measured: true } } }));
   near(stageOf(forecast, "audio").productionCompleteSeconds, 1);
-  near(stageOf(forecast, "video").productionCompleteSeconds, 1.96, "1.28 s at 1.28x, then 1.28 s at 1 / (1.25 x (0.5 + 0.1)) = 1.3333x");
+  near(stageOf(forecast, "video").productionCompleteSeconds, 2, "2.56 s at 1.28x");
+});
+
+test("a rate measured beside a background run is not used once the soundtrack starts too: both end at 2.392 s", () => {
+  const forecast = forecastOf(lateSoundScene({ scope: ["other", "video"],
+    background: { outputs: ["other"], costSecondsPerSecond: 0.1 },
+    by: { 1: { penalty: 1.25, measured: true }, 2: { penalty: 1.5, measured: true } } }));
+  near(stageOf(forecast, "video").productionCompleteSeconds, 2.392, "2 s by 1 s, then 1.28 s at 1 / (1.5 x (0.5 + 0.125 + 0.1))");
+  near(stageOf(forecast, "audio").productionCompleteSeconds, 2.392);
 });
 
 
@@ -643,12 +671,12 @@ test("a hold by a piece of the window says it is the window's, with its run and 
 });
 
 // AC-L: design 4.6 item 6. Seconds of the schedule by the model that served the processor.
-test("the processor's seconds are told by model: 1 s effective, then 0.64 s intrinsic", () => {
-  // The figures of "a rate measured with both running is used unchanged": 1.28 s of work each at the measured 1.28x take 1 s (effective); the picture's
-  // other 1.28 s alone at 1 / 0.5 = 2x take 0.64 s (intrinsic).
+test("the processor's seconds are told by model: 2 s effective, none intrinsic", () => {
+  // The figures of "a rate measured with both running is used unchanged": 1.28 s of work each at the measured 1.28x take 1 s; the picture's other
+  // 1.28 s alone take 1 s at the same rate, which its reading covers.
   const forecast = forecastOf(measuredScene({ scope: ["audio", "video"] }));
-  near(forecast.resourceAllocation.effectiveSeconds, 1);
-  near(forecast.resourceAllocation.intrinsicSeconds, 0.64);
+  near(forecast.resourceAllocation.effectiveSeconds, 2);
+  near(forecast.resourceAllocation.intrinsicSeconds, 0);
 });
 
 // AC-4: design 4.11. A capacity that is not known is not a whole machine.
@@ -661,9 +689,9 @@ test("an unknown share of the machine is named for a piece the cost has to price
   assert.deepEqual(forecast.unavailableResource, { resource: "processor", term: "capacity", trackId: "video", segmentIndex: 0 });
 });
 
-test("an unknown share of the machine does not stop a forecast whose every processing interval is a rate measured in its scope: 1 s and 1.64 s", () => {
-  // An effective interval needs no capacity (design 2, item 1); the picture's alone-again interval is intrinsic, which does: so the soundtrack alone
-  // is answered, and the picture's remaining 1.28 s name the capacity. Both of 1.28 s end together at 1 s when both are measured together.
+test("an unknown share of the machine does not stop a forecast whose every processing interval is covered by a reading: 1 s and 2 s",
+  () => {
+  // A covered interval needs no capacity: the picture's alone-again interval too. Both of 1.28 s end together at 1 s when both are measured together.
   const together = forecastOf(scene([picture({ pieces: [1.28], cost: 0.5, rate: 1.28, scope: ["audio", "video"] }),
     soundtrack({ pieces: [1.28], cost: 0.125, rate: 1.28, scope: ["audio", "video"] })], { resources: { ...TOGETHER, capacityShare: null } }));
   assert.equal(together.reason, "minimum-safe-delay");
@@ -672,8 +700,15 @@ test("an unknown share of the machine does not stop a forecast whose every proce
   assert.equal(together.capacityShare, null);
   assert.equal(together.resourceAllocation.intrinsicIntervals, 0);
   const aloneAgain = forecastOf(measuredScene({ scope: ["audio", "video"], capacityShare: null }));
-  assert.equal(aloneAgain.reason, "processor-allocation-unavailable");
-  assert.equal(aloneAgain.unavailableResource.trackId, "video");
+  assert.equal(aloneAgain.reason, "minimum-safe-delay");
+  near(stageOf(aloneAgain, "video").productionCompleteSeconds, 2);
+});
+
+test("an unknown share of the machine is named for an interval no reading covers, after one that is covered", () => {
+  const forecast = forecastOf(lateSoundScene({ capacityShare: null }));
+  assert.equal(forecast.reason, "processor-allocation-unavailable");
+  assert.equal(forecast.unavailableResource.term, "capacity");
+  assert.equal(forecast.unavailableResource.trackId, "video");
 });
 
 // AC-1, AC-2: design 4.7.8, boundaries. The soundtrack's memory is the observable: the picture's run waits for the room its runs give back.
@@ -751,3 +786,28 @@ test("run A suspended and run B producing: the answer names piece 0", () => {
   assert.equal(forecast.reason, "encoder-run-stopped");
   assert.deepEqual(forecast.unavailableRun, { trackId: "video", segmentIndex: 0 });
 });
+
+// torrent-tv/meta#503, AC-15: the two tracks' pieces are served each by what its own reading covers. Costs 0.5 and 0.5,
+// penalty 1, each piece 1 s of work from its source's arrival at 0.5 s, so the priced speed of the two together is 1x.
+const oneEach = (pictureFacts, soundFacts) => forecastOf(scene([
+  holdingPiece("video", { cost: 0.5, input: copied({ rate: 1e12, stretchBytes: 1000 }), ...pictureFacts }),
+  holdingPiece("audio", { cost: 0.5, input: copied({ rate: 1e12, stretchBytes: 1000 }), ...soundFacts })],
+{ reserveSeconds: 1, arrivals: arriving("video", "audio") }));
+
+test("the piece that holds the start states the measured model of its track beside a priced track: 0.5x, effective",
+  () => {
+    const forecast = oneEach({ rate: 0.5, scope: ["audio", "video"] }, { rate: null });
+    assert.equal(forecast.holdingBy.track, "video");
+    near(forecast.holdingBy.atSeconds, 2.5, "from 0.5 s, 1 s of work at 0.5x");
+    assert.equal(forecast.holdingRun.processorModel, "effective");
+    near(forecast.holdingRun.processorSpeed, 0.5);
+  });
+
+test("the piece that holds the start states the priced model of its track beside a measured track: intrinsic",
+  () => {
+    const forecast = oneEach({ rate: 4, scope: ["audio", "video"] }, { rate: null });
+    assert.equal(forecast.holdingBy.track, "audio");
+    near(forecast.holdingBy.atSeconds, 1.125, "0.25 s at 1x until the picture ends at 0.75 s, then 0.75 s alone at 2x");
+    assert.equal(forecast.holdingRun.processorModel, "intrinsic");
+    near(forecast.holdingRun.processorSpeed, 1.6);
+  });

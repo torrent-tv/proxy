@@ -159,21 +159,23 @@ set, `EncodeInputs` the copy capacity, allowance and holds, and what an
 admission is charged and a release frees (its ledger rule, §4.2.3); `ViewerRequests`
 reads them into plain values; the forecast owns the schedule.
 
-Effective and intrinsic service are never combined:
+Effective and intrinsic service are never combined for one track (the set was
+an equal one for every stage until `ttv-503-start-uses-measured-speed`,
+torrent-tv/meta#503):
 
-1. Effective: the work rate of readings taken in running set S. Used for an
-   interval only when the forecast's running set in that interval equals S
-   for every active processing stage; no penalty, no availability and no
+1. Effective: the work rate of readings taken in running set S. Used for a
+   track in an interval whose running set is contained in S, as multisets;
+   no penalty, no availability and no
    capacity division is applied to it (it already contains them).
 2. Intrinsic: costs `c_i` in quiet-alone units. In an interval with active
    processing chains A (each live run of a track that makes a near-window
    piece is a chain of its own, §4.7.8) and background runs G (running now,
-   of an output that is no forecast track's), every active job and every
-   background run progresses at
+   of an output that is no forecast track's), every active job that no
+   reading covers, and every background run, progresses at
    `s = C / (p(|A| + |G| − 1) × (Σ_{i∈A} c_i + B))`, with `C` =
-   `ProcessorBudget.left()`, `p` = `penaltyFor`, `B` = Σ costs of G. The
-   machine's use `s × p × (Σc + B)` equals `C`, never more (AC 1). This is the
-   precedent formula of §1.1.3 applied to the scheduled set.
+   `ProcessorBudget.left()`, `p` = `penaltyFor`, `B` = Σ costs of G.
+   Where all are priced the machine's use `s × p × (Σc + B)` equals `C`, never
+   more (AC 1). This is the precedent formula of §1.1.3 applied to the scheduled set.
 3. Learning is the inverse of 2: a soundtrack reading `q` (already divided by
    `left`) taken with `n` running gives `c_own = 1 / (q × p(n − 1)) − others`.
    Re-applied in the same set, 2 then gives back `q × left`, the measured rate.
@@ -525,9 +527,10 @@ resume their generators at the event time; retry waiting admissions in
 (request time, chain order). Rates:
 
 1. Processor, chains A active, `key` = the sorted join (by `"\n"`) of
-   `background.outputs` and the `output` of each chain in A. If every chain in
-   A has `scopeKey === key` and a finite `effective`: rate = `effective`
-   (effective interval). Else intrinsic per §2.2 (intrinsic interval); record
+   `background.outputs` and the `output` of each chain in A. A chain whose
+   `scopeKey` contains `key` and whose `effective` is finite: rate =
+   `effective`; every chain so: effective interval. The others intrinsic per
+   §2.2 over every chain in A (intrinsic interval); record
    `machineShare = s × p × (Σc + B)` and keep its maximum. Missing `processor`
    → `processor-allocation-unavailable` (term `capacity`); a chain's cost not
    finite and positive → `processor-cost-unavailable` (term `intrinsic-cost`,
@@ -564,7 +567,7 @@ resume their generators at the event time; retry waiting admissions in
 1. Require `input.resources`; absent → `result(..., "resource-facts-unavailable")`
    with `unavailableResource: { term: "resources" }`. Remove the curve checks
    that end in `encode-rate-unavailable` (`:546`, `:566–571`, `:1432`); a track
-   with neither an effective rate in scope nor a cost is caught by §4.6.1.
+   with no cost, where it or a track beside it is priced, is caught by §4.6.1.
    Search every repository beside meta for `encode-rate-unavailable` and change
    each use in the same task (meta `AGENTS.md` Process rule 3).
 2. Per track build `service.get(trackId)` = `{ effective: rateCurve(track.readings, now, "piece")?.rateAt(0) ?? null,

@@ -25,9 +25,9 @@ inclusive ranges.
 
 Processing stages active at the same time SHALL share the processor: with
 intrinsic costs `c`, capacity share `C`, penalty `p` for the other running
-jobs and background cost `B`, every active job SHALL progress at
-`C / (p × (Σc + B))` film seconds per second, so the machine's use never
-exceeds `C`. Copy stages active at the same time on one copy resource SHALL
+jobs and background cost `B`, every active job served at its price SHALL
+progress at `C / (p × (Σc + B))` film seconds per second, `Σc` over every active
+job, so where all are so served the machine's use never exceeds `C`. Copy stages active at the same time on one copy resource SHALL
 share its capacity equally. Stages on different resources SHALL overlap.
 Background runs SHALL be only the running runs of outputs that are no
 forecast track's. Each live run of a track's output that makes a near-window
@@ -299,8 +299,8 @@ it cannot.
 
 A speed reading SHALL carry the running set it was taken in, or no scope when
 that set changed during it. The forecast SHALL use a track's measured rate
-unchanged in an interval whose running set equals that scope, and intrinsic
-costs otherwise; it SHALL never apply a penalty, an availability share or a
+unchanged in an interval whose running set, one entry per run, is contained in
+that scope, and intrinsic costs for a track with no such rate; it SHALL never apply a penalty, an availability share or a
 capacity division to a measured rate. A soundtrack's own cost learned beside
 other encoders SHALL be the reading's cost with the penalty removed, less the
 others' costs, and a reading taken beside others SHALL NOT be kept as an alone
@@ -311,8 +311,9 @@ period.
 - **GIVEN** picture and soundtrack readings of 1.28x, both with scope
   `{audio, video}`; costs 0.5 and 0.125; penalty 1.25 for one other job; the
   picture 2.56 s of work, the soundtrack 1.28 s
-- **THEN** the soundtrack completes at 1 s; the picture completes at 1.64 s
-  (1.28 s at 1.28x, then 1.28 s alone at 1 / 0.5 = 2x)
+- **THEN** the soundtrack completes at 1 s; the picture completes at 2 s
+  (1.28 s at 1.28x, then 1.28 s alone at the same 1.28x, which its reading
+  covers)
 
 #### Scenario: A soundtrack's own cost (AC-3)
 - **GIVEN** `EncodeCost` with penalty 1.25 for one other job, share left 1, the
@@ -341,8 +342,9 @@ period.
 ### Requirement: A missing cost, capacity, identity or release is named
 
 The forecast SHALL be unavailable, with `unavailableResource` naming the
-resource, the term and the track, when a scheduled interval needs an intrinsic
-cost or a background cost that is not known, when no processor facts are
+resource, the term and the track, when a scheduled interval that serves any
+track at its price lacks the intrinsic cost of any track encoding in it or a
+background cost, when no processor facts are
 given, when two copies overlap without a copy resource identity, when the
 memory facts are not given and an admission is asked, when a memory claim
 cannot be stated, or when the resource facts are absent; no such quantity
@@ -448,8 +450,8 @@ seconds of the schedule served by each processor model.
   running set `[video, audio]`; the picture's readings in order: 2x with scope
   `{video}`, 1.28x with scope `{audio, video}`, then two of 1.3x with no
   scope; the soundtrack's one reading of 1.28x with scope `{video, audio}`
-- **THEN** `resourceAllocation.effectiveSeconds` is 1 and `intrinsicSeconds`
-  0.64; `background` is `{ outputs: [], costSecondsPerSecond: 0 }`; the
+- **THEN** `resourceAllocation.effectiveSeconds` is 2 and `intrinsicSeconds`
+  0; `background` is `{ outputs: [], costSecondsPerSecond: 0 }`; the
   picture's track entry has `readingScope` `["audio", "video"]` and
   `readingsByScope` `{ summarized: 1, otherScope: 1, noScope: 2 }`; the
   soundtrack's `["audio", "video"]` and `{ summarized: 1, otherScope: 0,

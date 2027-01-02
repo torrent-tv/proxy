@@ -1,12 +1,18 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { RateTrend, SessionRate } from "../../services/viewer/playback-readiness.js";
+import { RateTrend, SessionRate, endsWithinPlayerSeekTolerance } from "../../services/viewer/playback-readiness.js";
 import * as readiness from "../../services/viewer/playback-readiness.js";
 import { predictWithReleasedDemand as predictPlaybackReadiness } from "./support/request-demand.js";
 import { OutputForecastGeometry } from "../../services/viewer/OutputForecastGeometry.js";
+import { SegmentInputTable } from "../../services/viewer/segment-input-table.js";
+import { Timeline } from "../../services/encode/output/Timeline.js";
 import { packetRunFacts } from "./support/run-facts.js";
 import { tailFilm } from "./support/tail-film.js";
+import { sharedClaimOf } from "./support/memory-facts.js";
+import { copySplitOver } from "./support/copy-layout.js";
+
+const splitWithoutCommonRanges = await copySplitOver();
 
 /** A deterministic sequence in [0, 1). */
 function randomFrom(seed) {
@@ -29,23 +35,21 @@ function summaryOf(value, now) {
 }
 
 test("live output geometry projects every remaining segment and preserves missing source maps", () => {
-  let mapped = false;
+  const table = new SegmentInputTable();
+  for (const index of [2, 4]) table.set("film", 0, "output", index, [[index * 10, index * 10 + 9]]);
   const geometry = new OutputForecastGeometry({
     lookaheadSeconds: 8,
-    endsWithinPlayerSeekTolerance: () => false,
-    sourceInputsFor: (_output, index) => mapped && index === 3
-      ? [{ sourceId: "source", ranges: [{ start: 30, end: 40 }] }]
-      : index === 2 || index === 4 ? [{ sourceId: "source", ranges: [{ start: index * 10, end: index * 10 + 10 }] }]
-        : null
+    endsWithinPlayerSeekTolerance,
+    sourceInputsFor: (_output, index) => table.inputsFor("film", "output", index)
   });
-  const output = { timeline: { segmentCount: 5, publishedStartOf: index => index * 4 } };
+  const output = { timeline: new Timeline({ boundaries: [0, 4, 8, 12, 16, 20], cutGrid: "uniform" }) };
   geometry.segmentsOf(output, new Map(), 0);
   const first = geometry.get(output).tailSegments;
   assert.deepEqual(first.map(segment => segment.index), [2, 3, 4]);
   assert.equal(first[0].sourceInputs[0].ranges[0].start, 20);
   assert.equal(Object.hasOwn(first[1], "sourceInputs"), true);
   assert.equal(first[1].sourceInputs, undefined, "an unknown map remains explicit");
-  mapped = true;
+  table.set("film", 0, "output", 3, [[30, 39]]);
   geometry.segmentsOf(output, new Map(), 0);
   assert.equal(geometry.get(output).tailSegments[1].sourceInputs[0].ranges[0].start, 30);
 });
@@ -616,4 +620,62 @@ test("a missing tail cannot be supplied by a past rate when the last delivering 
   assert.equal(stopped.delaySeconds, null);
   assert.equal(stopped.reason, "service-not-advancing");
   assert.equal(stopped.unavailableSource.phase, "tail");
+});
+
+// torrent-tv/meta#503, AC-15, design "Facts" item 5: 3,600 s in pieces of 10 s and 1 MB, the first 11 made, a near
+// window of 120 s, copied at 1 MB/s in runs of at most 4 MB, opened in 1 s and encoded at 4x.
+const RUN_BYTES = 4_000_000;
+const PAST_WINDOW_BYTE = 12_000_000;
+
+/** The forecast of that film with the first `mapped` of its 348 pieces past the window mapped, and each copy past the window it asked to split. */
+function partlyMapped(mapped, runBytes = RUN_BYTES) {
+  const now = 1_000_000;
+  const copies = [];
+  const segments = Array.from({ length: 360 }, (_, index) => ({ index, startSeconds: index * 10, endSeconds: (index + 1) * 10,
+    ...(index < 12 + mapped
+      ? { sourceInputs: [{ sourceId: "source", ranges: [{ start: index * 1_000_000, end: (index + 1) * 1_000_000 }] }] } : {}) }));
+  const made = Array.from({ length: 11 }, (_, index) => index);
+  const input = { ...packetRunFacts().input, path: "original-copy", copyBytesPerSecond: 1_000_000, stretchBytes: runBytes,
+    claimOf: sharedClaimOf([]),
+    copySplitAt: stretch => {
+      const bytes = stretch.reduce((sum, { first, last }) => sum + last - first + 1, 0);
+      if (stretch.every(({ first }) => first >= PAST_WINDOW_BYTE)) copies.push(bytes);
+      return splitWithoutCommonRanges(stretch);
+    } };
+  const answer = predictPlaybackReadiness({
+    now, positionSeconds: 0, durationSeconds: 3_600, bufferedAheadSeconds: 0, reserveSeconds: 0, lookaheadSeconds: 120,
+    sources: [{ id: "source", complete: true, fileOffset: 0, fileLength: 360_000_000, pieceLength: PIECE_BYTES,
+      residence: [], downloadForecast: { ranges: [] } }],
+    tracks: [{ id: "video", sourceIds: ["source"], processedSeconds: 0, ...packetRunFacts({ openSeconds: 1, input }),
+      bitsPerMediaSecond: 800_000, readings: summaryOf(4, now), segments,
+      tailSegments: segments.filter(segment => segment.startSeconds >= 120), readySegmentIndices: made,
+      segmentSizesBytes: new Map(made.map(index => [index, 1_000_000])) }],
+    // A link so fast that the transfer adds no time to the wait.
+    linkReadings: summaryOf(1e30, now)
+  });
+  return { answer, copies };
+}
+
+for (const mapped of [348, 4, 0]) {
+  test(`a film with ${mapped} of 348 pieces past the window mapped starts at once`,
+    () => {
+      const { answer } = partlyMapped(mapped);
+      // The link's own time for the bytes is not 0, so the delay is compared within a microsecond.
+      assert.ok(answer.delaySeconds < 1e-6, `${answer.delaySeconds} s: ${JSON.stringify(answer.holdingBy)}`);
+    });
+}
+
+test("the rest of a part-mapped film is cut into runs within the stretch bound that copy the same bytes as a fully mapped one",
+  () => {
+    const total = copies => copies.reduce((sum, bytes) => sum + bytes, 0);
+    const whole = partlyMapped(348).copies;
+    const part = partlyMapped(4).copies;
+    assert.ok(Math.max(...part) <= RUN_BYTES, `a run of ${Math.max(...part)} bytes against ${RUN_BYTES}`);
+    assert.equal(total(part), total(whole));
+  });
+
+test("a run of pieces without a map counts every byte of each against the stretch bound", () => {
+  // One byte under four pieces: a run holds three.
+  const { copies } = partlyMapped(4, RUN_BYTES - 1);
+  assert.equal(Math.max(...copies), 3_000_000);
 });

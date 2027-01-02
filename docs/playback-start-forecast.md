@@ -330,7 +330,9 @@ which path its runs take: `packets` (nothing is copied), `original-copy` or
   nothing is copied and there is no bound (`EncodeInputs.admissionOf` states it
   as infinite).
 - The suffix charges one such run for each stretch its source bytes need, one
-  after another on the track; a packet run has no end and is one run, and so is a
+  after another on the track. A piece's bytes there are those its source map
+  names, or, where it has none, the file's density over it, whether other
+  pieces have a map or not; a packet run has no end and is one run, and so is a
   prepared packets input, which covers every piece from its first. A piece of it
   is made after the openings of the runs up to its own and the work before it in
   film order: a later run's opening delays only what that run and the runs after

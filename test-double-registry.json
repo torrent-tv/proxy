@@ -5691,7 +5691,7 @@
     },
     {
       "path": "test/no-torrent/forecast-tail.test.js",
-      "blob": "082226d970ed286e89f4b25257de283879e3a7c5",
+      "blob": "38d544dfe8b449f91b066f8668549a2696c577cf",
       "mode": "100644",
       "direct": [],
       "leads": [
@@ -5714,7 +5714,68 @@
             ]
           },
           "owners": [],
-          "disposition": null
+          "disposition": {
+            "blob": "38d544dfe8b449f91b066f8668549a2696c577cf",
+            "items": [
+              {
+                "id": "seek-tolerance",
+                "kind": "removed",
+                "collaborator": "playback-readiness endsWithinPlayerSeekTolerance",
+                "evidence": "The constant false is replaced by the real predicate; at position 0 both keep every piece.",
+                "preserves": "The same tail pieces.",
+                "source": {
+                  "path": "test/no-torrent/forecast-tail.test.js",
+                  "blob": "082226d970ed286e89f4b25257de283879e3a7c5",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/forecast-tail.test.js",
+                      "anchor": "    endsWithinPlayerSeekTolerance: () => false,",
+                      "bytes": 47,
+                      "sha256": "77ccf4f27f9f583365641fdedaaca62f1e68b9fd211432e62aa80d1508ce327c"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "source-inputs",
+                "kind": "removed",
+                "collaborator": "SegmentInputTable.inputsFor",
+                "evidence": "The written lookup is replaced by a real SegmentInputTable. Killed mutant: inputsFor answers an empty list for a piece it does not hold.",
+                "preserves": "Bytes from 20 and 30, and an unknown map left undefined.",
+                "source": {
+                  "path": "test/no-torrent/forecast-tail.test.js",
+                  "blob": "082226d970ed286e89f4b25257de283879e3a7c5",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/forecast-tail.test.js",
+                      "anchor": "    sourceInputsFor: (_output, index) => mapped && index === 3\n      ? [{ sourceId: \"source\", ranges: [{ start: 30, end: 40 }] }]\n      : index === 2 || index === 4 ? [{ sourceId: \"source\", ranges: [{ start: index * 10, end: index * 10 + 10 }] }]\n        : null\n",
+                      "bytes": 262,
+                      "sha256": "8ec6f231688c061c2e0dde5fcd7cc995366a438b2af202c219200fd8718b8ad9"
+                    }
+                  ]
+                }
+              },
+              {
+                "id": "timeline",
+                "kind": "removed",
+                "collaborator": "Timeline",
+                "evidence": "The written timeline is replaced by a real Timeline. Killed mutant: publishedStartOf one piece early.",
+                "preserves": "Five pieces of 4 s and the tail pieces 2, 3 and 4.",
+                "source": {
+                  "path": "test/no-torrent/forecast-tail.test.js",
+                  "blob": "082226d970ed286e89f4b25257de283879e3a7c5",
+                  "anchors": [
+                    {
+                      "path": "test/no-torrent/forecast-tail.test.js",
+                      "anchor": "  const output = { timeline: { segmentCount: 5, publishedStartOf: index => index * 4 } };",
+                      "bytes": 89,
+                      "sha256": "4c080482cf557f9f0d4a03e0c4db8f75e52b860cee04e5b6244efea6a6693e93"
+                    }
+                  ]
+                }
+              }
+            ]
+          }
         }
       ]
     },

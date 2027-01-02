@@ -1,12 +1,12 @@
 # Tasks: The start forecast uses the speed it has measured
 
-- [ ] 1.1 Test writer: the test plan below, new tests marked `todo` with `AC-15`.
+- [x] 1.1 Test writer: the test plan below, new tests marked `todo` with `AC-15`.
 - [x] 1.2 `services/viewer/resource-schedule.js`, `ratesOf`: decision 1; the file's header and the comments of both ways.
 - [x] 1.3 `docs/playback-start-forecast.md`, "The processor serves an interval in one of two ways": for each track, by what
       its reading covers. `openspec/changes/forecast-shared-resources/specs/playback-start-forecast/spec.md`, requirement "An
       effective rate is used only in its own scope" and the scenarios that give 1.64 s: the same rule, 2 s.
-- [ ] 1.4 `services/viewer/playback-readiness.js`, `tailRunsOf`: decision 3, and its comment; a commit of its own.
-- [ ] 1.5 A changeset for each commit; this change archived in the one that completes it.
+- [x] 1.4 `services/viewer/playback-readiness.js`, `tailRunsOf`: decision 3, and its comment; a commit of its own.
+- [x] 1.5 A changeset for each commit; this change archived in the one that completes it.
 - [ ] 1.6 Host check, AC-16 (skill `ha-field-check`).
 
 ## Test plan

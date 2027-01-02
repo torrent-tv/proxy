@@ -1,5 +1,11 @@
 # @torrent-tv/proxy
 
+## 2.125.8
+
+### Patch Changes
+
+- Check that served media retains its own position while playback keeps the published timeline.
+
 ## 2.125.7
 
 ### Patch Changes

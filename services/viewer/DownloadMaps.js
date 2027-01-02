@@ -124,11 +124,10 @@ export class DownloadMaps {
       }
       else if (metadata.interval) {
         const current = sourceZones.exactly(metadata.interval);
-        const deadlineAt = Number.isFinite(current.deadlineAt) ? current.deadlineAt - metadata.leadSeconds * 1000 : current.deadlineAt;
-        if (metadata.priority !== current.priority || metadata.urgent !== current.urgent || metadata.deadlineAt !== deadlineAt) changed = true;
-        metadata.priority = current.priority;
-        metadata.urgent = current.urgent;
-        metadata.deadlineAt = deadlineAt;
+        const price = priceOf(file, current, metadata);
+        if (metadata.priority !== price.priority || metadata.urgent !== price.urgent || metadata.deadlineAt !== price.deadlineAt ||
+          !samePlace(metadata.place, price.place)) changed = true;
+        Object.assign(metadata, price);
       }
     }
     if (changed) await this.#emit(file, observe && { operation: observe(), isCurrent, complete: false });
@@ -255,21 +254,21 @@ export class DownloadMaps {
    *   itself with no viewer's demand behind it. Such a statement is published
    *   only while {@link DownloadMaps#viewersChanged}'s question says the file
    *   is held by somebody.
+   * @param {{ needed: Array<[number, number]>, partSeconds: number }} [params.readAhead] -
+   *   Given where `result` names all that is missing of the file's index: the
+   *   ranges the interval itself needs, and how much film one part covers.
    */
-  metadata({ sourceKey, fileIndex, statement, result, priority = 100, urgent = true, deadlineAt = 0, interval, leadSeconds = 0, scope = "playback", order = 0, owner }) {
+  metadata({ sourceKey, fileIndex, statement, result, priority = 100, urgent = true, deadlineAt = 0, interval, leadSeconds = 0, scope = "playback", order = 0, owner, readAhead }) {
     if (!Number.isFinite(leadSeconds) || leadSeconds < 0) throw new TypeError("Metadata preparation time must be finite and nonnegative.");
     const file = this.#file(sourceKey, fileIndex);
     if (result.kind === "needs-ranges" && interval && !this.wantsInterval(sourceKey, fileIndex, interval)) return Promise.resolve();
     if (owner !== "file" || interval != null || scope !== "playback") file.initialNativeReads = false;
     if (result.kind === "needs-ranges") {
       const current = interval && zoneIndexOf(file).exactly(interval);
-      if (current) {
-        priority = current.priority;
-        urgent = current.urgent;
-        deadlineAt = Number.isFinite(current.deadlineAt) ? current.deadlineAt - leadSeconds * 1000 : current.deadlineAt;
-      }
+      let place = null;
+      if (current) ({ priority, urgent, deadlineAt, place } = priceOf(file, current, { leadSeconds, readAhead }));
       const entry = { ranges: result.ranges, requestId: result.requestId, priority, urgent, deadlineAt, interval, leadSeconds, scope, order,
-        ...(owner === "file" ? { owner } : {}) };
+        ...(owner === "file" ? { owner } : {}), ...(readAhead ? { readAhead } : {}), place };
       const previous = file.metadata.get(statement);
       if (previous && sameMetadata(previous, entry) && this.#standing(file)) return this.#unchanged(file);
       file.metadata.set(statement, entry);
@@ -538,13 +537,14 @@ export class DownloadMaps {
     let nativeReader = file.initialNativeReads && ownReadsWanted && file.metadata.size > 0 && !packed.length &&
       !file.sourceZones.length && !file.zones.length && !file.nativeZones.length && !file.openingDemands?.length &&
       !file.refreshPending && file.mapPurposes === undefined && file.projectionWindows == null && !file.priorityWork;
-    for (const { ranges, requestId, priority, urgent, deadlineAt, order, owner, interval, scope } of file.metadata.values()) {
+    for (const metadata of file.metadata.values()) {
+      const { ranges, owner, interval, scope } = metadata;
       nativeReader &&= owner === "file" && interval == null && scope === "playback" && ranges.length > 0;
       if (owner === "file" && !ownReadsWanted) continue;
       for (const [byteStart, byteEnd] of ranges) {
         nativeReader &&= Number.isSafeInteger(byteStart) && Number.isSafeInteger(byteEnd) && byteStart >= 0 && byteEnd >= byteStart;
-        zones.push({ byteStart, byteEnd, priority, urgent, downloadOnly: true, requestId, deadlineAt, ...(order ? { order } : {}) });
       }
+      zones.push(...metadataZones(metadata));
     }
     const publication = { sourceKey: file.sourceKey, fileIndex: file.fileIndex, durationSeconds: file.durationSeconds, zones };
     // SENT ONLY WHEN THE TORRENT WOULD ACT ON IT DIFFERENTLY: other bytes,
@@ -793,6 +793,57 @@ function stage(values) {
 }
 
 /**
+ * What a metadata read asked for by the segment of `zone` is stated at: the
+ * zone's own price, its deadline earlier by the read's preparation time, and
+ * for the rest of an index its `place`.
+ */
+function priceOf(file, zone, { leadSeconds, readAhead }) {
+  return { priority: zone.priority, urgent: zone.urgent,
+    deadlineAt: Number.isFinite(zone.deadlineAt) ? zone.deadlineAt - leadSeconds * 1000 : zone.deadlineAt,
+    place: readAhead ? placeAhead(file.sourceZones, zone, readAhead.partSeconds) : null };
+}
+
+/**
+ * Where the rest of an index stands in the download: as far ahead of the
+ * nearest viewer as one of its parts covers, at the priority of the film there.
+ * Asked for at the price of whichever segment lacks a part first, it fell behind
+ * more film with each part that came: a large AVI's index was whole 795 s after
+ * the start, against 183 s before. Within one part of the stream whose parts are
+ * longest, that stream needs no more of the index than an opening reads first;
+ * a segment that lacks a part of another stream asks for it at its own price.
+ * Film of a higher priority than the place goes before the rest, film of the
+ * same priority is fetched together with it, whatever their deadlines
+ * (`SwarmSelection`), and film of a lower one after it (torrent-tv/meta#503).
+ *
+ * Null where there is no such place: the segment is yielded by every viewer in
+ * front of it, no part states a distance, or nobody approaches the film.
+ */
+function placeAhead(zones, asking, partSeconds) {
+  if (asking.deferred || !(partSeconds > 0)) return null;
+  const ahead = zones.filter(zone => !zone.behind && !zone.deferred);
+  const nearest = ahead.reduce((least, zone) => Math.min(least, deadlineOf(zone)), Number.POSITIVE_INFINITY);
+  if (!Number.isFinite(nearest)) return null;
+  const deadlineAt = nearest + partSeconds * 1000;
+  const priority = ahead.reduce((least, zone) => deadlineOf(zone) <= deadlineAt ? Math.min(least, zone.priority) : least, Number.POSITIVE_INFINITY);
+  return { priority, deadlineAt };
+}
+
+/**
+ * The zones of one metadata read. Of an index read ahead, all that is missing
+ * stands at its place, and what the asking segment needs of it also at that
+ * segment's price where that comes first: of two zones with the same bytes the
+ * torrent takes the better.
+ */
+function metadataZones({ ranges, readAhead, place, priority, urgent, deadlineAt, requestId, order }) {
+  const zonesOf = (named, price) => named.map(([byteStart, byteEnd]) =>
+    ({ byteStart, byteEnd, ...price, downloadOnly: true, requestId, ...(order ? { order } : {}) }));
+  const own = { priority, urgent, deadlineAt };
+  if (!place) return zonesOf(ranges, own);
+  const isOwnFirst = urgent || priority > place.priority || (priority === place.priority && deadlineOf(own) < place.deadlineAt);
+  return [...(isOwnFirst ? zonesOf(readAhead.needed, own) : []), ...zonesOf(ranges, { ...place, urgent: false })];
+}
+
+/**
  * Whether two metadata demands are the same demand: every field, the byte
  * ranges and the interval by value. The fields that do not reach the
  * publication — the interval, the preparation time, the scope — decide how the
@@ -802,11 +853,20 @@ function sameMetadata(left, right) {
   return left.requestId === right.requestId && Object.is(left.priority, right.priority) &&
     left.urgent === right.urgent && Object.is(left.deadlineAt, right.deadlineAt) &&
     Object.is(left.leadSeconds, right.leadSeconds) && left.scope === right.scope && left.order === right.order &&
-    left.owner === right.owner &&
+    left.owner === right.owner && samePlace(left.place, right.place) &&
+    sameRanges(left.readAhead?.needed ?? [], right.readAhead?.needed ?? []) &&
+    Object.is(left.readAhead?.partSeconds, right.readAhead?.partSeconds) &&
     (left.interval?.from ?? null) === (right.interval?.from ?? null) &&
     (left.interval?.to ?? null) === (right.interval?.to ?? null) &&
-    left.ranges.length === right.ranges.length &&
-    left.ranges.every(([start, end], index) => start === right.ranges[index][0] && end === right.ranges[index][1]);
+    sameRanges(left.ranges, right.ranges);
+}
+
+function sameRanges(left, right) {
+  return left.length === right.length && left.every(([start, end], index) => start === right[index][0] && end === right[index][1]);
+}
+
+function samePlace(left, right) {
+  return Object.is(left?.priority, right?.priority) && Object.is(left?.deadlineAt, right?.deadlineAt);
 }
 
 /** How many numbers describe one zone's part in what the torrent does. */

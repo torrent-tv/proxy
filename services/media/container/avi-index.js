@@ -120,6 +120,9 @@ class StreamPackets {
 
   get isWhole() { return this.held === this.parts.length; }
 
+  /** The seconds a part has held so far, 0 while none is held. */
+  get secondsOfPart() { return this.held ? (this.end - this.begin) / this.held : 0; }
+
   /** How many parts can be read: those before a damaged one. */
   get readable() { return this.refusal ? this.held : this.parts.length; }
 
@@ -227,7 +230,7 @@ class StreamPackets {
    * Parts that held no time say nothing of the next: as many again are asked for.
    */
   partsToAskFor(seconds, further) {
-    const each = (this.end - this.begin) / this.held;
+    const each = this.secondsOfPart;
     const reaching = each > 0 ? Math.floor((seconds - this.begin) / each) + 1 : 2 * this.held;
     return Math.min(this.readable, Math.max(this.held + further, reaching));
   }
@@ -592,6 +595,7 @@ class AviIndex {
    * - `{ packet: { stream, at }, to }`: the packet at a place.
    *
    * With `readAhead`, when parts are missing for it, all parts still missing are read and named, not only those it needs.
+   * The error then has `readAhead`: `needed`, the ranges the same ask without it names, and `partSeconds`.
    *
    * @returns {Promise<number[]>} By stream number, how many parts; 0 for a stream not asked for.
    * @throws {BytesUnavailable} With `isIndex`: the missing ranges, together.
@@ -609,16 +613,21 @@ class AviIndex {
         await this.#reading;
         continue;
       }
-      this.#reading = this.#readParts(this.#wantedOf(ask, plan.short));
+      const needed = this.#wantedOf(ask, plan.short);
+      this.#reading = ask.readAhead
+        ? this.#readParts(this.media.map(id => ({ id, upTo: this.packets[id].readable })), new Map(needed.map(({ id, upTo }) => [id, upTo])))
+        : this.#readParts(needed);
       let outcome;
       try { outcome = await this.#reading; }
       finally { this.#reading = null; }
-      const error = outcome.failure ?? outcome.refusal ?? this.#unavailable(outcome.missing);
+      const error = outcome.failure ?? outcome.refusal ?? this.#unavailable(outcome);
       if (!error) continue;
       // More parts are asked for than an interval may turn out to need, so one that could not be read may not matter; a damaged
       // part that does is refused by the plan.
       const { parts } = this.#planOf(ask);
       if (parts) return parts;
+      // What was taken to be enough has joined and is not: more is needed of what is missing.
+      if (error.readAhead?.needed.length === 0) continue;
       throw error;
     }
   }
@@ -647,7 +656,6 @@ class AviIndex {
 
   /** Up to which part each stream is to be read for an ask that falls short. */
   #wantedOf(ask, short) {
-    if (ask.readAhead) return this.media.map(id => ({ id, upTo: this.packets[id].readable }));
     const name = nameOf(ask);
     let asked = this.#asked.get(name);
     if (!asked) this.#asked.set(name, asked = new Map());
@@ -704,12 +712,19 @@ class AviIndex {
    * looked for again while the gap is there.
    *
    * @param {Array<{ id: number, upTo: number }>} wanted
-   * @returns {Promise<{ missing: Array<[number, number]>, failure: unknown, refusal: IndexMemoryUnavailable | null }>} It never rejects.
+   * @param {Map<number, number> | null} [neededUpTo] - By stream, up to which part the ask needs it, when more than that is read.
+   * @returns {Promise<{ missing: Array<[number, number]>, needed: Array<[number, number]> | null, failure: unknown,
+   *   refusal: IndexMemoryUnavailable | null, miss: (id: number, at: number, range: [number, number]) => void }>} `needed`: those
+   *   missing of the parts the ask needs. It never rejects.
    */
-  async #readParts(wanted) {
-    const outcome = { missing: [], failure: null, refusal: null };
-    const fail = (error, range) => {
-      if (isUnavailable(error)) outcome.missing.push(range);
+  async #readParts(wanted, neededUpTo = null) {
+    const outcome = { missing: [], needed: neededUpTo && [], failure: null, refusal: null,
+      miss: (id, at, range) => {
+        outcome.missing.push(range);
+        if (at < neededUpTo?.get(id)) outcome.needed.push(range);
+      } };
+    const fail = (error, id, at, range) => {
+      if (isUnavailable(error)) outcome.miss(id, at, range);
       else outcome.failure ??= error;
     };
     /**
@@ -720,7 +735,7 @@ class AviIndex {
     const readings = [];
     const takeHeader = (id, at, bytes, error) => {
       const line = joining.get(id), part = this.packets[id].parts[at];
-      if (error) fail(error, [part.start, Math.min(part.end, part.start + READ_BYTES) - 1]);
+      if (error) fail(error, id, at, [part.start, Math.min(part.end, part.start + READ_BYTES) - 1]);
       if (error && isUnavailable(error)) line.missingAt = part.start;
       const reading = error ? null : this.#partReading(id, at, bytes, line, outcome);
       if (!reading) {
@@ -774,7 +789,7 @@ class AviIndex {
           line.gapAt = Math.min(line.gapAt, at);
           continue;
         }
-        if (this.#isMissingToo(stream.parts[at], line, outcome)) continue;
+        if (this.#isMissingToo(id, at, line, outcome)) continue;
         const { start } = stream.parts[at], end = start + PART_HEADER_BYTES - 1;
         if (run && run.from + run.count === at && stream.parts[at - 1].end === start && end - run.start < READ_BYTES) {
           run.count += 1;
@@ -791,7 +806,7 @@ class AviIndex {
   /** The headers of `count` parts from one on, each a read of its own. */
   *#headersIn(id, from, count, line, outcome) {
     for (let at = from; at < from + count; at++) {
-      if (this.#isMissingToo(this.packets[id].parts[at], line, outcome)) continue;
+      if (this.#isMissingToo(id, at, line, outcome)) continue;
       const { start } = this.packets[id].parts[at];
       yield { from: at, start, end: start + PART_HEADER_BYTES - 1 };
     }
@@ -801,9 +816,10 @@ class AviIndex {
    * Whether a part is named as missing without being looked for: one less than half a torrent piece after a part found missing
    * in an earlier group. Bytes come in pieces, so very many small parts in few pieces do not cost a refused read each, each time.
    */
-  #isMissingToo({ start, end }, { missingAt }, outcome) {
+  #isMissingToo(id, at, { missingAt }, outcome) {
+    const { start, end } = this.packets[id].parts[at];
     if (missingAt === null || start < missingAt || start - missingAt >= this.#reach / 2) return false;
-    outcome.missing.push([start, Math.min(end, start + READ_BYTES) - 1]);
+    outcome.miss(id, at, [start, Math.min(end, start + READ_BYTES) - 1]);
     return true;
   }
 
@@ -830,7 +846,7 @@ class AviIndex {
   /** One block of a part's table: written when the part is the next to join, else only known to be there or missing. */
   #takeTable({ piece: { reading, entry, taken, start, end }, bytes, error }, joining, fail, outcome) {
     const line = joining.get(reading.id), stream = this.packets[reading.id];
-    if (error) fail(error, [start, end]);
+    if (error) fail(error, reading.id, reading.at, [start, end]);
     else reading.found += taken;
     // Behind a gap, or behind a part that did not join.
     if (line.queue[line.next] !== reading) {
@@ -891,10 +907,16 @@ class AviIndex {
   }
 
   /** The missing ranges of the index as one error, or null where there are none. */
-  #unavailable(missing) {
+  #unavailable({ missing, needed }) {
     if (!missing.length) return null;
     const ranges = unionInclusive(missing, this.#reach);
-    return Object.assign(new BytesUnavailable(ranges[0][0], ranges[0][1], 0, ranges), { isIndex: true });
+    return Object.assign(new BytesUnavailable(ranges[0][0], ranges[0][1], 0, ranges), { isIndex: true },
+      needed && { readAhead: { needed: unionInclusive(needed, this.#reach), partSeconds: this.#partSeconds() } });
+  }
+
+  /** How much film one part has covered so far, in the stream whose parts are longest; 0 when none is held or they hold no time. */
+  #partSeconds() {
+    return this.media.reduce((longest, id) => Math.max(longest, this.packets[id].secondsOfPart), 0);
   }
 
   /**

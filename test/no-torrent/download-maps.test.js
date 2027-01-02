@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DownloadMaps } from "../../services/viewer/DownloadMaps.js";
+import { deadlineOfMapZone, levelOfMapZone, priorityOfMapZone } from "../../services/torrent/map-zones.js";
 
 import { MediaReadRequests } from "../../services/media/MediaReadRequests.js";
 import { coalescedZones } from "../../services/torrent/map-zones.js";
@@ -947,4 +948,167 @@ test("each queued physical publication carries its own exact sidecar and subset 
   assert.deepEqual(posted.filter(row => row.observeOnly).map(row => row.mapDemands),
     [[{ job: "current", owner: "purpose-owner", ranges: [{ from: 20, to: 24 }] }]]);
   assert.equal(resolves, 2);
+});
+
+// torrent-tv/meta#503: the rest of an index stands as far ahead of the viewer as one of its parts covers.
+
+/** The instant the deadlines of these maps count from. */
+const NOW = 1_000_000;
+/** A stretch of the priority map, wanted `due` seconds from now. */
+const zoneAt = (from, to, priority, due, more = {}) =>
+  ({ from, to, priority, urgent: false, deferred: false, behind: false, deadlineAt: NOW + due * 1000, ...more });
+const urgentAt = (from, to, due) => zoneAt(from, to, 100, due, { urgent: true });
+/** One viewer at the start of a film of 100 s. */
+const ONE_VIEWER = [urgentAt(0, 4, 0), zoneAt(4, 12, 99, 4), zoneAt(12, 28, 98, 12), zoneAt(28, 60, 97, 28), zoneAt(60, 100, 96, 60)];
+/** The part the asking segment lacks, and one it does not. */
+const NEEDED = [10, 20], REST = [1000, 1010];
+
+/** A file's map and the statements of segments that ask for its index reading ahead. */
+function restOfIndex() {
+  let published = null;
+  // The film's own bytes stand after the index's, so a map with other film in it is published anew.
+  const resolvePlayback = async ({ zones }) => zones.map(zone => ({ ...zone, byteStart: 10_000 + zone.from * 100, byteEnd: 10_000 + zone.to * 100 - 1 }));
+  const maps = new DownloadMaps({ publish: map => { published = map; }, resolvePlayback });
+  const address = { sourceKey: "source", fileIndex: 0 };
+  const shows = zones => maps.playback({ ...address, durationSeconds: 100, zones });
+  /** The ask of the segment of `zone`: the part it lacks, and all that is missing, whose parts cover `partSeconds` each. */
+  const ask = (zone, partSeconds, { statement = "ask", isReadAhead = true, needed = NEEDED } = {}) => {
+    const readAhead = { needed: [needed], partSeconds };
+    return maps.metadata({ ...address, statement, interval: { from: zone.from, to: zone.to }, ...(isReadAhead ? { readAhead } : {}),
+      result: { kind: "needs-ranges", ranges: [NEEDED, REST], isIndex: true, requestId: statement, ...(isReadAhead ? { readAhead } : {}) } });
+  };
+  const answered = statement => maps.metadata({ ...address, statement, result: { kind: "result" } });
+  /** `[priority, urgent, seconds until due]` of the zone naming a range with the highest level and priority, which decide its class. */
+  const priceOf = ([start, end], statement = "ask") => {
+    const ordered = published.zones.filter(zone => zone.requestId === statement && zone.byteStart <= start && zone.byteEnd >= end)
+      .sort((left, right) => levelOfMapZone(left) - levelOfMapZone(right) || priorityOfMapZone(right) - priorityOfMapZone(left) ||
+        deadlineOfMapZone(left) - deadlineOfMapZone(right));
+    const [best] = ordered;
+    return best && [best.priority, best.urgent, (best.deadlineAt - NOW) / 1000];
+  };
+  const prices = statement => [priceOf(NEEDED, statement), priceOf(REST, statement)];
+  return { shows, ask, answered, prices };
+}
+
+test("the parts a segment lacks keep its price, and the rest of the index stands one part's film ahead, never urgent",
+  { timeout: 30_000 }, async () => {
+    const one = restOfIndex();
+    await one.shows(ONE_VIEWER);
+    await one.ask(ONE_VIEWER[1], 18);
+    assert.deepEqual(one.prices(), [[99, false, 4], [98, false, 18]]);
+  });
+
+test("parts a segment lacks beyond that distance are asked for at the distance", { timeout: 30_000 }, async () => {
+  const one = restOfIndex();
+  await one.shows(ONE_VIEWER);
+  await one.ask(ONE_VIEWER[4], 18);
+  assert.deepEqual(one.prices(), [[98, false, 18], [98, false, 18]]);
+});
+
+test("parts that cover less than the film due first put the rest of the index right behind it", { timeout: 30_000 },
+  async () => {
+    const one = restOfIndex();
+    await one.shows(ONE_VIEWER);
+    await one.ask(ONE_VIEWER[1], 2);
+    assert.deepEqual(one.prices(), [[100, false, 2], [100, false, 2]]);
+  });
+
+test("a film that ends before that distance puts the rest of the index at the priority of its last film",
+  { timeout: 30_000 }, async () => {
+    const one = restOfIndex();
+    await one.shows(ONE_VIEWER);
+    await one.ask(ONE_VIEWER[1], 100);
+    assert.deepEqual(one.prices(), [[99, false, 4], [96, false, 100]]);
+  });
+
+test("with two viewers the distance counts from the film due first, and from the other's when that one leaves",
+  { timeout: 30_000 }, async () => {
+    const one = restOfIndex();
+    const behind = [urgentAt(0, 4, 5), zoneAt(4, 12, 99, 9), zoneAt(12, 20, 98, 17)];
+    const far = zoneAt(60, 100, 96, 60);
+    await one.shows([...behind, urgentAt(20, 24, 0), zoneAt(24, 32, 99, 4), zoneAt(32, 60, 98, 12), far]);
+    await one.ask(far, 6);
+    assert.deepEqual(one.prices(), [[99, false, 6], [99, false, 6]]);
+    await one.shows([...behind, zoneAt(20, 60, 97, 25), far]);
+    assert.deepEqual(one.prices(), [[99, false, 11], [99, false, 11]]);
+  });
+
+test("the film of a viewer who has yielded does not set the distance", { timeout: 30_000 }, async () => {
+  const one = restOfIndex();
+  const zones = [zoneAt(0, 4, 12, 0, { deferred: true }), zoneAt(4, 40, 12, 1, { deferred: true }), urgentAt(40, 44, 3),
+    zoneAt(44, 52, 99, 7), zoneAt(52, 100, 98, 15)];
+  await one.shows(zones);
+  await one.ask(zones[4], 5);
+  assert.deepEqual(one.prices(), [[99, false, 8], [99, false, 8]]);
+});
+
+test("a deferred segment asks for all of the index at its own price, and at the distance again when it is not deferred",
+  { timeout: 30_000 }, async () => {
+    const one = restOfIndex();
+    const yielded = ONE_VIEWER.with(2, zoneAt(12, 28, 12, 12, { deferred: true }));
+    await one.shows(yielded);
+    await one.ask(yielded[2], 18);
+    assert.deepEqual(one.prices(), [[12, false, 12], [12, false, 12]]);
+    await one.shows(ONE_VIEWER);
+    assert.deepEqual(one.prices(), [[98, false, 12], [98, false, 18]]);
+  });
+
+test("while no part states a distance, all of the index is asked for at the segment's own price", { timeout: 30_000 },
+  async () => {
+    const one = restOfIndex();
+    await one.shows(ONE_VIEWER);
+    await one.ask(ONE_VIEWER[1], 18, { statement: "earlier" });
+    await one.answered("earlier");
+    await one.ask(ONE_VIEWER[3], 0);
+    assert.deepEqual(one.prices(), [[97, false, 28], [97, false, 28]]);
+  });
+
+test("a map priced again with no new answer moves the rest of the index with the viewer", { timeout: 30_000 }, async () => {
+  const one = restOfIndex();
+  await one.shows(ONE_VIEWER);
+  await one.ask(ONE_VIEWER[2], 18);
+  await one.shows([zoneAt(0, 8, 1, Number.POSITIVE_INFINITY, { behind: true }), urgentAt(8, 12, 100), zoneAt(12, 28, 99, 104),
+    zoneAt(28, 44, 98, 112), zoneAt(44, 100, 97, 128)]);
+  assert.deepEqual(one.prices(), [[99, false, 104], [98, false, 118]]);
+});
+
+test("a statement restated with parts of another length is priced anew", { timeout: 30_000 }, async () => {
+  const one = restOfIndex();
+  await one.shows(ONE_VIEWER);
+  await one.ask(ONE_VIEWER[1], 18);
+  await one.ask(ONE_VIEWER[1], 40);
+  assert.deepEqual(one.prices(), [[99, false, 4], [97, false, 40]]);
+});
+
+test("an ask that is not read-ahead follows its segment's priority", { timeout: 30_000 }, async () => {
+  const one = restOfIndex();
+  await one.shows(ONE_VIEWER);
+  await one.ask(ONE_VIEWER[1], 18, { statement: "ahead" });
+  await one.ask(ONE_VIEWER[3], 18, { statement: "own", isReadAhead: false });
+  assert.deepEqual(one.prices("own"), [[97, false, 28], [97, false, 28]]);
+  await one.shows(ONE_VIEWER.with(3, zoneAt(28, 60, 80, 28)));
+  assert.deepEqual(one.prices("own"), [[80, false, 28], [80, false, 28]]);
+});
+
+test("the rest of the index takes the priority of film wanted exactly one part's film ahead", { timeout: 30_000 }, async () => {
+  const one = restOfIndex();
+  await one.shows(ONE_VIEWER);
+  await one.ask(ONE_VIEWER[1], 12);
+  assert.deepEqual(one.prices(), [[99, false, 4], [98, false, 12]]);
+});
+
+test("an urgent segment keeps the parts it lacks urgent, and the rest of the index is not", { timeout: 30_000 }, async () => {
+  const one = restOfIndex();
+  const zones = [urgentAt(0, 4, 0), urgentAt(4, 8, 4), zoneAt(8, 100, 99, 8)];
+  await one.shows(zones);
+  await one.ask(zones[1], 1);
+  assert.deepEqual(one.prices(), [[100, true, 4], [100, false, 1]]);
+});
+
+test("a later answer that needs other parts states those at the segment's price", { timeout: 30_000 }, async () => {
+  const one = restOfIndex();
+  await one.shows(ONE_VIEWER);
+  await one.ask(ONE_VIEWER[1], 18);
+  await one.ask(ONE_VIEWER[1], 18, { needed: REST });
+  assert.deepEqual(one.prices(), [[98, false, 18], [99, false, 4]]);
 });

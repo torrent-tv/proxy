@@ -1612,3 +1612,65 @@ test("a super index none of whose parts is held is told none, and its edit is ma
   assert.equal(editAt(value, second).bytes.readUInt32LE(0), 0, "the second states none");
   assert.equal(editAt(value, text), editAt(start, text), "the same edit for another number of parts");
 });
+
+// torrent-tv/meta#503: an ask that reads ahead states apart what its interval needs and how much film one part covers.
+
+test("an ask that reads ahead names all that is missing, and beside it what the same ask without reading ahead names",
+  { ...LIMIT }, async () => {
+    const film = minuteOfFilm();
+    const ahead = await openedWithFirstParts(film).ranges(20, 24, { readAhead: true });
+    const plain = await openedWithFirstParts(film).ranges(20, 24);
+    assert.deepEqual([ahead.kind, ahead.isIndex, plain.kind, plain.readAhead], ["needs-ranges", true, "needs-ranges", undefined]);
+    for (const part of partsOf(film).filter(part => !firstParts(film).includes(part))) {
+      assert.ok(isNamed(ahead.ranges, part), `the part at ${part.start} is named`);
+    }
+    assert.deepEqual(ahead.readAhead?.needed, plain.ranges);
+    assert.ok(partsOf(film).some(part => !firstParts(film).includes(part) && !isNamed(plain.ranges, part)), "the interval needs less than all");
+  });
+
+// Packets: pictures of 40 ms, 250 and 193 to a part; MP3 of 24 ms, 600 and 450; PCM of 100 ms on average, 100 and 140.
+for (const [held, partSeconds] of [[1, 14.4], [2, 12.6]]) {
+  test(`the distance is what one part covers in the stream whose parts are longest, with ${held} part(s) of each held`,
+    { ...LIMIT }, async () => {
+      const film = minuteOfFilm();
+      const one = openedWithFirstParts(film);
+      one.reader.hold(mediaStreams(film).flatMap(stream => stream.parts.slice(0, held)).map(part => [part.start, part.end]));
+      const answer = await one.ranges(40, 44, { readAhead: true });
+      assert.equal(answer.kind, "needs-ranges");
+      assert.ok(Math.abs(answer.readAhead?.partSeconds - partSeconds) < 1e-9, `${answer.readAhead?.partSeconds} s, not ${partSeconds}`);
+    });
+}
+
+test("with no part held the distance is nothing", { ...LIMIT }, async () => {
+  const answer = await opened(minuteOfFilm()).ranges(20, 24, { readAhead: true });
+  assert.equal(answer.kind, "needs-ranges");
+  assert.equal(answer.readAhead?.partSeconds, 0);
+});
+
+test("with every part's header held and no table, what an interval needs is still stated apart from the rest", { ...LIMIT }, async () => {
+  const film = minuteOfFilm();
+  const headersHeld = () => {
+    const one = openedWithFirstParts(film);
+    one.reader.hold(partsOf(film).map(part => [part.start, part.start + 31]));
+    return one;
+  };
+  const ahead = await headersHeld().ranges(20, 24, { readAhead: true });
+  const plain = await headersHeld().ranges(20, 24);
+  assert.deepEqual(ahead.readAhead?.needed, plain.ranges);
+  assert.ok(ahead.ranges.length > plain.ranges.length || ahead.ranges.at(-1)[1] > plain.ranges.at(-1)[1], "the interval needs less than all");
+});
+
+test("parts named missing without being looked for are needed only where the interval needs them", { ...LIMIT }, async () => {
+  const film = minuteOfFilm({ seconds: 2 });
+  /** One piece holds the whole file, so every part after a missing one is near it. */
+  const named = async more => {
+    const reader = readerOf(film, { missing: partsOf(film).filter(part => !firstParts(film).includes(part)) });
+    const answer = await new ContainerOrchestrator().inspect({ sourceKey: "film", fileIndex: 0, fileSize: film.bytes.length,
+      portionBytes: film.bytes.length, readRange: reader.readRange, requestId: "ranges",
+      packetInterval: { from: 10, to: 14, trackIds: [PICTURE], ...more } }, "source-ranges");
+    assert.equal(answer.kind, "needs-ranges");
+    return answer;
+  };
+  assert.deepEqual((await named({ readAhead: true })).readAhead?.needed, (await named({})).ranges);
+});
+

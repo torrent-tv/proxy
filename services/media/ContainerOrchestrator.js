@@ -646,7 +646,7 @@ export class ContainerOrchestrator {
       if (isUnavailable(error)) {
         const ranges = missingRangesOf(error);
         const result = { kind: "needs-ranges", ranges, requestId, ...(error.passive ? { passive: true } : {}),
-          ...(error.isIndex ? { isIndex: true } : {}) };
+          ...(error.isIndex ? { isIndex: true } : {}), ...(error.readAhead ? { readAhead: error.readAhead } : {}) };
         logger.info(`media request=${requestId} needs ` + (ranges.length === 1 ? `bytes=${error.start}-${error.end}`
           : `${ranges.length} ranges of ${ranges.reduce((sum, [start, end]) => sum + end - start + 1, 0)} bytes, ${ranges[0][0]}-${ranges.at(-1)[1]}`));
         return result;
